@@ -286,10 +286,40 @@ esac''')
         return (not _lock_held(proj['coord'] / 'heartbeat/supervisor.lock')
                 and not _lock_held(proj['coord'] / 'rest/supervisor.lock'))
 
+    def waiter_stopped(self, proj):
+        """Whether the detached waiter in ``wait.meta`` has exited and released its locks."""
+        if not self.locks_released(proj):
+            return False
+        meta = proj['mine'] / 'wait.meta'
+        try:
+            parts = meta.read_text().split()
+        except FileNotFoundError:
+            return True
+        if not parts or not parts[0].isdigit():
+            return True
+        pid = int(parts[0])
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            stat_text = Path(f'/proc/{pid}/stat').read_text()
+            if not stat_text:
+                return True
+            tail = stat_text.rsplit(')', 1)
+            if len(tail) == 2 and tail[1].split()[:1] == ['Z']:
+                return True
+            cmdline = Path(f'/proc/{pid}/cmdline').read_bytes()
+            if b'role-wait.sh' not in cmdline:
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        return False
+
     def wait_delivered(self, proj, what):
-        """Wait until tmux keys are sent and the detached waiter has released its locks."""
+        """Wait until tmux keys are sent and the detached waiter has exited and released locks."""
         self.until(
-            lambda: len(self.sent_keys(proj['session'])) >= 2 and self.locks_released(proj),
+            lambda: len(self.sent_keys(proj['session'])) >= 2 and self.waiter_stopped(proj),
             what,
         )
 
@@ -496,7 +526,7 @@ esac''')
         # Close session unexpectedly and publish an event.
         self.close_session(session)
         proj['stream'].append(['issue #88 labels +agent:needs-supervisor'])
-        self.until(lambda: failed_marker.exists() and self.locks_released(proj),
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
                    'delivery failure recorded on closed session')
         self.assertIn('sessione-chiusa', failed_marker.read_text())
         self.assertEqual(self.sent_keys(session), [])
@@ -531,18 +561,26 @@ esac''')
         proj = self.make_project('alpha')
         session = proj['session']
         failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        cursor_path = proj['mine'] / 'events.cursor'
 
         # Case 1: briefly busy (active turn) -> waits, coalesces, then delivers once idle.
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
                              '--delivery-timeout', '10', role_session=session)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before_cursor = cursor_path.read_text()
         self.set_pane(session, 'Working (12s • Esc to interrupt)\n')
         proj['stream'].append(['PR #21 CI pass @aaaaaaa'])
-        time.sleep(1.5)
+        self.until(lambda: cursor_path.read_text() != before_cursor,
+                   'busy waiter read first event')
+        after_first = cursor_path.read_text()
+        time.sleep(0.5)
         # Must NOT have sent keys while busy!
         self.assertEqual(self.sent_keys(session), [])
-        # Second event arrives while still busy; then pane becomes idle.
+        # Second event arrives while still busy and is coalesced before pane becomes idle.
         proj['stream'].append(['PR #21 review approved'])
+        self.until(lambda: cursor_path.read_text() != after_first,
+                   'busy waiter coalesced second event while busy')
+        self.assertEqual(self.sent_keys(session), [])
         self.set_pane(session, '› \n? for shortcuts\n')
         self.wait_delivered(proj, 'delivered after session idle')
         wake_text = (proj['mine'] / 'last-wake.txt').read_text()
@@ -558,7 +596,7 @@ esac''')
         self.set_pane(session, 'Would you like to run the following command?\n'
                                'Press enter to confirm or esc to cancel\n')
         proj['stream'].append(['issue #22 labels +agent:needs-supervisor'])
-        self.until(lambda: failed_marker.exists() and self.locks_released(proj),
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
                    'delivery failure on stuck approval dialog')
         self.assertEqual(self.sent_keys(session), [])
         self.assertIn('sessione-occupata:domanda-interattiva', failed_marker.read_text())
@@ -592,7 +630,7 @@ esac''')
         # Kill the detached role-wait process (simulating loss of wait after valid heartbeat!).
         pid = int((proj['mine'] / 'wait.meta').read_text().split()[0])
         os.kill(pid, signal.SIGKILL)
-        self.until(lambda: not _lock_held(beat_lock), 'wait lock released after kill')
+        self.until(lambda: self.waiter_stopped(proj), 'waiter stopped and lock released after kill')
 
         # Even though heartbeat is < 10s old (period=3600s), watchdog detects lost wait at once!
         wd = self.run_watchdog(proj)
@@ -695,7 +733,7 @@ esac''')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         operator_stop(self, rest_dir, 'supervisor', int(time.time()))
         self.close_session(session)
-        self.until(lambda: self.locks_released(proj), 'wait exited cleanly on operator stop')
+        self.until(lambda: self.waiter_stopped(proj), 'wait exited cleanly on operator stop')
         self.assertFalse(failed_marker.exists())
 
         # Same with pause --roles-off: clean exit, no delivery failure.
@@ -706,7 +744,7 @@ esac''')
         pause = operator_pause(self, rest_dir, int(time.time()))
         roles_off(self, rest_dir, int(time.time()), roles='supervisor')
         self.close_session(session)
-        self.until(lambda: self.locks_released(proj), 'wait exited cleanly on roles-off')
+        self.until(lambda: self.waiter_stopped(proj), 'wait exited cleanly on roles-off')
         self.assertFalse(failed_marker.exists())
         pause.unlink()
 
