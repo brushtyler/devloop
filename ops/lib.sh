@@ -2583,6 +2583,108 @@ ops_role_stopped() {
     printf '%s %s\n' "$at" "$who"
 }
 
+# ops_role_session ROLE: la sessione tmux del ruolo per questo progetto (#629, #1101):
+# devloop-<ruolo>-<progetto> con PROJECT, devloop-<ruolo> senza.
+ops_role_session() {
+    printf 'devloop-%s%s\n' "$1" "${PROJECT:+-$PROJECT}"
+}
+
+# ops_lock_held FILE: il lock esclusivo su FILE è tenuto (da role-wait.sh con flock): un lock
+# condiviso non si ottiene (#684, #1101). Apre FILE in sola lettura, senza crearlo.
+ops_lock_held() {
+    local fd held=1
+    { exec {fd}<"$1"; } 2>/dev/null || return 1
+    flock -n -s "$fd" || held=0
+    exec {fd}<&-
+    [ "$held" = 0 ]
+}
+
+# ops_wait_state ROLE: l'attesa normale dichiarata da ROLE (#1101), da
+# COORDINATION_DIR/heartbeat/ROLE.wait ("<inizio> <modo>"): stampa "<inizio> <modo>"; nulla, e 1,
+# se non c'è o non è valida.
+ops_wait_state() {
+    local at='' mode=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.wait" ] || return 1
+    read -r at mode <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.wait" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $mode =~ ^(wait|tmux)$ ]] || return 1
+    printf '%s %s\n' "$at" "$mode"
+}
+
+# ops_delivery_ok ROLE: l'ultima consegna riuscita della sveglia di ROLE (#1101), da
+# COORDINATION_DIR/heartbeat/ROLE.delivery-ok ("<ora>[ <modo>[ probe=<nome>]]"): stampa la riga
+# validata ("<ora>" o "<ora> <resto>"); nulla, e 1, se non c'è o non è valida.
+ops_delivery_ok() {
+    local at='' rest=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-ok" ] || return 1
+    read -r at rest <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-ok" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
+    if [ -n "$rest" ]; then
+        printf '%s %s\n' "$at" "$rest"
+    else
+        printf '%s\n' "$at"
+    fi
+}
+
+# ops_delivery_failed ROLE: l'ultimo fallimento della consegna della sveglia di ROLE (#1101), da
+# COORDINATION_DIR/heartbeat/ROLE.delivery-failed ("<ora> <motivo>"): stampa "<ora> <motivo>";
+# nulla, e 1, se non c'è o non è valido.
+ops_delivery_failed() {
+    local at='' why=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" ] || return 1
+    read -r at why <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ -n "$why" ] || return 1
+    printf '%s %s\n' "$at" "$why"
+}
+
+# ops_pane_text_busy_reason TESTO: stampa il motivo se le ultime righe non vuote del pannello
+# tmux mostrano una domanda interattiva/approvazione o un turno attivo, e torna 0; 1 se pronto
+# (#1101).
+ops_pane_text_busy_reason() {
+    local tail='' lower=''
+    tail=$(printf '%s\n' "$1" | awk 'NF { buf[n++] = $0 } END { s = n > 12 ? n - 12 : 0; for (i = s; i < n; i++) print buf[i] }')
+    lower=${tail,,}
+    if [[ $lower =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust|would\ you\ like\ to\ run|press\ enter\ to\ confirm|allow\ once|approve\ this|yes,\ proceed|no,\ exit) ]]; then
+        printf 'domanda-interattiva'
+        return 0
+    fi
+    if [[ $lower =~ (esc\ to\ interrupt|ctrl\+c\ to\ interrupt|working\ \(|thinking\.\.\.|thinking…|running\ command) ]]; then
+        printf 'turno-attivo'
+        return 0
+    fi
+    return 1
+}
+
+# ops_pane_busy_reason SESSION [AS_USER_CMD...]: verifica se il pannello tmux di SESSION non è
+# pronto a ricevere una sveglia (copy-mode, domanda interattiva/approvazione, turno attivo):
+# stampa il motivo e torna 0; torna 1 se pronto (#1101).
+ops_pane_busy_reason() {
+    local session=$1 in_mode='' pane=''
+    shift
+    in_mode=$("$@" tmux display-message -p -t "=$session:" '#{pane_in_mode}' 2>/dev/null) \
+        || { printf 'tmux'; return 0; }
+    if [ "$in_mode" != 0 ]; then
+        printf 'copy-mode'
+        return 0
+    fi
+    pane=$("$@" tmux capture-pane -p -t "=$session:" 2>/dev/null) \
+        || { printf 'tmux'; return 0; }
+    ops_pane_text_busy_reason "$pane"
+}
+
+# ops_roles_closing: i ruoli spenti (ops_roles_off) o in chiusura (ruoli-in-chiusura di
+# `pause --roles-off`, #748, #1101): un file regolare di root, solo durante la pausa.
+ops_roles_closing() {
+    local file=$COORDINATION_DIR/$COORDINATION_REST/$REST_ROLES_OFF owner='' kind=''
+    local at='' word='' roles=''
+    ops_pause_start >/dev/null || return 1
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    read -r owner kind < <(stat -c '%u %F' -- "$file" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] && [ "$kind" = 'regular file' ] || return 1
+    read -r at word roles <"$file" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $word =~ ^ruoli-(spenti|in-chiusura)$ ]] || return 1
+    printf '%s %s\n' "$at" "$word"
+}
+
 # ops_maintenance_text "<inizio> <scadenza> <sezioni>": la manutenzione a parole, per le righe
 # dei ruoli e del watchdog.
 ops_maintenance_text() {

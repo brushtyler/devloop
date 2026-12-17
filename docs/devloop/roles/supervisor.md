@@ -232,7 +232,36 @@ you were resting: keep the wake-up running. A timer of the host, the watchdog of
 the heartbeats every 5 minutes (Stopped roles). Each exit with lines for you records the wake
 delivered (`heartbeat/supervisor.delivered`, #1003), and your next start of the wake-up, with or
 without `--rest`, takes it away: launch it again as soon as you have acted on the lines, within
-900 seconds.
+900 seconds. During a normal wait, `role-wait.sh` also holds `heartbeat/supervisor.lock` and
+writes `heartbeat/supervisor.wait` (#1101), so if the wait stops unexpectedly after writing a
+heartbeat, the watchdog reports it at once.
+
+**Codex (`--deliver tmux`, #1101).** Unlike Claude Code's `run_in_background`, an interactive
+Codex session in tmux does not automatically start a new turn when a background shell finishes
+after the current turn ends (and Codex exposes no separate external session wake-up tool for an
+open interactive TUI). When running on Codex, arm the wake-up with `--deliver tmux` (as the first
+message of `start-role.sh` indicates), both for the normal wait and with `--rest`:
+
+```bash
+bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux
+bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux --rest
+```
+
+If events or messages are already pending when you run it, it prints them right away without
+detaching: handle them in the current turn and run it again. Otherwise it detaches a waiter
+process scoped strictly to this project's tmux session (`devloop-supervisor` or
+`devloop-supervisor-<project>`), acquires the wait or rest lock, writes the heartbeat or rest
+state, and returns immediately so you can finish your turn. When new events or messages arrive
+after your turn ends, the waiter coalesces close events (`--coalesce`, 3 seconds by default),
+respects pause, maintenance, operator stop and rest (no model turns during quiet periods), saves
+the verbatim lines in `~/.local/state/devloop-supervisor-wait/<project>/last-wake.txt`, and
+delivers a single-line wake prompt to your tmux session only when the pane is idle — never while
+the pane is in copy-mode, mid-turn, or showing an approval or trust prompt (preserving the role's
+approval perimeter and sandbox). If delivery fails (closed session, tmux error, or pane busy
+beyond `--delivery-timeout`), the waiter restores its cursor so no events are lost and records
+`heartbeat/supervisor.delivery-failed` so the watchdog alerts the operator at once. After each
+delivered wake, handle the items (check `last-wake.txt` for the full lines) and re-arm
+`role-wait.sh --role supervisor --deliver tmux` (or with `--rest` when nothing is to do).
 
 ## Rest
 
@@ -352,9 +381,11 @@ The watchdog of the roles (`devloop-role-watchdog@<project>`, ADR 0002, second p
 one of five states (the fifth, in maintenance, from #705). It only detects: it has no GitHub key and changes nothing.
 
 - **Active**: regular heartbeats. Out of the rest, whatever the period of the heartbeat, it is an
-  anomaly, reported as a stopped role (#1003): a wake delivered to you and not answered for more
+  anomaly, reported as a stopped role (#1003, #1101): a failed wake delivery
+  (`heartbeat/supervisor.delivery-failed`), a wake delivered to you and not answered for more
   than 900 seconds (you did not launch the wake-up again: for example the session stopped on an
-  interactive question of the CLI), or, with a valid heartbeat, a message in your mailbox for
+  interactive question of the CLI), a normal wait whose lock (`heartbeat/supervisor.lock`) is no
+  longer held after a valid heartbeat, or, with a valid heartbeat, a message in your mailbox for
   more than 900 seconds.
 - **At rest**: the rest declared, the sentinel active, the lock held: a line of information in
   its journal, once per rest, never an alarm. At rest it reports only anomalies, as a stopped

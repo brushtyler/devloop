@@ -2227,14 +2227,9 @@ fi
 # `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
-# riposo, in pausa o in manutenzione): un lock condiviso non si ottiene. Il file si apre in sola
-# lettura, senza crearlo; come lock_held di role-watchdog.sh.
+# riposo, in pausa o in manutenzione): usa ops_lock_held di ops/lib.sh.
 rest_lock_held() {
-    local fd held=1
-    { exec {fd}<"$COORDINATION_DIR/$COORDINATION_REST/$1.lock"; } 2>/dev/null || return 1
-    flock -n -s "$fd" || held=0
-    exec {fd}<&-
-    [ "$held" = 0 ]
+    ops_lock_held "$COORDINATION_DIR/$COORDINATION_REST/$1.lock"
 }
 # check_role_rest RUOLO UTENTE SESSIONE INIZIO: il riposo dichiarato dal ruolo (#684) vale solo se
 # è vivo, con le regole del watchdog dei ruoli (rest di role-watchdog.sh): svegliato dalla
@@ -2243,10 +2238,16 @@ rest_lock_held() {
 # stato di riposo senza lock è di una sessione finita: il ruolo della sessione aperta può essere
 # fermo prima del suo primo battito.
 check_role_rest() {
-    local role=$1 user=$2 session=$3 start=$4 motive='' wake='' at age
+    local role=$1 user=$2 session=$3 start=$4 motive='' wake='' at age d_fail='' d_at='' d_why=''
     local since lock=$COORDINATION_DIR/$COORDINATION_REST/$1.lock
     local enter="entrarci con sudo -u $user -H tmux attach -t $session"
     since=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
+    if d_fail=$(ops_delivery_failed "$role") && [ "${d_fail%% *}" -ge "$start" ]; then
+        d_at=${d_fail%% *}
+        d_why=${d_fail#* }
+        warn "la sessione $session di $user è aperta e il $role ha dichiarato il riposo dalle $since, ma la consegna della sveglia delle $(date -u -d "@$d_at" +%Y-%m-%dT%H:%M:%SZ) non è riuscita ($d_why); $enter"
+        return 0
+    fi
     read -r _ motive <"$COORDINATION_DIR/$COORDINATION_REST/$role" 2>/dev/null
     [ "$motive" = manutenzione ] || wake=$(ops_rest_wake "$role") || wake=''
     if [ -n "$wake" ] && [ "${wake%% *}" -ge "$start" ]; then
@@ -2281,8 +2282,12 @@ role_stopped_since() {
     printf '%s\n' "$at"
 }
 check_role_session() {
-    local role=$1 user=$2 session=devloop-$1${PROJECT:+-$PROJECT} open at='' period='' age
+    local role=$1 user=$2 session open at='' period='' age d_fail='' d_at='' d_why=''
+    local w_state='' w_mode='' deliv_at='' ok_info='' ok_at='' extra=''
     local beat=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1
+    local enter
+    session=$(ops_role_session "$role")
+    enter="entrarci con sudo -u $user -H tmux attach -t $session"
     local -a cmd=(/usr/bin/bash -c "$SESSION_PROBE" _ "$session")
     [ "$(id -un)" = "$user" ] || cmd=(sudo -u "$user" -H -- "${cmd[@]}")
     if [ "$DRY_RUN" = 1 ]; then
@@ -2310,17 +2315,40 @@ check_role_session() {
         check_role_rest "$role" "$user" "$session" "$at"
         return 0
     fi
+    if d_fail=$(ops_delivery_failed "$role"); then
+        d_at=${d_fail%% *}
+        d_why=${d_fail#* }
+        warn "la sessione $session di $user è aperta, ma la consegna della sveglia delle $(date -u -d "@$d_at" +%Y-%m-%dT%H:%M:%SZ) non è riuscita ($d_why); $enter"
+        return 0
+    fi
+    if [ -f "$beat.delivered" ] && read -r deliv_at _ <"$beat.delivered" 2>/dev/null \
+        && [[ $deliv_at =~ ^[0-9]{1,12}$ ]] && [ $(($(date +%s) - deliv_at)) -gt 900 ]; then
+        warn "la sessione $session di $user è aperta, ma la sveglia consegnata alle $(date -u -d "@$deliv_at" +%Y-%m-%dT%H:%M:%SZ) è senza risposta da più di 900s: il $role può essere fermo; $enter"
+        return 0
+    fi
     if [ -f "$beat" ] && read -r at period <"$beat" 2>/dev/null \
         && [[ $at =~ ^[0-9]{1,12}$ && $period =~ ^[1-9][0-9]{0,6}$ ]]; then
         age=$(($(date +%s) - at))
         if [ "$age" -le $((2 * period)) ]; then
-            ok "sessione $session aperta, battito di $((age / 60)) minuti fa"
+            if w_state=$(ops_wait_state "$role"); then
+                w_mode=${w_state#* }
+                if ! ops_lock_held "$beat.lock" && [ ! -f "$beat.delivered" ]; then
+                    warn "la sessione $session di $user è aperta e l'ultimo battito ($beat) è di $((age / 60)) minuti fa, ma l'attesa ($beat.lock) non è viva: il processo role-wait si è fermato; $enter"
+                    return 0
+                fi
+                extra=", attesa viva ($w_mode)"
+            fi
+            if ok_info=$(ops_delivery_ok "$role"); then
+                ok_at=${ok_info%% *}
+                extra="$extra, ultima consegna riuscita alle $(date -u -d "@$ok_at" +%Y-%m-%dT%H:%M:%SZ)"
+            fi
+            ok "sessione $session aperta, battito di $((age / 60)) minuti fa$extra"
             return 0
         fi
-        warn "la sessione $session di $user è aperta, ma l'ultimo battito ($beat) è di $((age / 60)) minuti fa, più di due periodi di ${period}s: il $role può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); entrarci con sudo -u $user -H tmux attach -t $session"
+        warn "la sessione $session di $user è aperta, ma l'ultimo battito ($beat) è di $((age / 60)) minuti fa, più di due periodi di ${period}s: il $role può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); $enter"
         return 0
     fi
-    warn "la sessione $session di $user è aperta, ma il $role non ha un battito ($beat): può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); entrarci con sudo -u $user -H tmux attach -t $session"
+    warn "la sessione $session di $user è aperta, ma il $role non ha un battito ($beat): può essere fermo (per esempio sulla domanda di fiducia della cartella, #745); $enter"
 }
 step "Sessioni dei ruoli e battiti (#745)"
 if user_exists "$SUPERVISOR_USER"; then

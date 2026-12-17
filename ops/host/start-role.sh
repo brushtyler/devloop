@@ -69,6 +69,9 @@ usage() {
     say '  --startup-timeout SECONDI'
     say '                   solo per supervisor: quanto aspettare il primo battito'
     say '                   del ruolo dopo l'"'"'avvio (default: 300)'
+    say '  --verify-delivery'
+    say '                   solo per supervisor: verifica sessione aperta, attesa viva'
+    say '                   e consegna riuscita di una sveglia dopo il primo turno (#1101)'
     say
     say "$OPS_COMMON_HELP"
 }
@@ -78,11 +81,13 @@ CLI=''
 MODEL=''
 STARTUP_TIMEOUT=''
 TIMEOUT_GIVEN=0
+VERIFY_DELIVERY=0
 CHECK=0
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
         --check) CHECK=1; shift ;;
+        --verify-delivery) VERIFY_DELIVERY=1; shift ;;
         --startup-timeout)
             [ $# -ge 2 ] || die '--startup-timeout vuole un numero di secondi'
             STARTUP_TIMEOUT=$2
@@ -112,10 +117,13 @@ done
 [ -n "$ROLE" ] || { usage >&2; exit 2; }
 if [ "$CHECK" = 1 ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] || die '--startup-timeout non vale con --check, che non avvia nulla'
+    [ "$VERIFY_DELIVERY" = 0 ] || die '--verify-delivery non vale con --check, che non avvia nulla'
     [ "$ROLE" != host ] || [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
 elif [ "$ROLE" = host ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] \
         || die "--startup-timeout vale solo per supervisor: l'agent dell'host non scrive battiti"
+    [ "$VERIFY_DELIVERY" = 0 ] \
+        || die "--verify-delivery vale solo per supervisor: l'agent dell'host non ha una sveglia"
 else
     [ "$TIMEOUT_GIVEN" = 1 ] || STARTUP_TIMEOUT=300
     [[ $STARTUP_TIMEOUT =~ ^[1-9][0-9]{0,5}$ ]] \
@@ -255,8 +263,13 @@ command -v tmux >/dev/null 2>&1 || die 'manca tmux: installarlo (apt-get install
 # script dei token, così il runbook non contiene percorsi di un host.
 CHANNEL=''
 if [ "$ROLE" = supervisor ]; then
+    WAKE_CMD="bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor"
+    # Con Codex (#1101) la chiusura di un turno non risveglia automaticamente un comando in
+    # background: role-wait.sh --deliver tmux stacca l'attesa e consegna alla sessione tmux del
+    # solo progetto conservando sandbox e perimetro di approvazione.
+    [ "$CLI" != codex ] || WAKE_CMD="$WAKE_CMD --deliver tmux"
     TOKENS=" For the section \"GitHub\": the key_dir of your app (DEVLOOP_APP_KEY_DIR) is $ROLE_KEY_DIR; you work in your clone $ROLE_DIR, and you run scripts/$ROLE-token.py from the clone $TOKEN_CLONE (cd there for each command)."
-    CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox of the roles is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/to-supervisor/, yours to the operator go in $COORDINATION_DIR/to-operator/; the script of the mailboxes (send, list, show, done) is bash $SUPERVISOR_OPS_DIR/host/mailbox.sh; your wake-up is bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor.$TOKENS Start now with the section \"At startup\".
+    CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox of the roles is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/to-supervisor/, yours to the operator go in $COORDINATION_DIR/to-operator/; the script of the mailboxes (send, list, show, done) is bash $SUPERVISOR_OPS_DIR/host/mailbox.sh; your wake-up is $WAKE_CMD.$TOKENS Start now with the section \"At startup\".
 
 "
 fi
@@ -319,7 +332,7 @@ fi
 # Una sessione per ruolo e per progetto (#629): con PROJECT devloop-<ruolo>-<progetto>, così le
 # sessioni dello stesso ruolo di due progetti dell'host hanno nomi distinti; senza PROJECT
 # devloop-<ruolo>, come prima. L'installazione con PROJECT=devloop prende anch'essa il nome nuovo.
-SESSION=devloop-$ROLE${PROJECT:+-$PROJECT}
+SESSION=$(ops_role_session "$ROLE")
 # Come l'utente del ruolo (sudo -u … -H), o direttamente se lo script gira già come lui.
 AS_ROLE=()
 [ "$(id -un)" = "$ROLE_USER" ] || AS_ROLE=(sudo -u "$ROLE_USER" -H --)
@@ -379,8 +392,11 @@ printf ' <istruzioni: %s>\n' "$RUNBOOK"
 # Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
 BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
 if [ "$DRY_RUN" = 1 ]; then
-    [ "$ROLE" = host ] \
-        || say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
+    if [ "$ROLE" != host ]; then
+        say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
+        [ "$VERIFY_DELIVERY" = 0 ] \
+            || say "  [dry-run] poi verifica sessione aperta, attesa viva e consegna riuscita (--verify-delivery)"
+    fi
     exit 0
 fi
 # L'avvio: un battito o un riposo del ruolo valgono solo se scritti da qui in poi. L'ora del file
@@ -407,24 +423,55 @@ fi
 
 # role_started: il ruolo è partito, cioè role-wait.sh ha scritto il suo battito ("<ora> <periodo>")
 # o il suo stato di riposo ("<inizio> <motivo>": riposo, pausa, manutenzione) dopo l'avvio: un
-# file diverso da quello di prima dell'avvio, con un'ora non precedente.
+# file diverso da quello di prima dell'avvio, con un'ora non precedente. Con --verify-delivery (o
+# quando role-wait.sh ha scritto .wait) verifica anche che il lock dell'attesa sia vivo (#1101).
+WAIT_ALIVE=0
+SAW_BEAT=0
 role_started() {
     local at='' period='' id
+    WAIT_ALIVE=0
     id=$(signal_id "$BEAT_FILE")
     if [ -n "$id" ] && [ "$id" != "$BEAT_BEFORE" ] && [ -f "$BEAT_FILE" ] \
         && read -r at period <"$BEAT_FILE" 2>/dev/null \
         && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$STARTED" ]; then
+        SAW_BEAT=1
+        if [ "$VERIFY_DELIVERY" = 1 ] || ops_wait_state "$ROLE" >/dev/null; then
+            if ops_lock_held "$BEAT_FILE.lock"; then
+                WAIT_ALIVE=1
+                return 0
+            fi
+            return 1
+        fi
         return 0
     fi
     id=$(signal_id "$REST_FILE")
     [ -n "$id" ] && [ "$id" != "$REST_BEFORE" ] || return 1
-    at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ]
+    if at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ]; then
+        SAW_BEAT=1
+        if [ "$VERIFY_DELIVERY" = 1 ] || [ -e "$REST_FILE.lock" ]; then
+            if ops_lock_held "$REST_FILE.lock"; then
+                WAIT_ALIVE=1
+                return 0
+            fi
+            return 1
+        fi
+        return 0
+    fi
+    return 1
 }
 
-# startup_failed: il ruolo non è partito entro il limite. Le ultime righe del pannello, la domanda
-# di fiducia della cartella se c'è, il comando per entrare; la sessione resta aperta.
+# startup_failed [MESSAGGIO]: il ruolo non è partito (o non ha superato la verifica della
+# consegna) entro il limite. Le ultime righe del pannello, la domanda di fiducia della cartella
+# se c'è, il comando per entrare; la sessione resta aperta.
 startup_failed() {
-    local pane shown map
+    local headline=${1:-} pane shown map
+    if [ -z "$headline" ]; then
+        if [ "$SAW_BEAT" = 1 ]; then
+            headline="la sessione $SESSION è aperta e il $ROLE ha scritto il primo battito ($BEAT_NAME), ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s dall'avvio."
+        else
+            headline="il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
+        fi
+    fi
     pane=$("${AS_ROLE[@]}" tmux capture-pane -p -t "=$SESSION:" 2>/dev/null) || pane=''
     # Senza le righe vuote in fondo (un pannello è alto quanto il terminale), le ultime 20.
     pane=$(printf '%s\n' "$pane" | awk '{ line[NR] = $0; if ($0 ~ /[^[:space:]]/) last = NR }
@@ -446,7 +493,7 @@ startup_failed() {
         fi
     fi
     {
-        say "$(basename "$0"): il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
+        say "$(basename "$0"): $headline"
         if [ -n "$shown" ]; then
             say "Le ultime righe del pannello:"
             printf '%s\n' "$shown" | sed 's/^/    | /'
@@ -470,12 +517,125 @@ startup_failed() {
     exit 1
 }
 
+# verify_post_turn_delivery: con --verify-delivery (#1101), dopo che sessione aperta e attesa
+# viva sono confermate, attende la fine del turno iniziale (pannello libero con lock dell'attesa
+# ancora vivo), invia una sonda nella casella del supervisore e attende un'evidenza di consegna
+# correlata alla sonda (heartbeat/ROLE.delivery-ok con probe=<nome> dopo la pubblicazione),
+# archiviazione del messaggio e riarmo dell'attesa con lock vivo.
+verify_post_turn_delivery() {
+    local inbox=$COORDINATION_DIR/to-$ROLE tmp probe probe_name probe_at
+    local beat_before rest_before delivery_ok_before
+    local d_fail='' d_why='' d_ok='' ok_at='' ok_mode='' ok_tag='' busy=''
+    local at='' period='' id saw_delivery=0 delivered_at=0 probe_gone=0
+    [ -d "$inbox" ] && [ -w "$inbox" ] \
+        || startup_failed "sessione $SESSION aperta e attesa viva, ma la casella del $ROLE non è scrivibile per la verifica della consegna."
+    # Attende la fine del turno iniziale (pannello libero con lock dell'attesa ancora vivo) prima
+    # di pubblicare la sonda, così la sonda non può essere presa in carico nel turno iniziale.
+    while :; do
+        if ! "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1; then
+            die "la sessione $SESSION si è chiusa prima della verifica della consegna del $ROLE"
+        fi
+        if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
+            startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita (${d_fail#* })."
+        fi
+        if ! busy=$(ops_pane_busy_reason "$SESSION" "${AS_ROLE[@]}"); then
+            if ops_lock_held "$BEAT_FILE.lock" || ops_lock_held "$REST_FILE.lock"; then
+                break
+            fi
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                startup_failed "sessione $SESSION aperta e turno iniziale terminato, ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s."
+            fi
+        elif [ "$(date +%s)" -ge "$DEADLINE" ]; then
+            startup_failed "sessione $SESSION aperta e attesa viva, ma il turno iniziale è ancora occupato ($busy) entro ${STARTUP_TIMEOUT}s."
+        fi
+        sleep 0.2
+    done
+    beat_before=$(signal_id "$BEAT_FILE")
+    rest_before=$(signal_id "$REST_FILE")
+    delivery_ok_before=$(signal_id "$BEAT_FILE.delivery-ok")
+    probe_at=$(date +%s)
+    tmp=$(mktemp "$inbox/.tmp-probe-XXXXXX") \
+        || startup_failed "sessione $SESSION aperta e attesa viva, ma non scrivo la sonda di verifica della consegna."
+    probe_name="$(date -u +%Y%m%dT%H%M%SZ)-startup-probe-${tmp##*.tmp-probe-}.txt"
+    probe="$inbox/$probe_name"
+    if ! { printf 'Da: root (verifica avvio start-role.sh), progetto %s\n\nVerifica consegna sveglia dopo la fine del turno (#1101): archivia questo messaggio con mailbox.sh done %s e riarma role-wait.sh.\n' \
+        "$REPO" "$probe_name" >"$tmp" \
+        && chmod 640 "$tmp" && mv -f "$tmp" "$probe"; }; then
+        rm -f "$tmp"
+        startup_failed "sessione $SESSION aperta e attesa viva, ma non pubblico la sonda di verifica della consegna."
+    fi
+    say "  attesa viva; verifico la consegna di una sveglia dopo il turno (--verify-delivery)"
+    while :; do
+        if ! "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1; then
+            rm -f "$probe" 2>/dev/null || true
+            die "la sessione $SESSION si è chiusa durante la verifica della consegna del $ROLE"
+        fi
+        if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$probe_at" ]; then
+            d_why=${d_fail#* }
+            rm -f "$probe" 2>/dev/null || true
+            startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita ($d_why)."
+        fi
+        if [ "$saw_delivery" = 0 ]; then
+            id=$(signal_id "$BEAT_FILE.delivery-ok")
+            if [ -n "$id" ] && [ "$id" != "$delivery_ok_before" ] \
+                && d_ok=$(ops_delivery_ok "$ROLE"); then
+                read -r ok_at ok_mode ok_tag _ <<<"$d_ok"
+                if [ "$ok_at" -ge "$probe_at" ] && [ "$ok_tag" = "probe=$probe_name" ]; then
+                    if { [ "$CLI" = codex ] && [ "$ok_mode" = tmux ]; } \
+                        || { [ "$CLI" != codex ] && [[ $ok_mode =~ ^(stdout|tmux)$ ]]; }; then
+                        saw_delivery=1
+                        delivered_at=$ok_at
+                    fi
+                fi
+            fi
+        fi
+        if [ "$saw_delivery" = 1 ] && [ ! -e "$probe" ] && [ ! -f "$BEAT_FILE.delivered" ]; then
+            id=$(signal_id "$BEAT_FILE")
+            if [ -n "$id" ] && [ "$id" != "$beat_before" ] && [ -f "$BEAT_FILE" ] \
+                && read -r at period <"$BEAT_FILE" 2>/dev/null \
+                && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$delivered_at" ] \
+                && ops_lock_held "$BEAT_FILE.lock"; then
+                return 0
+            fi
+            id=$(signal_id "$REST_FILE")
+            if [ -n "$id" ] && [ "$id" != "$rest_before" ] \
+                && at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$delivered_at" ] \
+                && ops_lock_held "$REST_FILE.lock"; then
+                return 0
+            fi
+        fi
+        if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+            probe_gone=0
+            [ -e "$probe" ] || probe_gone=1
+            rm -f "$probe" 2>/dev/null || true
+            if [ "$saw_delivery" = 0 ] && [ "$probe_gone" = 1 ]; then
+                startup_failed "sessione $SESSION aperta e attesa viva, ma la sonda è stata rimossa senza alcuna consegna registrata della sveglia (nessun risveglio post-turno dimostrato)."
+            fi
+            if [ "$saw_delivery" = 1 ] || [ -f "$BEAT_FILE.delivered" ]; then
+                startup_failed "sessione $SESSION aperta e attesa viva, ma la verifica della consegna non è stata confermata entro ${STARTUP_TIMEOUT}s (sveglia consegnata ma non riarmata)."
+            fi
+            startup_failed "sessione $SESSION aperta e attesa viva, ma la verifica della consegna non è riuscita entro ${STARTUP_TIMEOUT}s (sonda non gestita)."
+        fi
+        sleep 0.2
+    done
+}
+
 say "  attendo il primo battito del $ROLE ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
 DEADLINE=$((STARTED + STARTUP_TIMEOUT))
 until role_started; do
     "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1 \
         || die "la sessione $SESSION si è chiusa prima del primo battito del $ROLE: la CLI è uscita (per esempio con «No, exit» alla domanda di fiducia della cartella). Rilanciare start-role.sh"
+    if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
+        startup_failed "sessione $SESSION aperta, ma la consegna della sveglia non è riuscita (${d_fail#* })."
+    fi
     [ "$(date +%s)" -lt "$DEADLINE" ] || startup_failed
     sleep 1
 done
-say "Sessione avviata: il $ROLE ha scritto il primo battito. Per entrarci: $ATTACH"
+if [ "$VERIFY_DELIVERY" = 1 ]; then
+    verify_post_turn_delivery
+    say "Sessione avviata: sessione $SESSION aperta, attesa viva, consegna riuscita. Per entrarci: $ATTACH"
+elif [ "$WAIT_ALIVE" = 1 ]; then
+    say "Sessione avviata: il $ROLE ha scritto il primo battito; sessione $SESSION aperta, attesa viva. Per entrarci: $ATTACH"
+else
+    say "Sessione avviata: il $ROLE ha scritto il primo battito. Per entrarci: $ATTACH"
+fi

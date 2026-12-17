@@ -273,14 +273,9 @@ waiting_work() {
 }
 
 # lock_held ROLE: il lock del riposo di ROLE è tenuto (da role-wait.sh --rest, in esclusiva): un
-# lock condiviso non si ottiene. Il file si apre in sola lettura, senza crearlo.
+# lock condiviso non si ottiene. Usa ops_lock_held di ops/lib.sh.
 lock_held() {
-    local fd held=1
-    # Fra graffe: la redirezione di stderr vale solo per l'apertura, non per il resto dello script.
-    { exec {fd}<"$REST/$1.lock"; } 2>/dev/null || return 1
-    flock -n -s "$fd" || held=0
-    exec {fd}<&-
-    [ "$held" = 0 ]
+    ops_lock_held "$REST/$1.lock"
 }
 
 # wake_kind MOTIVO: il tipo del segnale della sentinella ("casella: …", "evento: …", "log: …", …),
@@ -315,8 +310,14 @@ oldest_message() {
 # risveglio non gira (per esempio la CLI l'ha fermato per la memoria) e nessuno legge il segnale.
 rest() {
     local role=$1 start wake at why oldest age text queue='coda vuota' anomalies=() name since
-    local motive='' waits=0 woken=''
+    local motive='' waits=0 woken='' d_fail='' d_at='' d_why=''
     start=$(ops_rest_start "$role") || return 1
+    # Consegna fallita durante o dopo l'ingresso in riposo/pausa/manutenzione (#1101).
+    if d_fail=$(ops_delivery_failed "$role") && [ "${d_fail%% *}" -ge "$start" ]; then
+        d_at=${d_fail%% *}
+        d_why=${d_fail#* }
+        anomalies+=("consegna:la consegna della sveglia delle $(utc "$d_at") non è riuscita ($d_why): verificare la sessione del ruolo")
+    fi
     # In manutenzione (#705) la sveglia del ruolo legge da sé la casella e la manutenzione: la
     # sentinella e i suoi segnali non contano (un passo sull'host può riavviarla).
     read -r at motive <"$REST/$role" 2>/dev/null
@@ -448,14 +449,21 @@ state() {
     stopped "$1"
 }
 
-# waiting ROLE: l'attesa normale di ROLE, fuori dal riposo (#1003), dopo beat. Una sveglia
-# consegnata (heartbeat/ROLE.delivered di role-wait.sh) senza risposta da più di
-# WAKE_ANSWER_TIMEOUT secondi è un'anomalia, anche con il battito ancora valido o già vecchio
-# (prima del fermo per i due periodi, perché lo stato non cambi, e l'avviso non si ripeta, quando
-# arrivano). Con il battito valido lo è anche un messaggio in to-ROLE/ da più di
-# WAKE_ANSWER_TIMEOUT secondi: la sveglia, che legge la casella ogni secondo, non gira.
+# waiting ROLE: l'attesa normale di ROLE, fuori dal riposo (#1003, #1101), dopo beat. Una consegna
+# fallita (heartbeat/ROLE.delivery-failed), una sveglia consegnata (heartbeat/ROLE.delivered)
+# senza risposta da più di WAKE_ANSWER_TIMEOUT secondi, un'attesa dichiarata (heartbeat/ROLE.wait)
+# il cui lock (heartbeat/ROLE.lock) non è più tenuto o un messaggio in to-ROLE/ da più di
+# WAKE_ANSWER_TIMEOUT secondi sono anomalie, anche con il battito ancora valido.
 waiting() {
-    local at='' oldest age file=$BEATS/$1.delivered
+    local at='' oldest age file=$BEATS/$1.delivered d_fail='' d_why=''
+    if d_fail=$(ops_delivery_failed "$1"); then
+        at=${d_fail%% *}
+        d_why=${d_fail#* }
+        BEAT_STATE=anomalia
+        BEAT_KEY="anomalia@$at:consegna"
+        BEAT_WHY="consegna della sveglia delle $(utc "$at") non riuscita ($d_why): verificare la sessione del ruolo"
+        return 0
+    fi
     if [ -f "$file" ] && read -r at _ <"$file" 2>/dev/null && [[ $at =~ ^[0-9]{1,12}$ ]] \
         && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ]; then
         BEAT_STATE=anomalia
@@ -464,6 +472,12 @@ waiting() {
         return 0
     fi
     [ "$BEAT_STATE" = ok ] || return 0
+    if ops_wait_state "$1" >/dev/null && [ ! -f "$file" ] && ! ops_lock_held "$BEATS/$1.lock"; then
+        BEAT_STATE=anomalia
+        BEAT_KEY="anomalia@attesa:lock"
+        BEAT_WHY="attivo ($BEAT_WHY), ma l'attesa ($BEATS/$1.lock) non è viva: il processo role-wait si è fermato dopo il battito senza consegnare una sveglia"
+        return 0
+    fi
     oldest=$(oldest_message "$1")
     [ -n "$oldest" ] || return 0
     age=$((NOW - oldest))

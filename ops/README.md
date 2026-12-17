@@ -137,7 +137,15 @@ sudo -u supervisor-acme-devloop -H tmux attach -t devloop-supervisor-widget   # 
   all'operatore, nella sessione. Per `host` lo script dichiara solo la creazione della sessione tmux: l'agent
   dell'host non scrive battiti, e il suo avvio non si verifica (`--startup-timeout` non vale).
   `check-host.sh` segnala con un avviso un ruolo con la sessione tmux aperta ma senza battito
-  recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo: come per il
+  recente (più vecchio di due periodi, come per il watchdog) né un riposo vivo, oppure (#1101)
+  con una consegna della sveglia fallita (`heartbeat/supervisor.delivery-failed`), una sveglia
+  consegnata senza risposta da più di 900 secondi o un'attesa normale il cui lock
+  (`heartbeat/supervisor.lock`) non è più tenuto: con l'attesa viva distingue sessione aperta,
+  attesa viva e ultima consegna riuscita. Per Codex (#1101), `start-role.sh` indica nel primo
+  messaggio `role-wait.sh --role supervisor --deliver tmux`, che stacca l'attesa per la sola
+  sessione del progetto, accorpa gli eventi ravvicinati e consegna al pannello solo quando è
+  libero (mai su domande di approvazione o fiducia); con `--verify-delivery` verifica all'avvio
+  sessione aperta, attesa viva e consegna riuscita di una sonda nella casella. Come per il
   watchdog, il riposo vale solo se la sua attesa tiene il lock `$COORDINATION_DIR/rest/<ruolo>.lock`
   o, svegliato dalla sentinella, il ruolo riprende i battiti entro `REST_WAKE_TIMEOUT`; uno stato
   di riposo rimasto da una sessione finita non nasconde un ruolo fermo. La sessione del

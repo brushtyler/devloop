@@ -113,27 +113,36 @@ OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$OPS_DIR/lib.sh"
 set +e  # un comando che fallisce si gestisce qui, non interrompe la sveglia
 
-# Ogni quanti secondi si leggono la casella (POLL), il flusso (STREAM_POLL) e il servizio
-# (LOCAL_POLL).
+# Ogni quanti secondi si leggono la casella (POLL), il flusso (STREAM_POLL), il servizio
+# (LOCAL_POLL) e lo stato della sessione tmux (SESSION_POLL).
 POLL=1
 STREAM_POLL=5
 LOCAL_POLL=60
+SESSION_POLL=2
 # Il riposo più lungo senza segnale della sentinella (#684): un giorno e un'ora, oltre il
 # controllo giornaliero.
 REST_MAX_WAIT=90000
 
 usage() {
-    say "Uso: bash $0 --role supervisor [--params FILE] [--period SECONDI] [--rest]"
+    say "Uso: bash $0 --role supervisor [--params FILE] [--period SECONDI] [--rest] [--deliver stdout|tmux] [--coalesce SECONDI] [--delivery-timeout SECONDI]"
     say
     say '  --role RUOLO      il ruolo che aspetta: supervisor, il solo servito (#991)'
     say '  --period SECONDI  il controllo periodico (default: ROLE_WAIT_PERIOD, 3600)'
     say '  --params FILE     i parametri (default: params.env accanto a questa copia)'
     say "  --rest            entra in riposo e aspetta solo il segnale della sentinella (#684)"
+    say '  --deliver MODO    stdout (default) o tmux: stacca la sveglia e consegna alla sessione tmux del progetto (#1101)'
+    say '  --coalesce SEC    finestra di accorpamento degli eventi ravvicinati (default: 3 con --deliver tmux, 0 con stdout)'
+    say '  --delivery-timeout SEC  attesa massima se la sessione tmux è occupata (default: 120)'
 }
 
 ROLE=''
 PERIOD=''
 REST=0
+DELIVER=stdout
+COALESCE=''
+DELIVERY_TIMEOUT=120
+DETACHED_READY=''
+TARGET_SESSION_ID=''
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
@@ -153,6 +162,31 @@ while [ $# -gt 0 ]; do
             PARAMS_FILE=$2
             shift 2
             ;;
+        --deliver)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            DELIVER=$2
+            shift 2
+            ;;
+        --coalesce)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            COALESCE=$2
+            shift 2
+            ;;
+        --delivery-timeout)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            DELIVERY_TIMEOUT=$2
+            shift 2
+            ;;
+        --detached-child)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            DETACHED_READY=$2
+            shift 2
+            ;;
+        --session-id)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            TARGET_SESSION_ID=$2
+            shift 2
+            ;;
         *) printf '%s: opzione sconosciuta: %s (vedi --help)\n' "$(basename "$0")" "$1" >&2; exit 2 ;;
     esac
 done
@@ -162,26 +196,56 @@ case $ROLE in
     supervisor) INBOX=to-supervisor ROLE_NAME=supervisore ;;
     *) printf '%s: --role vuole supervisor (il coordinatore è ritirato, ADR 0013)\n' "$(basename "$0")" >&2; exit 2 ;;
 esac
+case $DELIVER in
+    stdout | tmux) ;;
+    *) printf '%s: --deliver vuole stdout o tmux: %s\n' "$(basename "$0")" "$DELIVER" >&2; exit 2 ;;
+esac
+if [ -z "$COALESCE" ]; then
+    if [ "$DELIVER" = tmux ]; then COALESCE=3; else COALESCE=0; fi
+fi
+[[ $COALESCE =~ ^[0-9]{1,2}$ ]] && [ "$COALESCE" -le 60 ] \
+    || { say "--coalesce vuole un numero intero tra 0 e 60: '$COALESCE'" >&2; exit 2; }
+[[ $DELIVERY_TIMEOUT =~ ^[1-9][0-9]{0,3}$ ]] && [ "$DELIVERY_TIMEOUT" -le 3600 ] \
+    || { say "--delivery-timeout vuole un numero intero tra 1 e 3600: '$DELIVERY_TIMEOUT'" >&2; exit 2; }
+
+DETACHED=0
+READY_SENT=0
+WAITED=0
+[ -z "$DETACHED_READY" ] || DETACHED=1
+if [ "$DETACHED" = 1 ]; then
+    trap '' HUP
+fi
 
 ops_load_params
 ROLE_USER=$SUPERVISOR_USER
 : "${PERIOD:=$ROLE_WAIT_PERIOD}"
 [[ $PERIOD =~ ^[1-9][0-9]{0,6}$ ]] || { say "--period vuole un numero di secondi: '$PERIOD'" >&2; exit 2; }
 [ "$(id -un)" = "$ROLE_USER" ] || die "va eseguito come $ROLE_USER, il $ROLE_NAME"
+TARGET_SESSION=$(ops_role_session "$ROLE")
 cd / || exit 1
 
 # Il battito (#602): prima di tutto, così anche un risveglio che poi si ferma su un errore dice
 # che il ruolo è vivo. Atomico, da un file temporaneo che comincia con "." (il watchdog lo salta).
 HEARTBEAT=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE
-beat() {
-    local tmp
+WAIT_LOCK=$HEARTBEAT.lock
+WAIT_STATE=$HEARTBEAT.wait
+DELIVERED=$HEARTBEAT.delivered
+DELIVERY_OK=$HEARTBEAT.delivery-ok
+DELIVERY_FAILED=$HEARTBEAT.delivery-failed
+WAIT_LOCK_FD=''
+
+write_heartbeat_file() {
+    local dest=$1 body=$2 tmp
     tmp=$(mktemp "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/.tmp-XXXXXX" 2>/dev/null) || return 1
-    if printf '%s %s\n' "$(date +%s)" "$PERIOD" >"$tmp" && chmod 664 "$tmp" \
-        && mv -f "$tmp" "$HEARTBEAT"; then
+    if printf '%s\n' "$body" >"$tmp" && chmod 664 "$tmp" && mv -f "$tmp" "$dest"; then
         return 0
     fi
     rm -f "$tmp"
     return 1
+}
+
+beat() {
+    write_heartbeat_file "$HEARTBEAT" "$(date +%s) $PERIOD"
 }
 beat_or_warn() {
     beat || printf 'role-wait: non scrivo il battito %s: il watchdog dei ruoli vedrà il %s fermo (setup-supervisor.sh)\n' \
@@ -198,53 +262,184 @@ end_rest() {
         || printf 'role-wait: non tolgo lo stato di riposo %s (setup-supervisor.sh)\n' \
             "$REST_STATE" >&2
 }
-# Le sveglie consegnate (#1003): il registro della sveglia di prima tolto a ogni avvio, prima del
-# battito (il ruolo ha risposto rilanciando la sveglia); scritto da woke, a ogni uscita con 0
-# dopo le righe per il ruolo. Atomico, come il battito.
-DELIVERED=$HEARTBEAT.delivered
-answered() {
-    [ -e "$DELIVERED" ] || return 0
-    rm -f "$DELIVERED" 2>/dev/null \
-        || printf 'role-wait: non tolgo la sveglia consegnata %s: il watchdog dei ruoli vedrà il %s senza risposta (setup-supervisor.sh)\n' \
-            "$DELIVERED" "$ROLE_NAME" >&2
+# Lo stato dell'attesa normale (#1101): scritto quando role-wait entra in attesa tenendo il lock
+# esclusivo WAIT_LOCK, tolto all'uscita con consegna riuscita (woke) o alla chiusura intenzionale.
+# Se il processo muore all'improvviso, WAIT_STATE resta senza lock: il watchdog lo segnala subito.
+set_wait_state() {
+    local mode=wait
+    [ "$DELIVER" != tmux ] || mode=tmux
+    write_heartbeat_file "$WAIT_STATE" "$(date +%s) $mode" 2>/dev/null || true
 }
-delivered() {
-    local tmp
-    if tmp=$(mktemp "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/.tmp-XXXXXX" 2>/dev/null); then
-        if printf '%s\n' "$(date +%s)" >"$tmp" && chmod 664 "$tmp" && mv -f "$tmp" "$DELIVERED"
-        then
+clear_wait_state() {
+    [ -e "$WAIT_STATE" ] || return 0
+    rm -f "$WAIT_STATE" 2>/dev/null || true
+}
+acquire_wait_lock() {
+    local hb_dir=$COORDINATION_DIR/$COORDINATION_HEARTBEAT
+    if [ ! -d "$hb_dir" ] || [ ! -w "$hb_dir" ]; then
+        [ "$DELIVER" = tmux ] && fail_wait "non scrivo in $hb_dir: setup-$ROLE.sh"
+        return 0
+    fi
+    if [ -z "$WAIT_LOCK_FD" ]; then
+        # Fra graffe: la redirezione di stderr vale solo per l'apertura, non per il resto dello script.
+        { exec {WAIT_LOCK_FD}>>"$WAIT_LOCK"; } 2>/dev/null \
+            || { [ "$DELIVER" = tmux ] && fail_wait "non apro il lock $WAIT_LOCK"; return 0; }
+        chmod 664 "$WAIT_LOCK" 2>/dev/null || true
+        if ! flock -n "$WAIT_LOCK_FD"; then
+            exec {WAIT_LOCK_FD}>&-
+            WAIT_LOCK_FD=''
+            [ "$DELIVER" = tmux ] && fail_wait "il lock $WAIT_LOCK è già tenuto: un'altra attesa del $ROLE_NAME è in corso"
             return 0
         fi
-        rm -f "$tmp"
     fi
+    set_wait_state
+}
+release_wait_lock() {
+    clear_wait_state
+    if [ -n "$WAIT_LOCK_FD" ]; then
+        exec {WAIT_LOCK_FD}>&-
+        WAIT_LOCK_FD=''
+    fi
+}
+# Le sveglie consegnate (#1003) e gli esiti della consegna (#1101).
+answered() {
+    if [ -e "$DELIVERED" ]; then
+        rm -f "$DELIVERED" 2>/dev/null \
+            || printf 'role-wait: non tolgo la sveglia consegnata %s: il watchdog dei ruoli vedrà il %s senza risposta (setup-supervisor.sh)\n' \
+                "$DELIVERED" "$ROLE_NAME" >&2
+    fi
+    [ ! -e "$DELIVERY_FAILED" ] || rm -f "$DELIVERY_FAILED" 2>/dev/null || true
+}
+delivered() {
+    write_heartbeat_file "$DELIVERED" "$(date +%s)" && return 0
     printf 'role-wait: non registro la sveglia consegnata %s: il watchdog dei ruoli non vedrà un %s che non risponde (setup-supervisor.sh)\n' \
         "$DELIVERED" "$ROLE_NAME" >&2
+}
+delivery_probe_tag() {
+    local payload=$1 f='' name=''
+    if [[ $payload =~ ([0-9]{8}T[0-9]{6}Z-startup-probe-[A-Za-z0-9_-]+\.txt) ]]; then
+        printf 'probe=%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    case $payload in
+        *'casella: '*)
+            for f in "$BOX"/*-startup-probe-*.txt; do
+                [ -f "$f" ] || continue
+                name=$(basename "$f")
+                if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-startup-probe-[A-Za-z0-9_-]+\.txt$ ]]; then
+                    printf 'probe=%s\n' "$name"
+                    return 0
+                fi
+            done
+            ;;
+    esac
+    return 1
+}
+record_delivery_ok() {
+    local mode=${1:-tmux} payload=${2:-} tag='' body
+    body="$(date +%s) $mode"
+    if tag=$(delivery_probe_tag "$payload"); then
+        body="$body $tag"
+    fi
+    write_heartbeat_file "$DELIVERY_OK" "$body" 2>/dev/null || true
+}
+record_delivery_failed() {
+    local why=$1
+    write_heartbeat_file "$DELIVERY_FAILED" "$(date +%s) $why" 2>/dev/null || true
+}
+signal_ready() {
+    [ "$DETACHED" = 1 ] && [ "$READY_SENT" = 0 ] || return 0
+    READY_SENT=1
+    printf '%s\n' "$1" >"$DETACHED_READY.tmp" && mv -f "$DETACHED_READY.tmp" "$DETACHED_READY"
+}
+fail_wait() {
+    if [ "$DETACHED" = 1 ] && [ "$READY_SENT" = 0 ]; then
+        signal_ready "err $1"
+        exit 1
+    fi
+    die "$1"
 }
 # L'uscita con 0 dopo le righe per il ruolo: la sveglia consegnata. Solo qui, non in una trap
 # EXIT: un'uscita per un segnale (la sessione chiusa, SIGHUP; l'attesa fermata, SIGTERM) può
 # arrivarci con $? a 0, senza righe stampate.
 woke() {
     delivered
+    clear_wait_state
     exit 0
 }
-answered
-if [ "$REST" = 0 ]; then
-    beat_or_warn
-    end_rest
+
+if [ "$DELIVER" = stdout ]; then
+    answered
+    if [ "$REST" = 0 ]; then
+        beat_or_warn
+        end_rest
+    fi
 fi
 
 BOX=$COORDINATION_DIR/$INBOX
 [ -d "$BOX" ] && [ -r "$BOX" ] && [ -x "$BOX" ] \
-    || die "non leggo la casella $BOX: setup-$ROLE.sh, poi una sessione nuova del $ROLE_NAME (il gruppo $COORDINATION_GROUP)"
+    || fail_wait "non leggo la casella $BOX: setup-$ROLE.sh, poi una sessione nuova del $ROLE_NAME (il gruppo $COORDINATION_GROUP)"
 # Il flusso degli eventi del progetto (#683), che devloop run scrive e il ruolo legge.
 STREAM=$STATE_PATH/$EVENTS_DIR
 # Lo stato per progetto: OPS_INSTANCE, il progetto o _default senza PROJECT, così il ruolo di più
 # progetti (o un progetto "default") non mescola il suo stato, né il cursore del flusso, fra
 # installazioni.
 MINE=${HOME:?}/.local/state/devloop-$ROLE-wait/$OPS_INSTANCE
-mkdir -p -m 700 "$MINE" || die "non creo $MINE"
+mkdir -p -m 700 "$MINE" || fail_wait "non creo $MINE"
 SERVICE_SEEN=$MINE/service
 CURSOR=$MINE/events.cursor
+WAIT_META=$MINE/wait.meta
+LAST_WAKE=$MINE/last-wake.txt
+WAIT_LOG=$MINE/wait.log
+
+# Identità della sessione tmux del solo progetto (#1101): "<session_id> <session_created>", solo
+# se la sessione è aperta e il pannello non è morto.
+session_identity() {
+    local info dead='' sid='' created=''
+    info=$(tmux display-message -p -t "=$TARGET_SESSION:" '#{pane_dead} #{session_id} #{session_created}' 2>/dev/null) || return 1
+    read -r dead sid created <<<"$info"
+    [ "$dead" = 0 ] && [ -n "$sid" ] && [ -n "$created" ] || return 1
+    printf '%s %s\n' "$sid" "$created"
+}
+
+# cleanup_stale_waiter: se un'attesa staccata precedente apparteneva a una sessione tmux ormai
+# sostituita (stesso progetto, identità tmux diversa), la termina prima di verificare i lock.
+cleanup_stale_waiter() {
+    local old_pid='' old_sid='' old_created='' owner='' i
+    [ -f "$WAIT_META" ] || return 0
+    read -r old_pid old_sid old_created <"$WAIT_META" 2>/dev/null || return 0
+    [[ $old_pid =~ ^[1-9][0-9]*$ ]] || return 0
+    [ "$old_sid $old_created" != "$TARGET_SESSION_ID" ] || return 0
+    kill -0 "$old_pid" 2>/dev/null || return 0
+    owner=$(stat -c %u "/proc/$old_pid" 2>/dev/null || true)
+    [ "$owner" = "$(id -u)" ] || return 0
+    if [ -r "/proc/$old_pid/cmdline" ] \
+        && tr '\0' ' ' <"/proc/$old_pid/cmdline" 2>/dev/null | grep -qF 'role-wait.sh'; then
+        kill -TERM "$old_pid" 2>/dev/null || true
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            ops_lock_held "$WAIT_LOCK" || ops_lock_held "$REST_STATE.lock" || break
+            sleep 0.2
+        done
+    fi
+}
+
+if [ "$DELIVER" = tmux ] && [ "$DETACHED" = 0 ]; then
+    if [ -n "${DEVLOOP_ROLE_SESSION:-}" ] && [ "$DEVLOOP_ROLE_SESSION" != "$TARGET_SESSION" ]; then
+        die "isolamento fra progetti: DEVLOOP_ROLE_SESSION è '$DEVLOOP_ROLE_SESSION', ma questo progetto usa '$TARGET_SESSION'"
+    fi
+    command -v tmux >/dev/null 2>&1 || die 'manca tmux: --deliver tmux richiede tmux'
+    TARGET_SESSION_ID=$(session_identity) \
+        || die "la sessione tmux $TARGET_SESSION non è aperta (o non raggiungibile dalla sandbox): non armo l'attesa"
+    cleanup_stale_waiter
+    if ops_lock_held "$WAIT_LOCK" || ops_lock_held "$REST_STATE.lock"; then
+        die "un'altra attesa del $ROLE_NAME è già attiva per $TARGET_SESSION"
+    fi
+    answered
+    if [ "$REST" = 0 ]; then
+        beat_or_warn
+        end_rest
+    fi
+fi
 
 # Una riga del flusso che sveglia il ruolo: ops_role_event di lib.sh, lo stesso filtro della
 # sentinella dei ruoli a riposo (#684).
@@ -473,14 +668,305 @@ local_events() {
 # L'ora UTC di SECONDI dall'epoca.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
+# La manutenzione dell'host (#705), prima della pausa e del riposo: ogni cambio una volta,
+# MAINT_SEEN ("<inizio> <fase> <scadenza>", con la fase corso, scaduta o finita, e la scadenza
+# che il ruolo ha avuto, "-" se non ancora fissata) dice qual è l'ultimo che il ruolo ha avuto.
+MAINT_SEEN=$MINE/maintenance
+LAUNCH=$(date +%s)
+
+# Snapshot e ripristino dello stato locale (cursore, servizio, manutenzione) prima di leggere
+# eventi per una consegna tmux (#1101): se la consegna fallisce (sessione chiusa o occupata), o
+# se la pausa inizia durante l'accorpamento, nessun evento del flusso va perso.
+SNAP_CURSOR_SET=0 SNAP_CURSOR=''
+SNAP_SERVICE_SET=0 SNAP_SERVICE=''
+SNAP_MAINT_SET=0 SNAP_MAINT=''
+snapshot_state() {
+    if [ -f "$CURSOR" ]; then
+        SNAP_CURSOR_SET=1
+        SNAP_CURSOR=$(cat "$CURSOR" 2>/dev/null || true)
+    else
+        SNAP_CURSOR_SET=0
+        SNAP_CURSOR=''
+    fi
+    if [ -f "$SERVICE_SEEN" ]; then
+        SNAP_SERVICE_SET=1
+        SNAP_SERVICE=$(cat "$SERVICE_SEEN" 2>/dev/null || true)
+    else
+        SNAP_SERVICE_SET=0
+        SNAP_SERVICE=''
+    fi
+    if [ -f "$MAINT_SEEN" ]; then
+        SNAP_MAINT_SET=1
+        SNAP_MAINT=$(cat "$MAINT_SEEN" 2>/dev/null || true)
+    else
+        SNAP_MAINT_SET=0
+        SNAP_MAINT=''
+    fi
+}
+restore_event_state() {
+    if [ "$SNAP_CURSOR_SET" = 1 ]; then
+        save "$CURSOR" "$SNAP_CURSOR"$'\n'
+    else
+        rm -f "$CURSOR" 2>/dev/null || true
+    fi
+    if [ "$SNAP_SERVICE_SET" = 1 ]; then
+        save "$SERVICE_SEEN" "$SNAP_SERVICE"
+    else
+        rm -f "$SERVICE_SEEN" 2>/dev/null || true
+    fi
+}
+restore_state() {
+    restore_event_state
+    if [ "$SNAP_MAINT_SET" = 1 ]; then
+        save "$MAINT_SEEN" "$SNAP_MAINT"$'\n'
+    else
+        rm -f "$MAINT_SEEN" 2>/dev/null || true
+    fi
+}
+
+# operator_stopped_now: l'operatore ha fermato il ruolo (`devloop role stop`, #753) o spento i
+# ruoli (`pause --roles-off`, #748) dopo l'avvio di questa attesa.
+operator_stopped_now() {
+    local mark at='' last=$LAUNCH beat_at='' rest_at=''
+    if ops_roles_closing >/dev/null; then
+        return 0
+    fi
+    mark=$(ops_role_stopped "$ROLE") || return 1
+    read -r at _ <<<"$mark"
+    [ -f "$HEARTBEAT" ] && read -r beat_at _ <"$HEARTBEAT" 2>/dev/null \
+        && [[ $beat_at =~ ^[0-9]{1,12}$ ]] && [ "$beat_at" -gt "$last" ] && last=$beat_at
+    rest_at=$(ops_rest_start "$ROLE") && [ "$rest_at" -gt "$last" ] && last=$rest_at
+    [ "$at" -ge "$last" ]
+}
+
+# check_detached_session: in modalità --deliver tmux staccata, verifica che la sessione tmux del
+# progetto sia ancora la stessa e aperta. Una chiusura intenzionale dell'operatore esce pulita;
+# una chiusura inattesa registra il fallimento della consegna ed esce con 1.
+check_detached_session() {
+    local cur=''
+    [ "$DELIVER" = tmux ] && [ "$DETACHED" = 1 ] || return 0
+    cur=$(session_identity) || cur=''
+    if [ -n "$cur" ] && [ "$cur" = "$TARGET_SESSION_ID" ]; then
+        return 0
+    fi
+    if operator_stopped_now; then
+        release_wait_lock
+        exit 0
+    fi
+    record_delivery_failed 'sessione-chiusa'
+    release_wait_lock
+    exit 1
+}
+
+# pane_busy_reason: delega a ops_pane_busy_reason di ops/lib.sh per la sessione del progetto.
+# Non invia mai tasti o Invio in una finestra di approvazione o di fiducia (#1101).
+pane_busy_reason() {
+    ops_pane_busy_reason "$TARGET_SESSION"
+}
+
+format_tmux_prompt() {
+    python3 -I -B - "$OPS_INSTANCE" "$LAST_WAKE" "$1" <<'EOF'
+import re, sys
+instance, path, text = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [re.sub(r'[\x00-\x1f\x7f]+', ' ', line).strip() for line in text.splitlines()]
+lines = [line for line in lines if line]
+summary = ' | '.join(lines)
+if len(summary) > 380:
+    summary = summary[:377] + '...'
+print(f'[devloop-wake progetto={instance}] {summary} (dettaglio: {path}). '
+      'Agisci secondo il runbook e riarma role-wait.sh --role supervisor --deliver tmux.')
+EOF
+}
+
+# refresh_pending_into ACCUM: in attesa normale, raccoglie eventuali nuovi eventi del flusso e
+# del servizio in ACCUM_OTHER e aggiorna la riga unica della casella in ACCUM_INBOX.
+ACCUM_INBOX=''
+ACCUM_OTHER=''
+split_events() {
+    local line
+    ACCUM_INBOX=''
+    ACCUM_OTHER=''
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case $line in
+            'casella: '*) ACCUM_INBOX="$line"$'\n' ;;
+            *) ACCUM_OTHER+="$line"$'\n' ;;
+        esac
+    done <<<"$1"
+}
+collect_inbox_only() {
+    local EVENTS=''
+    inbox_events
+    [ -z "$EVENTS" ] || ACCUM_INBOX=$EVENTS
+}
+collect_more_normal_events() {
+    local EVENTS=''
+    collect_inbox_only
+    stream_events
+    [ -z "$EVENTS" ] || ACCUM_OTHER+=$EVENTS
+    EVENTS=''
+    local_events
+    [ -z "$EVENTS" ] || ACCUM_OTHER+=$EVENTS
+}
+
+# maintenance_active_or_pending: vero (0) se la manutenzione è attiva o ha un cambio ancora da
+# consegnare (cioè maintenance_check consegnerà un cambio o entrerà in maintenance_wait), senza
+# modificare stato né consegnare nulla (#1101).
+maintenance_active_or_pending() {
+    local seen_start='' seen_phase='' seen_expiry=''
+    if ops_maintenance >/dev/null; then
+        return 0
+    fi
+    [ -f "$MAINT_SEEN" ] && read -r seen_start seen_phase seen_expiry <"$MAINT_SEEN" 2>/dev/null
+    [ -n "$seen_start" ] && [ "$seen_phase" != finita ]
+}
+
+# check_delivery_interrupts TIPO: ricontrolla sessione, stop dell'operatore, manutenzione e pausa
+# durante l'accorpamento, l'attesa del pannello libero e immediatamente prima dell'invio tmux
+# (#1101). TIPO è normal, period, rest, pause_wake o maintenance. Torna 0 se la consegna può
+# proseguire, 1 se lo stato è stato ripristinato perché la manutenzione è scomparsa fra i due
+# controlli.
+check_delivery_interrupts() {
+    local kind=$1 cur=''
+    cur=$(session_identity) || cur=''
+    if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
+        restore_state
+        if operator_stopped_now; then
+            release_wait_lock
+            exit 0
+        fi
+        record_delivery_failed 'sessione-chiusa'
+        release_wait_lock
+        exit 1
+    fi
+    if operator_stopped_now; then
+        restore_state
+        release_wait_lock
+        exit 0
+    fi
+    if [ "$kind" != maintenance ] && maintenance_active_or_pending; then
+        restore_event_state
+        if maintenance_check; then
+            maintenance_wait
+        fi
+        return 1
+    fi
+    if ops_pause_start >/dev/null; then
+        case $kind in
+            normal)
+                if [ -z "$ACCUM_INBOX" ]; then
+                    restore_state
+                    rest_wait
+                elif [ -n "$ACCUM_OTHER" ]; then
+                    restore_event_state
+                    ACCUM_OTHER=''
+                fi
+                ;;
+            period | rest)
+                restore_state
+                rest_wait
+                ;;
+        esac
+    fi
+    return 0
+}
+
+# deliver_to_tmux TESTO [TIPO]: consegna TESTO alla sessione tmux del progetto (#1101).
+# Se la sessione è occupata aspetta fino a DELIVERY_TIMEOUT secondi (ricontrollando gli stati
+# operativi e accorpando eventuali nuovi eventi normali); ricontrolla gli stati operativi e il
+# pannello anche immediatamente prima dell'invio. Se chiusa o ancora occupata al termine,
+# ripristina lo stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
+deliver_to_tmux() {
+    local payload=$1 kind=${2:-maintenance} deadline busy prompt tmp prev_payload
+    if [ "$kind" = normal ]; then
+        split_events "$payload"
+    fi
+    deadline=$((SECONDS + DELIVERY_TIMEOUT))
+    while :; do
+        check_delivery_interrupts "$kind" || return 0
+        if [ "$kind" = normal ]; then
+            payload="${ACCUM_INBOX}${ACCUM_OTHER}"
+        fi
+        if busy=$(pane_busy_reason); then
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                restore_state
+                record_delivery_failed "sessione-occupata:$busy"
+                release_wait_lock
+                exit 1
+            fi
+            sleep "$POLL"
+            check_delivery_interrupts "$kind" || return 0
+            if [ "$kind" = normal ]; then
+                if ops_pause_start >/dev/null; then
+                    collect_inbox_only
+                else
+                    collect_more_normal_events
+                fi
+                payload="${ACCUM_INBOX}${ACCUM_OTHER}"
+            fi
+            continue
+        fi
+        prev_payload=$payload
+        prompt=$(format_tmux_prompt "$payload")
+        check_delivery_interrupts "$kind" || return 0
+        if [ "$kind" = normal ]; then
+            payload="${ACCUM_INBOX}${ACCUM_OTHER}"
+            [ "$payload" = "$prev_payload" ] || prompt=$(format_tmux_prompt "$payload")
+        fi
+        if busy=$(pane_busy_reason); then
+            continue
+        fi
+        tmp=$(mktemp "$MINE/.last-wake-XXXXXX" 2>/dev/null)
+        if [ -n "$tmp" ]; then
+            chmod 600 "$tmp" 2>/dev/null || true
+            printf '%s' "$payload" >"$tmp" && mv -f "$tmp" "$LAST_WAKE" || rm -f "$tmp"
+        fi
+        if tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
+            && sleep 0.2 \
+            && tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null; then
+            record_delivery_ok tmux "$payload"
+            woke
+        fi
+        restore_state
+        record_delivery_failed 'errore-tmux'
+        release_wait_lock
+        exit 1
+    done
+}
+
+# emit_wake TESTO [TIPO]: consegna una sveglia secondo la modalità attiva (stdout, consegna
+# sincrona al genitore prima del segnale ready, o consegna tmux).
+emit_wake() {
+    local text=$1 kind=${2:-maintenance} evfile
+    if [ "$DELIVER" = stdout ]; then
+        [ "$WAITED" = 0 ] || record_delivery_ok stdout "$text"
+        printf '%s' "$text"
+        woke
+    fi
+    if [ "$DETACHED" = 0 ]; then
+        printf '%s' "$text"
+        woke
+    fi
+    if [ "$READY_SENT" = 0 ]; then
+        evfile=$(mktemp "$MINE/.events-XXXXXX") || fail_wait "non scrivo gli eventi in $MINE"
+        chmod 600 "$evfile" 2>/dev/null || true
+        printf '%s' "$text" >"$evfile"
+        delivered
+        clear_wait_state
+        signal_ready "events $evfile"
+        exit 0
+    fi
+    deliver_to_tmux "$text" "$kind"
+}
+
 # rest_state MOTIVO: lo stato del ruolo, "<START> <MOTIVO>", atomico.
 rest_state() {
     local tmp
-    tmp=$(mktemp "$REST_DIR/.tmp-XXXXXX") || die "non scrivo lo stato di riposo in $REST_DIR"
+    tmp=$(mktemp "$REST_DIR/.tmp-XXXXXX") || fail_wait "non scrivo lo stato di riposo in $REST_DIR"
     if ! { printf '%s %s\n' "$START" "$1" >"$tmp" && chmod 664 "$tmp" && mv -f "$tmp" "$REST_STATE"; }
     then
         rm -f "$tmp"
-        die "non scrivo lo stato di riposo $REST_STATE"
+        fail_wait "non scrivo lo stato di riposo $REST_STATE"
     fi
 }
 
@@ -502,19 +988,28 @@ pause_signal() {
 # dopo lo vede la sentinella; ciò che c'è già è un risveglio qualunque. In pausa conta solo la
 # casella: il flusso resta al cursore del ruolo.
 rest_wait() {
-    local motive=riposo wake paused=0 pause_seen=0
+    local motive=riposo wake wake_kind paused=0 pause_seen=0 next_session=0 reentered=0
+    release_wait_lock
     [ -d "$REST_DIR" ] && [ -w "$REST_DIR" ] \
-        || die "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\"); senza, la sveglia normale"
+        || fail_wait "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\"); senza, la sveglia normale"
     # Il lock prima di tutto: un'altra attesa a riposo del ruolo che lo tiene resta com'è.
-    LOCK=$REST_STATE.lock
-    exec {LOCK_FD}>>"$LOCK" || die "non apro il lock $LOCK"
-    chmod 664 "$LOCK" 2>/dev/null
-    flock -n "$LOCK_FD" \
-        || die "il lock $LOCK è già tenuto: un'altra attesa a riposo del $ROLE_NAME è in corso"
+    if [ -z "${LOCK_FD:-}" ]; then
+        LOCK=$REST_STATE.lock
+        exec {LOCK_FD}>>"$LOCK" || fail_wait "non apro il lock $LOCK"
+        chmod 664 "$LOCK" 2>/dev/null
+        flock -n "$LOCK_FD" \
+            || fail_wait "il lock $LOCK è già tenuto: un'altra attesa a riposo del $ROLE_NAME è in corso"
+    else
+        reentered=1
+    fi
+    if [ "$DETACHED" = 1 ]; then
+        save "$WAIT_META" "$$ $TARGET_SESSION_ID"$'\n'
+    fi
     START=$(date +%s)
     FIRST_START=$START
     if ops_pause_start >/dev/null; then
         motive=pausa paused=1 pause_seen=1
+        [ "$reentered" = 0 ] || START=$((START + 1))
     fi
     rest_state "$motive"
     EVENTS=''
@@ -523,11 +1018,23 @@ rest_wait() {
     if [ -n "$EVENTS" ]; then
         end_rest
         beat_or_warn
-        printf '%s' "$EVENTS"
-        woke
+        if [ "$paused" = 1 ]; then
+            emit_wake "$EVENTS" pause_wake
+        else
+            emit_wake "$EVENTS" rest
+        fi
     fi
+    if [ "$DETACHED" = 1 ]; then
+        signal_ready "ok pid=$$, modalità $motive"
+    fi
+    WAITED=1
     SECONDS=0
     while :; do
+        if [ "$SECONDS" -ge "$next_session" ]; then
+            check_detached_session
+            next_session=$((SECONDS + SESSION_POLL))
+        fi
+        snapshot_state
         # La manutenzione dell'host (#705) che comincia durante il riposo o la pausa.
         if maintenance_check; then
             maintenance_wait
@@ -551,13 +1058,11 @@ rest_wait() {
             if [ "$pause_seen" = 1 ]; then
                 end_rest
                 beat_or_warn
-                say "ripresa: l'operatore ha tolto la pausa: il $ROLE_NAME riprende, con la sveglia normale"
-                woke
+                emit_wake "ripresa: l'operatore ha tolto la pausa: il $ROLE_NAME riprende, con la sveglia normale"$'\n' rest
             fi
         fi
         if ! [ -e "$REST_STATE" ]; then
-            say "riposo: lo stato $REST_STATE è stato tolto: il $ROLE_NAME riprende"
-            woke
+            emit_wake "riposo: lo stato $REST_STATE è stato tolto: il $ROLE_NAME riprende"$'\n' rest
         fi
         wake=$(ops_rest_wake "$ROLE")
         if [ -n "$wake" ] && { [ "${wake%% *}" -ge "$START" ] \
@@ -568,24 +1073,20 @@ rest_wait() {
                 end_rest
                 beat_or_warn
             fi
-            say "sentinella: ${wake#* }"
-            woke
+            wake_kind=rest
+            case ${wake#* } in
+                'casella: '* | 'allarme: '*) wake_kind=pause_wake ;;
+            esac
+            emit_wake "sentinella: ${wake#* }"$'\n' "$wake_kind"
         fi
         # Il limite del riposo, solo fuori dalla pausa: in pausa svegliano il ruolo solo i
         # messaggi, gli allarmi della sentinella e la fine della pausa.
         if [ "$paused" = 0 ] && [ "$SECONDS" -ge "$REST_MAX_WAIT" ]; then
-            say "riposo: nessun segnale della sentinella in ${REST_MAX_WAIT}s, il controllo giornaliero è mancato: il controllo periodico"
-            woke
+            emit_wake "riposo: nessun segnale della sentinella in ${REST_MAX_WAIT}s, il controllo giornaliero è mancato: il controllo periodico"$'\n' rest
         fi
         sleep "$POLL"
     done
 }
-
-# La manutenzione dell'host (#705), prima della pausa e del riposo: ogni cambio una volta,
-# MAINT_SEEN ("<inizio> <fase> <scadenza>", con la fase corso, scaduta o finita, e la scadenza
-# che il ruolo ha avuto, "-" se non ancora fissata) dice qual è l'ultimo che il ruolo ha avuto.
-MAINT_SEEN=$MINE/maintenance
-LAUNCH=$(date +%s)
 
 # maintenance_exit FASE INIZIO RIGA [SCADENZA]: l'uscita su un cambio della manutenzione,
 # salvato in MAINT_SEEN, con lo stato del ruolo tolto e il battito: il ruolo legge la riga, poi
@@ -594,8 +1095,7 @@ maintenance_exit() {
     save "$MAINT_SEEN" "$2 $1 ${4:--}"$'\n'
     end_rest
     beat_or_warn
-    say "manutenzione: $3"
-    woke
+    emit_wake "manutenzione: $3"$'\n' maintenance
 }
 
 # maintenance_check: esce, con maintenance_exit, su un cambio della manutenzione che il ruolo non
@@ -635,18 +1135,60 @@ maintenance_check() {
 # della manutenzione (la fine, la scadenza): non il servizio fermo, il flusso, né i segnali della
 # sentinella.
 maintenance_wait() {
+    local next_session=0
+    release_wait_lock
     [ -d "$REST_DIR" ] && [ -w "$REST_DIR" ] \
-        || die "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
+        || fail_wait "non scrivo in $REST_DIR: setup-$ROLE.sh (ops/host/migrate.md, \"Il riposo dei ruoli (#684)\")"
     if [ -z "${LOCK_FD:-}" ]; then
         LOCK=$REST_STATE.lock
-        exec {LOCK_FD}>>"$LOCK" || die "non apro il lock $LOCK"
+        exec {LOCK_FD}>>"$LOCK" || fail_wait "non apro il lock $LOCK"
         chmod 664 "$LOCK" 2>/dev/null
         flock -n "$LOCK_FD" \
-            || die "il lock $LOCK è già tenuto: un'altra attesa del $ROLE_NAME è in corso"
+            || fail_wait "il lock $LOCK è già tenuto: un'altra attesa del $ROLE_NAME è in corso"
+    fi
+    if [ "$DETACHED" = 1 ]; then
+        save "$WAIT_META" "$$ $TARGET_SESSION_ID"$'\n'
     fi
     START=$(date +%s)
     rest_state manutenzione
+    EVENTS=''
+    inbox_events
+    if [ -n "$EVENTS" ]; then
+        end_rest
+        beat_or_warn
+        emit_wake "$EVENTS" maintenance
+    fi
+    if [ "$DETACHED" = 1 ]; then
+        signal_ready "ok pid=$$, modalità manutenzione"
+    fi
+    WAITED=1
+    SECONDS=0
     while :; do
+        if [ "$SECONDS" -ge "$next_session" ]; then
+            check_detached_session
+            next_session=$((SECONDS + SESSION_POLL))
+        fi
+        snapshot_state
+        EVENTS=''
+        inbox_events
+        if [ -n "$EVENTS" ]; then
+            end_rest
+            beat_or_warn
+            emit_wake "$EVENTS" maintenance
+        fi
+        maintenance_check || maintenance_exit finita "$START" "finita: il $ROLE_NAME riprende, con la sveglia normale"
+        sleep "$POLL"
+    done
+}
+
+# detach_and_wait: modalità --deliver tmux dal processo in primo piano (#1101). Se ci sono già
+# eventi o messaggi pendenti (o cambi della manutenzione), li stampa subito senza staccare;
+# altrimenti avvia il figlio staccato con setsid, aspetta il lock e lo stato pronti, e restituisce
+# subito il controllo al turno della CLI.
+detach_and_wait() {
+    local ready child_pid i r_status='' r_rest='' rest_arg=()
+    # Controllo immediato prima di staccare: eventi già pendenti tornano subito nel turno corrente.
+    if maintenance_check; then
         EVENTS=''
         inbox_events
         if [ -n "$EVENTS" ]; then
@@ -655,10 +1197,70 @@ maintenance_wait() {
             printf '%s' "$EVENTS"
             woke
         fi
-        maintenance_check || maintenance_exit finita "$START" "finita: il $ROLE_NAME riprende, con la sveglia normale"
-        sleep "$POLL"
+    elif [ "$REST" = 1 ] || ops_pause_start >/dev/null; then
+        EVENTS=''
+        inbox_events
+        if ! ops_pause_start >/dev/null; then
+            stream_events
+        fi
+        if [ -n "$EVENTS" ]; then
+            end_rest
+            beat_or_warn
+            printf '%s' "$EVENTS"
+            woke
+        fi
+    else
+        EVENTS=''
+        inbox_events
+        local_events
+        stream_events
+        if [ -n "$EVENTS" ]; then
+            printf '%s' "$EVENTS"
+            woke
+        fi
+    fi
+    ready=$(mktemp "$MINE/.ready-XXXXXX") || die "non scrivo in $MINE"
+    [ "$REST" = 0 ] || rest_arg=(--rest)
+    DEVLOOP_ROLE_SESSION=$TARGET_SESSION setsid "${BASH:-bash}" "$0" \
+        --role "$ROLE" --params "$PARAMS_FILE" --period "$PERIOD" \
+        --deliver tmux --coalesce "$COALESCE" --delivery-timeout "$DELIVERY_TIMEOUT" \
+        "${rest_arg[@]}" --detached-child "$ready" --session-id "$TARGET_SESSION_ID" \
+        </dev/null >/dev/null 2>>"$WAIT_LOG" &
+    child_pid=$!
+    for ((i = 0; i < 300; i++)); do
+        if [ -s "$ready" ]; then
+            read -r r_status r_rest <"$ready"
+            rm -f "$ready"
+            case $r_status in
+                ok)
+                    say "attesa: armata per la sessione $TARGET_SESSION ($r_rest)"
+                    exit 0
+                    ;;
+                events)
+                    cat "$r_rest"
+                    rm -f "$r_rest"
+                    exit 0
+                    ;;
+                err)
+                    say "errore: $r_rest" >&2
+                    exit 1
+                    ;;
+            esac
+            die "risposta inattesa del processo di attesa: '$r_status $r_rest'"
+        fi
+        if ! kill -0 "$child_pid" 2>/dev/null; then
+            rm -f "$ready"
+            die "il processo di attesa per $TARGET_SESSION si è fermato prima di armarsi"
+        fi
+        sleep 0.05
     done
+    rm -f "$ready"
+    die "il processo di attesa per $TARGET_SESSION non si è armato entro 15s"
 }
+
+if [ "$DELIVER" = tmux ] && [ "$DETACHED" = 0 ]; then
+    detach_and_wait
+fi
 
 if maintenance_check; then
     maintenance_wait
@@ -669,10 +1271,29 @@ if [ "$REST" = 1 ] || ops_pause_start >/dev/null; then
     rest_wait
 fi
 
+acquire_wait_lock
+if [ "$DETACHED" = 1 ]; then
+    save "$WAIT_META" "$$ $TARGET_SESSION_ID"$'\n'
+    EVENTS=''
+    inbox_events
+    local_events
+    stream_events
+    if [ -n "$EVENTS" ]; then
+        emit_wake "$EVENTS" normal
+    fi
+    signal_ready "ok pid=$$, modalità normale"
+fi
+
 SECONDS=0
 next_local=0
 next_stream=0
+next_session=0
 while :; do
+    if [ "$SECONDS" -ge "$next_session" ]; then
+        check_detached_session
+        next_session=$((SECONDS + SESSION_POLL))
+    fi
+    snapshot_state
     # La manutenzione dell'host che comincia durante l'attesa (#705).
     if maintenance_check; then
         maintenance_wait
@@ -687,19 +1308,40 @@ while :; do
         local_events
         next_local=$((SECONDS + LOCAL_POLL))
     fi
-    # Con un messaggio o una riga locale la sveglia esce subito: il flusso resta dopo il cursore,
-    # e lo legge il risveglio successivo.
+    # Con un messaggio o una riga locale in modalità stdout la sveglia esce subito: il flusso
+    # resta dopo il cursore, e lo legge il risveglio successivo.
     if [ -z "$EVENTS" ] && [ "$SECONDS" -ge "$next_stream" ]; then
         stream_events
         next_stream=$((SECONDS + STREAM_POLL))
     fi
     if [ -n "$EVENTS" ]; then
-        printf '%s' "$EVENTS"
-        woke
+        if [ "$DELIVER" = tmux ] && [ "$COALESCE" -gt 0 ]; then
+            split_events "$EVENTS"
+            coalesce_aborted=0
+            for ((c = 0; c < COALESCE; c++)); do
+                sleep "$POLL"
+                if ! check_delivery_interrupts normal; then
+                    coalesce_aborted=1
+                    break
+                fi
+                if ops_pause_start >/dev/null; then
+                    collect_inbox_only
+                else
+                    collect_more_normal_events
+                fi
+                if ! check_delivery_interrupts normal; then
+                    coalesce_aborted=1
+                    break
+                fi
+            done
+            [ "$coalesce_aborted" = 0 ] || continue
+            EVENTS="${ACCUM_INBOX}${ACCUM_OTHER}"
+        fi
+        emit_wake "$EVENTS" normal
     fi
     if [ "$SECONDS" -ge "$PERIOD" ]; then
-        say "periodo: ${PERIOD}s senza eventi del $ROLE_NAME: il controllo periodico"
-        woke
+        emit_wake "periodo: ${PERIOD}s senza eventi del $ROLE_NAME: il controllo periodico"$'\n' period
     fi
+    WAITED=1
     sleep "$POLL"
 done

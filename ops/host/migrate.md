@@ -4731,6 +4731,105 @@ prima. I browser e il registro nella cache dell'utente degli agent non hanno eff
 chiave: restano, o si tolgono come `AGENT_USER` (`sudo -u <AGENT_USER> -H -- rm -rf
 <AGENT_HOME>/.cache/ms-playwright <AGENT_HOME>/.cache/devloop-playwright.json`).
 
+## Risveglio del supervisore Codex dopo la fine del turno (#1101)
+
+Con #1101, il risveglio del supervisore (`host/role-wait.sh`) aggiunge `--deliver tmux` per le
+sessioni interattive di Codex in tmux, dove la chiusura del turno non riattiva automaticamente un
+comando in background: la sveglia verifica l'isolamento sulla sola sessione del progetto, tiene
+il lock dell'attesa normale (`heartbeat/supervisor.lock` con `heartbeat/supervisor.wait`),
+restituisce subito eventuali eventi già pendenti senza staccarsi e, a coda locale vuota, stacca
+un processo immune a `SIGHUP` (`setsid`) con `DEVLOOP_ROLE_SESSION` conservato. All'arrivo di
+eventi del flusso o messaggi della casella accorpa gli eventi ravvicinati (`--coalesce`), rispetta
+pausa, manutenzione, stop, `roles-off` e riposo (`--rest`, nessun turno del modello durante la
+quiete), salva le righe complete in `~/.local/state/devloop-supervisor-wait/<progetto>/last-wake.txt`
+e consegna una riga singola alla sessione tmux solo quando il pannello è libero (mai in copy-mode,
+durante un turno attivo o su una domanda di approvazione o fiducia, conservando sandbox e
+perimetro di approvazione). Se la consegna fallisce (sessione chiusa, occupata oltre
+`--delivery-timeout` o errore tmux), ripristina il cursore così nessun evento va perso e scrive
+`heartbeat/supervisor.delivery-failed`. Il watchdog dei ruoli (`host/role-watchdog.sh`) e
+`host/check-host.sh` segnalano subito sia la perdita dell'attesa dopo un battito valido
+(`heartbeat/supervisor.wait` senza lock) sia una consegna fallita; `host/start-role.sh` passa
+`--deliver tmux` nel primo messaggio delle sessioni Codex e con `--verify-delivery` distingue
+sessione aperta, attesa viva e consegna riuscita.
+
+Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS_DIR` e
+`WATCHDOG_OPS_DIR`: `lib.sh`, `host/role-wait.sh`, `host/role-watchdog.sh` e la copia del runbook
+`SUPERVISOR_OPS_DIR/roles/supervisor.md`) e gli script eseguiti dal checkout (`host/start-role.sh`,
+`host/check-host.sh`). Nessuna unità systemd, utente, sudoers, ACL o chiave di configurazione
+nuova. Il codice di devloop non cambia: devloop mergia la PR come le altre, ma ferma il pin
+automatico finché non si completa il passo e il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1101), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Risveglio del supervisore
+   Codex dopo la fine del turno (#1101)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`, `WATCHDOG_OPS_DIR/lib.sh` e
+   `WATCHDOG_OPS_DIR/host/role-watchdog.sh`; le righe `systemctl enable --now` del watchdog e
+   della sentinella ci sono a ogni esecuzione. Un'altra azione inattesa ferma il passo per
+   chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`).
+
+6. **la prova reale con Codex** (per i progetti il cui `[roles.supervisor]` usa `kind = "codex"`):
+   fermare la sessione corrente del supervisore e riavviarla con `--verify-delivery` per
+   verificare dal vivo sessione aperta, attesa viva e consegna di una sveglia dopo la fine del
+   primo turno, più la presa in carico e il riarmo automatico:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Verifica risveglio Codex (#1101)"
+   rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor
+   ```
+
+   Il comando deve finire con `Sessione avviata: sessione <sessione> aperta, attesa viva,
+   consegna riuscita.` e codice 0, senza indebolire sandbox o approvazione (`--sandbox
+   workspace-write --ask-for-approval on-request`). Poi verificare con un controllo del watchdog
+   che lo stato risulti `ok` o `riposo` senza anomalie di attesa o consegna:
+
+   ```bash
+   systemctl start devloop-role-watchdog@<progetto>.service
+   journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   Se `--verify-delivery` esce con 1 (per esempio consegna fallita o sonda non gestita dalla CLI
+   Codex reale), lasciare la sessione aperta per la diagnosi, non scrivere nella sessione del
+   ruolo, e riportare all'operatore l'esito e le righe del pannello.
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette `lib.sh`, `role-wait.sh`, `role-watchdog.sh` e la copia del runbook precedenti, e il pin
+della versione di prima. I file ausiliari `heartbeat/supervisor.wait`,
+`heartbeat/supervisor.lock`, `heartbeat/supervisor.delivery-ok` e
+`heartbeat/supervisor.delivery-failed` che restano non li legge più la versione di prima; si
+possono togliere come root.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
