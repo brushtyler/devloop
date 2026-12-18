@@ -571,13 +571,15 @@ def new_pr_title(title, current):
 class Models:
     """The models one action may still run ``agent`` with (``AgentConfig.chain``), in order, and
     those it tried or left out, as ``(model, why)`` pairs (#121); ``skipped``, those it left out
-    because remembered unavailable, ``(model, reason, until)`` each (#151)."""
+    because remembered unavailable, ``(model, reason, until)`` each (#151); ``exhausted_groups``,
+    the quota groups found exhausted during this action (ADR 0010, section 3.3)."""
 
     def __init__(self, agent):
         self.agent = agent
         self.left = agent.chain()
         self.tried = []
         self.skipped = []
+        self.exhausted_groups = {}
 
 
 def ready_approval(labeled, ready_label, admitters):

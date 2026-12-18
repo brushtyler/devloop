@@ -83,12 +83,27 @@ def _agy_model(model, declared, where):
 
 
 # What tells a failed turn that its model is unavailable (quota or budget exhausted, model not
-# available, rate limit, model retired or unknown), searched case-insensitively in the CLI's
-# error messages, never in the output of the agent's commands (``agents.error_messages``,
-# #777). agy rejects a model it no longer knows with "invalid model selection" or
-# "not recognized as a known model" (#763).
+# available, rate limit, model retired or unknown, HTTP 404), searched case-insensitively in
+# the CLI's error messages, never in the output of the agent's commands
+# (``agents.error_messages``, #777). agy rejects a model it no longer knows with "invalid model
+# selection" or "not recognized as a known model" (#763).
 DEFAULT_UNAVAILABLE_PATTERNS = ('RESOURCE_EXHAUSTED', 'quota', '429', 'model .* not available',
-                                'invalid model selection', 'not recognized as a known model')
+                                'invalid model selection', 'not recognized as a known model',
+                                '404')
+# What distinguishes quota exhaustion from single-model unavailability (ADR 0010, section 3.2):
+# matched as ``unavailable_patterns`` (plus ``Resets in <duration>``). An unavailability that
+# matches none of these counts as single-model unavailability: safer, at worst one extra attempt
+# on a same-group fallback.
+DEFAULT_QUOTA_PATTERNS = ('RESOURCE_EXHAUSTED', 'quota', '429')
+# Known default quota groups (ADR 0010, section 3.1): ``(kind, prefixes, group)`` where empty
+# ``prefixes`` matches every model of ``kind``. A model outside this table and without a
+# declared ``quota_group`` is a group of its own (``default_quota_group`` returns ``''``).
+DEFAULT_QUOTA_GROUPS = (
+    ('claude', (), 'claude'),
+    ('codex', (), 'codex'),
+    ('agy', ('gemini-',), 'agy-gemini'),
+    ('agy', ('claude-', 'gpt-'), 'agy-claude-gpt'),
+)
 # What tells a failed turn that the provider refused its content (#777), searched as the
 # patterns above in the CLI's error messages: never the model's unavailability. The default is
 # the message of codex's safety filter ("This content was flagged for possible cybersecurity
@@ -692,6 +707,9 @@ class FallbackModel:
     # Who makes the model (ADR 0005, D8, P5-5, #409), lowercase, '' when not declared: then
     # ``provider_of`` reads it from the prefix of the model's name.
     provider: str = ''
+    # The quota group this model shares (ADR 0010, section 3.1), lowercase, '' when not
+    # declared: then ``quota_group_of`` reads it from ``DEFAULT_QUOTA_GROUPS``.
+    quota_group: str = ''
 
 
 @dataclass(frozen=True)
@@ -712,6 +730,9 @@ class AgentConfig:
     fallback_models: tuple = ()
     unavailable_patterns: tuple = DEFAULT_UNAVAILABLE_PATTERNS
     unavailable_exit_codes: tuple = ()
+    # What classifies an unavailability as quota exhaustion (ADR 0010, section 3.2): skips every
+    # model of the same quota group; anything else is single-model unavailability.
+    quota_patterns: tuple = DEFAULT_QUOTA_PATTERNS
     # A failed turn whose CLI error messages match one of these: the provider refused the
     # content of the turn, a ``tool_failure`` that never counts as unavailability (#777).
     refusal_patterns: tuple = DEFAULT_REFUSAL_PATTERNS
@@ -739,13 +760,18 @@ class AgentConfig:
     # ``provider_of`` reads it from the prefix of the model's name. Required, for the agent and
     # each fallback model, with ``review_policy.provider_quorum``.
     provider: str = ''
+    # The quota group of ``model`` (ADR 0010, section 3.1), lowercase, '' when not declared:
+    # then ``quota_group_of`` reads it from ``DEFAULT_QUOTA_GROUPS``.
+    quota_group: str = ''
 
     def chain(self):
         """The agent with its configured model, then with each fallback model in order: same
-        key, CLI and arguments, with the fallback's model, label, effort and provider (its own,
-        never the agent's: agy may fall back on a model of another provider)."""
+        key, CLI and arguments, with the fallback's model, label, effort, provider and quota
+        group (its own, never the agent's: agy may fall back on a model of another provider or
+        quota group)."""
         return [self] + [dataclasses.replace(self, model=f.model, model_label=f.model_label,
                                              effort=f.effort, provider=f.provider,
+                                             quota_group=f.quota_group,
                                              fallback_models=(), fallback_for=self.model)
                          for f in self.fallback_models]
 
@@ -826,6 +852,55 @@ def provider_of(x):
     if isinstance(declared, str) and declared.strip():
         return declared.strip().lower()
     return prefix_provider(_field(x, 'model'))
+
+
+def default_quota_group(kind, model):
+    """The default quota group of ``model`` on CLI ``kind`` (ADR 0010, section 3.1), or ''
+    when ``DEFAULT_QUOTA_GROUPS`` does not recognise it (a group of its own). Uses
+    ``model_name`` so agy ids with or without their reasoning level match the same prefix."""
+    if not isinstance(kind, str) or not isinstance(model, str):
+        return ''
+    name = model_name(kind, model).lower()
+    for entry_kind, prefixes, group in DEFAULT_QUOTA_GROUPS:
+        if kind == entry_kind and (not prefixes or any(name.startswith(p) for p in prefixes)):
+            return group
+    return ''
+
+
+def quota_group_of(x, kind=None):
+    """The quota group of ``x`` (an ``AgentConfig``, a ``FallbackModel`` with ``kind``, or a
+    dict), lowercase: the one it declares (``quota_group``), else ``default_quota_group``,
+    else '' when unknown (a group of its own)."""
+    declared = _field(x, 'quota_group')
+    if isinstance(declared, str) and declared.strip():
+        return declared.strip().lower()
+    return default_quota_group(kind or _field(x, 'kind'), _field(x, 'model'))
+
+
+def unknown_quota_group_models(cfg):
+    """``[(key, model), ...]`` for every configured model (primary and fallbacks) whose quota
+    group is neither declared nor recognised by ``DEFAULT_QUOTA_GROUPS`` (ADR 0010, section
+    3.1)."""
+    found = []
+    for key in sorted(cfg.agents):
+        for candidate in cfg.agents[key].chain():
+            if not quota_group_of(candidate):
+                found.append((key, candidate.model))
+    return found
+
+
+def same_quota_group_fallbacks(cfg):
+    """``[(key, group), ...]`` for every configured agent with ``fallback_models`` whose
+    fallbacks all share the quota group of its primary model (ADR 0010, section 3.3)."""
+    found = []
+    for key in sorted(cfg.agents):
+        agent = cfg.agents[key]
+        if not agent.fallback_models:
+            continue
+        group = quota_group_of(agent)
+        if group and all(quota_group_of(m) == group for m in agent.chain()[1:]):
+            found.append((key, group))
+    return found
 
 
 def same_agent(a, b):
@@ -1115,7 +1190,7 @@ def _fallback_models(table, where, kind, model, effort):
         at = f'{where}[{position}]'
         if not isinstance(item, dict):
             raise ConfigError(f'{at}: expected a table with model, model_label and effort')
-        unknown = set(item) - {'model', 'model_label', 'effort', 'provider'}
+        unknown = set(item) - {'model', 'model_label', 'effort', 'provider', 'quota_group'}
         if unknown:
             raise ConfigError(f'{at}: unknown keys {sorted(unknown)}')
         name = _require(item, 'model', str, at)
@@ -1137,8 +1212,20 @@ def _fallback_models(table, where, kind, model, effort):
             raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model or a fallback')
         seen.add(name)
         models.append(FallbackModel(model=name, model_label=label, effort=level,
-                                    provider=_provider(item, at, name)))
+                                    provider=_provider(item, at, name),
+                                    quota_group=_quota_group(item, at)))
     return tuple(models)
+
+
+def _quota_group(table, where):
+    """``quota_group`` of an agent or of a fallback model (ADR 0010, section 3.1): lowercase,
+    or '' when not declared (``default_quota_group`` then decides)."""
+    if 'quota_group' not in table:
+        return ''
+    group = _require(table, 'quota_group', str, where).strip().lower()
+    if not group:
+        raise ConfigError(f'{where}.quota_group: must not be empty')
+    return group
 
 
 def _provider(table, where, model):
@@ -2671,12 +2758,14 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             commit_trailer=table.get('commit_trailer', ''),
             fallback_models=_fallback_models(table, where, kind, model, effort),
             unavailable_patterns=patterns, unavailable_exit_codes=codes,
+            quota_patterns=_patterns(table, 'quota_patterns', where, DEFAULT_QUOTA_PATTERNS),
             refusal_patterns=_patterns(table, 'refusal_patterns', where,
                                        DEFAULT_REFUSAL_PATTERNS),
             fallback_memory_seconds=_memory_seconds(table, where),
             denied_cooldown_hours=_denied_cooldown(table, where),
             write_commands=write_commands, review_commands=review_commands, app=app,
-            provider=_provider(table, where, model))
+            provider=_provider(table, where, model),
+            quota_group=_quota_group(table, where))
     roles = data.get('roles') or {}
     implementer = _require(roles, 'implementer', str, 'roles')
     if implementer not in agents:
@@ -2945,8 +3034,9 @@ def sensitive_lists(data):
 _AGENT_KEYS = dict.fromkeys(('kind', 'display_name', 'model', 'model_label', 'effort',
                              'version_cmd', 'write_args', 'review_args', 'commit_trailer',
                              'fallback_models', 'unavailable_patterns', 'unavailable_exit_codes',
-                             'refusal_patterns', 'fallback_memory_seconds', 'denied_cooldown_hours',
-                             'write_commands', 'review_commands', 'app', 'provider'))
+                             'quota_patterns', 'refusal_patterns', 'fallback_memory_seconds',
+                             'denied_cooldown_hours', 'write_commands', 'review_commands', 'app',
+                             'provider', 'quota_group'))
 _PROMPTS_KEYS = {**dict.fromkeys(('instructions', 'fix_instructions', 'module_test_cmd',
                                   'module_test_helpers', 'conditional')),
                  'adr': dict.fromkeys(PROMPT_ADR_KEYS)}

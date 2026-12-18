@@ -564,7 +564,7 @@ class CommandTests(FilesCase):
         argv = ['--config', str(self.base), '--local-config', str(self.local),
                 '--project-config', str(self.project), 'run']
         print_ = config.fingerprint(config.read_sources(self.base, self.local, self.project))
-        dispatcher = SimpleNamespace(ledger=ledger, config_print=print_,
+        dispatcher = SimpleNamespace(ledger=ledger, config_print=print_, gh=mock.Mock(),
                                      ws=SimpleNamespace(repo_root=self.root))
         with mock.patch.object(cli, 'build', return_value=(
                 devloop_project.load(), self.state, dispatcher)), \

@@ -2554,8 +2554,7 @@ their permissions is the operator's choice.
 ### Fallback models
 
 An agent may list `fallback_models`, in order, for when its model is unavailable (#121). agy runs
-on `gemini-4-neon-high`, which has a budget of its own, and falls back to
-`gemini-4-hydrogen-high`:
+on `gemini-4-neon-high` and falls back to `gemini-4-hydrogen-high`:
 
 ```toml
 [agents.agy-reviewer]
@@ -2567,22 +2566,43 @@ fallback_models = [
 ```
 
 - **Schema.** Each entry has `model`, `model_label` and optionally `effort`, which otherwise is
-  the agent's, and `provider`, never the agent's
-  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). For agy an
+  the agent's, `provider`, never the agent's
+  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409), and `quota_group`,
+  also never the agent's (ADR 0010, section 3.1, #1090). For agy an
   entry takes the agent's two forms, the id or the name with its own `effort`
   (`{ model = "gemini-4-hydrogen", effort = "high", … }` is the entry above), never the agent's
   `effort`: an id that ends with no level, without `effort`, runs at agy's own level (#763). A
   fallback reasons at `high`, `xhigh` or `max`: any other level, in `effort` or at the end of an
   agy id (`-minimal`, `-low`, `-medium`), stops devloop at startup, as does a model listed twice
-  or equal to the agent's own. The list is optional: an agent without it
-  behaves as before.
+  or equal to the agent's own. The list is optional: an agent without it still participates in
+  quota-group memory (below).
+- **Quota groups** (ADR 0010, section 3.1, #1090). Every configured model (primary and fallbacks)
+  belongs to a quota group: declared with optional `quota_group` (read lowercase, non-empty; also
+  allowed in the local overlay), else derived from `kind` and the model name prefix (`claude` for
+  every `claude` model, `codex` for every `codex` model, `agy-gemini` for agy `gemini-*`,
+  `agy-claude-gpt` for agy `claude-*` and `gpt-*`). The group is shared across every agent key of
+  the same `kind` (for example `claude-implementer` and `claude-reviewer`); a key using another
+  account declares a different `quota_group`. A model that neither declares `quota_group` nor
+  matches the table is a group of its own, logged at startup (`quota_group: <agent>: model <model>
+  has no declared or default quota_group`). At the start of `tick` and `run`, if every fallback of
+  an agent shares the quota group of its primary model (as `agy-reviewer` with Neon and Hydrogen
+  both in `agy-gemini`), devloop warns in the log and once on `[run].alert_issue`
+  (`quota-groups-alerted.json` in `state_dir`, cleared once fixed): a warning only, since those
+  fallbacks still cover a retired model.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
   other than `SUCCESS`), and its error messages match one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
-  `model .* not available`, and agy's errors for a model it does not know, retired or never
-  there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
-  code is in `unavailable_exit_codes` (default none).
+  `model .* not available`, agy's errors for a model it does not know, retired or never
+  there, `invalid model selection` and `not recognized as a known model`, #763, and `404`, #1090)
+  or `Resets in <duration>`, or the exit code is in `unavailable_exit_codes` (default none).
+  `quota_patterns` (same syntax, optional in `[agents.<key>]` and the overlay; default
+  `RESOURCE_EXHAUSTED`, `quota`, `429`) plus `Resets in <duration>` distinguish **quota
+  exhaustion** from **single-model unavailability** (ADR 0010, section 3.2): an unavailability
+  matched by none of them (a retired or unknown model, `404`, a listed exit code without a quota
+  pattern) counts as single-model unavailability, so same-group fallbacks remain valid; quota
+  exhaustion skips every model of the same quota group without invoking the CLI, moving directly
+  to the first fallback of another group or failing immediately with `ModelsUnavailable`.
   The error messages are only what the CLI writes as its errors, never the output of the
   commands the agent ran nor the model's answer, which hold the project's text (#777): for codex
   the `message` of its `error` events and the `error.message` of its `turn.failed` events, for
@@ -2645,42 +2665,56 @@ fallback_models = [
 
 #### Memory of unavailable models
 
-A model found unavailable stays unavailable for a while: a quota announces when it resets,
-sometimes days later. So that each turn does not try it again first, devloop remembers it (#151):
+A model or quota group found unavailable stays unavailable for a while: a quota announces when it
+resets, sometimes days later. So that each turn does not try it again first, devloop remembers it
+(#151, #1090, ADR 0010, section 3.3):
 
-- **What.** When a turn of an agent with `fallback_models` fails because its model is
-  unavailable, devloop records the pair (agent key, model) in
-  `<state_dir>/model-unavailability.json` of the main checkout, with the time, the reason and
-  the time the model is expected back. The record is per agent: two agents with the same model
-  have records of their own. It survives a restart of the dispatcher.
+- **What.** `<state_dir>/model-unavailability.json` of the main checkout stores both per-model
+  records `(agent key, model)` and quota-group records (`groups`), in schema version 2 under the
+  same exclusive lock (`model-unavailability.lock`). Files written by the previous version
+  (without `version` or `groups`) are read as per-model records with no groups. Each record keeps
+  the time (`since`), the reason and the time it is expected back (`until`).
+  - **Quota exhaustion** records the model's quota group for **every agent**, even without
+    `fallback_models` (for example `claude-implementer` exhausting `claude` blocks
+    `claude-reviewer` too, unless it declares another `quota_group`). A model with neither a
+    declared nor a default quota group is remembered as a per-model record (when the agent has
+    `fallback_models`).
+  - **Single-model unavailability** (retired or unknown model, `404`, or an agy permission denied
+    twice) records only `(agent key, model)` for agents with `fallback_models`: other models of
+    the same quota group remain usable.
+  Records survive a restart of the dispatcher.
 - **Until when.** If the text of the error contains `Resets in <duration>`, the duration being
   whole hours, minutes and seconds, in this order, each optional and at least one present
-  (`152h4m35s`, `4m`, `30s`), the model is skipped until the time the error was detected plus
-  that duration. Any other format counts as no indication: the model is skipped for
+  (`152h4m35s`, `4m`, `30s`), the model or group is skipped until the time the error was detected
+  plus that duration. Any other format counts as no indication: it is skipped for
   `fallback_memory_seconds` of the agent (default 3600, at least 1). An agy empty run (#222)
   is never recorded: it may be transient. An agy model denied a permission twice in one turn,
   when the turn moves on to the next model (#319, [agy permissions](#agy-permissions)), is
   recorded for `denied_cooldown_hours` (default 6).
-- **During.** A turn of that agent skips a remembered model without running it and starts from
-  the first model of the chain that is not remembered, configured model or fallback alike. The
-  tick log says so (`<agent>: model <model> skipped: unavailable until <time> (<reason>)`), the
-  `pr`, `review`, `fix` or `sync` marker of the turn lists it in `skipped_models` with the
-  reason and the time (informative only: no receipt, independence check or approval reads
-  it), the comment of a failure lists it among the models tried, and `devloop status` shows
-  each remembered model with its time and reason. When every model of the chain is
+- **During.** A turn skips a remembered model or quota group without running the CLI and starts
+  from the first model of the chain that is not remembered, configured model or fallback alike.
+  The tick log says so (`<agent>: model <model> skipped: quota group <group> unavailable until
+  <time> (<reason>)` or `<agent>: model <model> skipped: unavailable until <time> (<reason>)`),
+  the `pr`, `review`, `fix` or `sync` marker of the turn lists it in `skipped_models` with the
+  reason and the time (informative only: no receipt, independence check or approval reads it),
+  the comment of a failure lists it among the models tried, and `devloop status` shows each
+  remembered model and quota group with its time and reason. When every model of the chain is
   remembered, the turn runs no CLI: it fails as when no model is available, and the comment
   lists each model with its reason and the time it is expected back.
 - **After.** Once that time has passed, the model is tried again. A new failure records it
-  again, with a new time; a turn that succeeds on it forgets it.
-- **Reset.** `devloop fallback reset <agent>` forgets every model remembered for that agent,
-  and only those: its next turn starts from the configured model.
-- **Keys by role** (#407). At the start of `tick` and `run`, the records of a key before the
-  migration (`claude`, `codex`, `agy`) that is no longer configured move to the keys that name
-  that agent with a role (`claude-implementer`, `claude-reviewer`), each with all of them; of two
-  records of the same model the later time stays. The log says so once
+  again, with a new time; a turn that succeeds on it forgets the model and its quota group.
+- **Reset.** `devloop fallback reset <agent>` forgets every model remembered for that agent and
+  every quota group of its chain; `devloop fallback reset --group <name>` forgets one quota group
+  by name without removing per-model records.
+- **Keys by role** (#407). At the start of `tick` and `run`, the per-model records of a key
+  before the migration (`claude`, `codex`, `agy`) that is no longer configured move to the keys
+  that name that agent with a role (`claude-implementer`, `claude-reviewer`), each with all of
+  them; of two records of the same model the later time stays. Quota-group records are already
+  keyed by group and stay as they are. The log says so once
   ([The implementer app and the keys by role](#the-implementer-app-and-the-keys-by-role)).
-- **Without fallback models** nothing is recorded and nothing is skipped: the agent behaves as
-  before.
+- **Without fallback models** per-model records are not stored or read, while quota-group memory
+  applies to every agent: an agent without `fallback_models` records its exhausted quota group
+  and is skipped while that group is remembered unavailable.
 
 ```toml
 [agents.agy-reviewer]
@@ -5171,8 +5205,11 @@ claude becomes the third reviewer of the pool, as a reserve. **Off by default** 
     another tuple than the implementer's models.
 - **Unavailable reviewer.** When a **new round** chooses its reviewers, a reviewer whose whole
   chain is remembered unavailable ([Memory of unavailable models](#memory-of-unavailable-models):
-  only an agent with fallback models) is skipped, and the next valid one of the pool takes its
-  place. It is never skipped when it owns an open finding of the PR, which only it may close in
+  by quota group for every agent, even without `fallback_models`, at every configuration with or
+  without `provider_quorum`, ADR 0010, section 3.3, #1090; and by per-model memory with
+  `provider_quorum` for agents with `fallback_models`) is skipped, and the next valid one of the
+  pool takes its place, respecting quorum, independence and roles (`choice.check`). It is never
+  skipped when it owns an open finding of the PR, which only it may close in
   a later review: the groups that keep the owners of the open findings come first. When every
   valid group has an unavailable reviewer, the first is kept and its turn fails as
   `tool_failure`, as before. A reviewer is never replaced in the middle of a round: until the

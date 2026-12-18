@@ -141,7 +141,10 @@ class TwoReviewerTests(Flow, unittest.TestCase):
         first = reviewed_by(OTHER, raw_review('request_changes', [finding()]))
         approve = raw_review('approve', previous=[
             {'id': f'1/{OTHER}/R1-1', 'status': 'resolved', 'note': 'looks fine to me'}])
-        self.make([review_comment(first), fix_comment(1)], runner=FakeRunner(approve))
+        # OTHER is no longer in the reviewer pool so REV reviews the new round instead of keeping
+        # the owner of the open finding (ADR 0010, section 3.3, #1090).
+        only_rev = dataclasses.replace(CFG, reviewers=(REV,))
+        self.make([review_comment(first), fix_comment(1)], runner=FakeRunner(approve), cfg=only_rev)
         self.assertEqual(self.planned(), [Action('review', 100)])
         self.d.tick()
         self.assertIn(f'1/{OTHER}/R1-1', self.runner.calls[0][3])  # the reviewer sees the key
@@ -300,8 +303,11 @@ class CiClosureTests(Flow, unittest.TestCase):
 
     def test_an_approval_with_a_reviewers_open_finding_still_escalates_with_the_ci_running(self):
         first = reviewed_by(OTHER, raw_review('request_changes', [finding()]))
+        # OTHER is no longer in the reviewer pool so REV reviews the new round instead of keeping
+        # the owner of the open finding (ADR 0010, section 3.3, #1090).
+        only_rev = dataclasses.replace(CFG, reviewers=(REV,))
         self.make([review_comment(first), fix_comment(1)], ci='pending',
-                  runner=FakeRunner(raw_review('approve')))
+                  runner=FakeRunner(raw_review('approve')), cfg=only_rev)
         self.d.tick()
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         escalation = self.gh.comments[-1][1]
