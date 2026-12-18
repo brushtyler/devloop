@@ -4830,6 +4830,87 @@ della versione di prima. I file ausiliari `heartbeat/supervisor.wait`,
 `heartbeat/supervisor.delivery-failed` che restano non li legge più la versione di prima; si
 possono togliere come root.
 
+## Ripristino del supervisore se il cambio di profilo fallisce (#1098)
+
+Con #1098, `devloop --project <progetto> role switch supervisor` serializza il cambio per progetto
+sul lock del riavvio (`devloop-role-restart-<progetto>.lock`, #950), conserva proprietario, modo e
+ACL anche nella copia di backup dell'overlay (#885), rispetta pausa, manutenzione, stop e azioni in
+corso, distingue su un utente condiviso i processi di un'altra sessione tmux aperta (per esempio una
+sessione di configurazione di un altro progetto) da un processo davvero ambiguo, registra
+durevolmente fase e tentativi in `$COORDINATION_DIR/rest/supervisor.switch` (644 di root) e
+attribuisce il primo battito alla nuova sessione (`DEVLOOP_ROLE_START_ID` e
+`heartbeat/supervisor.session`, con controllo dell'accesso agli helper in `start-role.sh --check` e
+`--check-helpers`). Dopo un errore o un'interruzione, `role status` mostra fase, contatore e copia;
+`role retry supervisor` consente un solo retry esplicito (senza azzerare il contatore su
+interruzione o rilancio); `role rollback supervisor` ripristina overlay (proprietario, modo e ACL),
+servizio e profilo precedente verificandone la salute e segnalando esplicitamente quando entrambi i
+profili disponibili sono bloccati ([ops/README.md, «Il cambio di CLI dei ruoli
+(#753)»](../README.md#il-cambio-di-cli-dei-ruoli-753)).
+
+Le parti dell'host che cambiano sono il comando `devloop` condiviso (`host/devloop-command`,
+`devloop-shared-version: 6`, installato da `setup-devloop.sh`), le copie di root di `ops/`
+(`SUPERVISOR_OPS_DIR` e `WATCHDOG_OPS_DIR`: `lib.sh` e `host/role-wait.sh`, installate da
+`setup-supervisor.sh`) e `host/start-role.sh` eseguito dal checkout. Nessuna unità systemd, utente,
+sudoers, ACL o chiave di configurazione nuova. Il codice di devloop non cambia: devloop mergia la PR
+come le altre, ma ferma il pin automatico finché non si completa il passo e il pin a mano ([Ogni
+cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1098), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Ripristino del supervisore
+   se il cambio di profilo fallisce (#1098)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 6`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh` e
+   `WATCHDOG_OPS_DIR/lib.sh` (le righe `systemctl enable --now` del watchdog e della sentinella ci
+   sono a ogni esecuzione). Un'altra azione inattesa ferma il passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica dell'installazione e degli helper**: nessun `ERRORE` di `check-host.sh`, nel passo
+   *Comando devloop* la riga `ok: … coincide con ops/host/devloop-command`, poi `role status` e la
+   verifica degli helper del supervisore (che non avviano sessioni né cambiano nulla):
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   devloop --project <progetto> role status
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --check-helpers supervisor
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`).
+
+I cambi di profilo reali (`role switch`, `role retry`, `role rollback`) restano azioni riservate
+all'operatore: l'agent dell'host esegue solo `--dry-run`, `role status` e `--check-helpers`.
+
+**Rollback**: dal checkout della versione di prima, `setup-devloop.sh --params <parametri>
+--replace-newer` (con la versione condivisa precedente, [#916](#le-versioni-dei-file-condivisi-dellhost-916))
+e `setup-supervisor.sh --params <parametri>`, poi il pin della versione di prima. Eventuali file
+`<COORDINATION_DIR>/rest/supervisor.switch` o `<COORDINATION_DIR>/heartbeat/supervisor.session` non
+sono letti dalla versione di prima e si possono togliere come root.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

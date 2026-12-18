@@ -40,8 +40,18 @@ for last; do :; done
 role=${last#You hold the role \\"}
 role=${role%%\\"*}
 case ${OPS_TEST_CLI:-} in
-    beat) printf '%s 3600\\n' "$(date +%s)" > "$OPS_TEST_BOX/heartbeat/$role" ;;
-    rest) printf '%s riposo\\n' "$(date +%s)" > "$OPS_TEST_BOX/rest/$role" ;;
+    beat)
+        now=$(date +%s)
+        printf '%s 3600\\n' "$now" > "$OPS_TEST_BOX/heartbeat/$role"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s %s %s\\n' "$now" "${DEVLOOP_ROLE_SESSION:-}" "${DEVLOOP_ROLE_START_ID:-}" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/$role.session" ;;
+    rest)
+        now=$(date +%s)
+        printf '%s riposo\\n' "$now" > "$OPS_TEST_BOX/rest/$role"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s %s %s\\n' "$now" "${DEVLOOP_ROLE_SESSION:-}" "${DEVLOOP_ROLE_START_ID:-}" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/$role.session" ;;
     trust) printf '%s\\n' ' Accessing workspace:' '' \\
         ' Quick safety check: Is this a project you created or one you trust?' '' \\
         ' > 1. No, exit' '   2. Yes, I trust this folder' '' '' '' ;;
@@ -649,7 +659,9 @@ exit 1''')
             for cli in ('trust', 'beat'):
                 with self.subTest(name=name, cli=cli):
                     for path in (Path(f'{self.calls}.sessions'), Path(f'{self.calls}.pane'),
-                                 self.box / 'heartbeat/supervisor', self.box / 'rest/supervisor'):
+                                 self.box / 'heartbeat/supervisor',
+                                 self.box / 'heartbeat/supervisor.session',
+                                 self.box / 'rest/supervisor'):
                         path.unlink(missing_ok=True)
                     now = int(time.time())
                     (self.box / name / 'supervisor').write_text(text.format(now))

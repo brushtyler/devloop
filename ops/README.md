@@ -263,6 +263,8 @@ vincoli di indipendenza fra autori e reviewer.
 devloop --project <progetto> role status
 devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --dry-run
 devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol
+devloop --project <progetto> role retry supervisor
+devloop --project <progetto> role rollback supervisor
 devloop --project <progetto> role switch host --cli codex --model gpt-6.1-sol
 devloop --project <progetto> role stop supervisor
 devloop --project <progetto> role start supervisor
@@ -375,23 +377,32 @@ ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a comp
 
 `role switch <ruolo> --cli <claude|codex> --model <modello> [--provider <fornitore>]`:
 
-1. controlla i prerequisiti della CLI nuova per l'utente del ruolo, e che i processi residui della
-   CLI di prima siano attribuibili alla sessione del progetto; se manca qualcosa esce senza
-   cambiare nulla, con il passo da fare;
+1. prende il lock del progetto (`devloop-role-restart-<progetto>.lock`, #950, #1098) per
+   serializzare il cambio con altri cambi, `pause`, `maintenance start`, `role stop` e `role
+   restart`, e controlla i blocchi dell'operatore (rifiuta in manutenzione, con `pause --roles-off`
+   e se il ruolo è fermato con `role stop`); controlla i prerequisiti della CLI nuova e l'accesso
+   agli helper del ruolo per l'utente del ruolo (`start-role.sh --check`, #1098), e che i processi
+   residui della CLI di prima siano attribuibili alla sessione del progetto; se manca qualcosa esce
+   senza cambiare nulla, con il passo da fare;
 2. salva una copia dell'overlay accanto a lui,
-   `config.local.toml.role-<ora UTC>-<azione>-<ruolo>.bak`, con il suo proprietario e il suo modo,
-   e cambia sul posto `name`, `kind`, `provider` (per default `anthropic` per claude, `openai` per
-   codex) e `model` di `[roles.<ruolo>]`; il resto dell'overlay, commenti compresi, non cambia, e
-   la modifica si verifica rileggendolo. L'overlay nuovo si scrive in un temporaneo accanto, con
-   il proprietario, il modo e l'ACL di quello di prima, comprese le voci che danno la lettura agli
-   utenti dei ruoli (#885); se una delle tre copie non riesce, il comando esce senza modifiche;
+   `config.local.toml.role-<ora UTC>-<azione>-<ruolo>.bak`, con il suo proprietario, il suo modo e
+   la sua ACL (#885, #1098), registra in modo durevole lo stato del cambio in
+   `$COORDINATION_DIR/rest/supervisor.switch` (di root, 644) e cambia sul posto `name`, `kind`,
+   `provider` (per default `anthropic` per claude, `openai` per codex) e `model` di
+   `[roles.<ruolo>]`; il resto dell'overlay, commenti compresi, non cambia, e la modifica si
+   verifica rileggendolo. L'overlay nuovo si scrive in un temporaneo accanto, con il proprietario,
+   il modo e l'ACL di quello di prima, comprese le voci che danno la lettura agli utenti dei ruoli
+   (#885); se una delle tre copie non riesce, il comando esce senza modifiche;
 3. riavvia il servizio del progetto come `systemctl stop` + `start`: lo stop aspetta che devloop
    finisca il tick e le azioni in corso, senza interromperle; poi controlla che sia attivo. Durante
    la pausa dell'operatore il servizio resta fermo, e legge l'overlay nuovo alla ripresa. Il
    dispatcher registra il cambio come cambio di chiavi di fiducia al riavvio;
 4. chiude la sessione del ruolo e i processi residui della CLI di prima dell'utente del ruolo,
    come i demoni di Codex (`codex app-server`), che sopravvivono alla sessione;
-5. avvia la sessione nuova con `start-role.sh`, aspettando il primo battito (#745);
+5. avvia la sessione nuova con `start-role.sh`, aspettando il primo battito (#745) nuovo e
+   attribuibile alla nuova sessione (`DEVLOOP_ROLE_START_ID` e `heartbeat/supervisor.session`,
+   #1098), poi verifica la salute finale (overlay coerente, servizio attivo salvo pausa, sessione
+   aperta e battito o riposo presente) e rimuove lo stato del cambio;
 6. scrive l'esito, con i valori vecchi e nuovi e la copia, nell'output e nel journal
    (`journalctl -t devloop-role`).
 
@@ -403,9 +414,11 @@ della sessione `DEVLOOP_ROLE_SESSION`, il suo nome, che la CLI e i suoi demoni e
 conservano anche dopo la chiusura della sessione; il comando lo legge nell'ambiente di ogni
 processo. Un utente di ruolo può servire più progetti dello stesso insieme di app (#643): i
 processi venuti dalla sessione di un altro progetto restano, anche quando quella sessione è già
-chiusa, e un processo della CLI senza la sessione da cui viene (avviato a mano, o da una sessione
+chiusa, e restano intatti anche i processi vivi dentro un'altra sessione tmux aperta (per esempio
+una sessione di configurazione separata di un altro progetto sullo stesso utente, #1098). Invece un
+processo della CLI senza la sessione da cui viene (avviato a mano fuori da tmux, o da una sessione
 avviata prima di #753) ha un'appartenenza incerta: il comando rifiuta il cambio prima di modificare
-overlay, servizio o sessioni, dicendo l'intervento a mano.
+overlay, servizio o sessioni, lasciando il processo intatto e dicendo l'intervento a mano.
 Per `role switch host` si chiude solo la sessione dell'agent dell'host: i processi dell'utente
 dell'operatore restano.
 
@@ -425,20 +438,54 @@ sua copia; le copie restano nello state_dir finché l'operatore non le toglie.
 
 ### Recupero a mano dopo un cambio fallito
 
-Un cambio fallito a metà non si ripristina da solo: il comando si ferma, esce con 2 e scrive
-nell'output e nel journal la copia dell'overlay, i passi fatti e quello fallito; se a non partire è
-la sessione nuova, `start-role.sh` la lascia aperta per la diagnosi e dice come entrarci. Il
-recupero:
+Un cambio fallito a metà non si ripristina da solo: il comando si ferma, esce con 2, lascia in
+`$COORDINATION_DIR/rest/supervisor.switch` lo stato durevole (fase raggiunta, tentativi, contatore
+dei retry, copia dell'overlay e diagnosi, #1098) e scrive nell'output e nel journal la copia
+dell'overlay, i passi fatti e quello fallito; se a non partire è la sessione nuova, `start-role.sh`
+la lascia aperta per la diagnosi (mostrando anche eventuali errori di accesso agli helper del ruolo)
+e dice come entrarci.
+
+**Vedere lo stato e riprendere dopo un'interruzione (#1098):**
+
+- **`devloop --project <progetto> role status`** mostra, oltre a configurazione, sessione e stop,
+  l'eventuale cambio interrotto o fallito: profilo di partenza e di destinazione, fase raggiunta,
+  tentativi, retry usati (`0/1` o `1/1`), copia dell'overlay, motivo e comandi di ripresa;
+- **`devloop --project <progetto> role retry supervisor`** consente **un solo retry esplicito** per
+  cambio, riprendendo dalla fase raggiunta e riutilizzando il timeout di avvio di `start-role.sh`.
+  Il contatore è durevole: interrompere e rilanciare `role switch`, `role start` o `role retry` non
+  lo azzera. Esaurito il retry (`1/1`), il comando si ferma con diagnosi e percorso di ripristino
+  esplicito, senza rollback automatico;
+- **`devloop --project <progetto> role rollback supervisor`** ripristina l'overlay dalla copia
+  conservata (con proprietario, modo e ACL), riavvia il servizio (salvo la pausa dell'operatore),
+  chiude la sessione fallita e i soli processi attribuibili, avvia il profilo precedente e ne
+  verifica la salute (overlay coerente, servizio attivo salvo pausa, sessione aperta e nuovo battito
+  o riposo). Se fallisce anche il ripristino del profilo precedente, il comando registra lo stato e
+  segnala esplicitamente che **entrambi i profili disponibili sono bloccati**, con le diagnosi di
+  entrambi;
+- **stop durante il recupero (`--clear-stop`)**: se l'operatore ha eseguito `role stop supervisor`
+  mentre un cambio è ancora pendente, `role start` rifiuta comunque lo stato pendente senza azzerare
+  i contatori e `role retry` / `role rollback` rispettano lo stop finché non viene revocato. Per
+  revocare esplicitamente lo stop (togliendo `rest/supervisor.stopped` e chiudendo la misura
+  temporanea `role-stop:supervisor`) e riprendere conservando stato e contatore del cambio, passare
+  `--clear-stop` a `role retry supervisor --clear-stop` (se il retry è disponibile) oppure a `role
+  rollback supervisor --clear-stop` (anche `role status` mostra il comando con `--clear-stop`).
+
+Quando serve intervenire prima di `role retry` o `role rollback`:
 
 - **il servizio non riparte** con l'overlay nuovo: leggere `run.log` dello state_dir e
-  `journalctl -u devloop@<progetto>`; per tornare a prima, a servizio fermo, rimettere la copia
-  (`cp -p <copia> <state_dir>/config.local.toml`), poi `systemctl start devloop@<progetto>` e
-  `role start <ruolo>`;
+  `journalctl -u devloop@<progetto>`; eseguire `role rollback supervisor` (oppure a mano, a
+  servizio fermo, rimettere la copia conservando ACL e permessi, poi `systemctl start
+  devloop@<progetto>` e `role start <ruolo>`);
 - **la sessione o i processi non si chiudono**: chiuderli a mano (`sudo -u <utente> -H tmux
-  kill-session -t =<sessione>`, `sudo kill <pid>`), poi `role start <ruolo>`;
-- **la sessione nuova non parte**: entrarci, completare il passo che manca (per esempio la fiducia
-  nella cartella), chiuderla e ripetere `role start <ruolo>`; oppure tornare alla CLI di prima con
-  `role switch`.
+  kill-session -t =<sessione>`, `sudo kill <pid>`), poi `role retry supervisor` o `role rollback
+  supervisor`;
+- **la sessione nuova non parte** (o mancano permessi sugli helper): entrarci, verificare gli
+  helper con `start-role.sh --params <parametri> --check-helpers supervisor`, correggere la causa,
+  poi `role retry supervisor` (una volta) oppure `role rollback supervisor`.
+
+Il passo sull'host per il recupero del cambio di profilo è in [host/migrate.md, «Ripristino del
+supervisore se il cambio di profilo fallisce
+(#1098)»](host/migrate.md#ripristino-del-supervisore-se-il-cambio-di-profilo-fallisce-1098).
 
 ### Fermare un ruolo e cambiare assetto
 
@@ -460,7 +507,8 @@ Sono due cose diverse:
 
 `role stop`, come `pause`, accetta `--reason "<motivo>"` e `--until "<fine>"` (una data
 `AAAA-MM-GG` o una condizione scritta) e registra la misura temporanea nello `state_dir`; `role
-start`, come `resume`, chiude la registrazione. `devloop status` e il riepilogo la ricordano
+start`, come `resume` (e `role retry --clear-stop` o `role rollback --clear-stop` durante un cambio
+di profilo interrotto), chiude la registrazione. `devloop status` e il riepilogo la ricordano
 finché resta, e una data passata porta un avviso all'operatore, mai un ripristino
 ([docs/devloop/guide.md, «Temporary measures»](../docs/devloop/guide.md#temporary-measures),
 #838). Una misura `role-disable:coordinator` registrata prima di #992 si chiude a mano, con

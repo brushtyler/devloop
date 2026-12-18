@@ -909,15 +909,24 @@ lock=$box/heartbeat/supervisor.lock
 waitf=$box/heartbeat/supervisor.wait
 pane=$OPS_TEST_CALLS.pane
 now=$(date +%s)
+write_beat() {
+    local ts=${1:-$(date +%s)} tmp
+    tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+    printf '%s 3600\\n' "$ts" > "$tmp"
+    mv -f "$tmp" "$beat"
+    tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+    printf '%s %s %s\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" "${DEVLOOP_ROLE_START_ID:-}" > "$tmp"
+    mv -f "$tmp" "$beat.session"
+}
 case "$OPS_TEST_SCENARIO" in
     beat_only)
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf 'Codex ended turn without wait.\\n'
         ;;
     alive_no_answer)
         exec 9>>"$lock"
         flock -n 9 || exit 1
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         sleep 15
         ;;
@@ -925,14 +934,14 @@ case "$OPS_TEST_SCENARIO" in
         exec 9>>"$lock"
         flock -n 9 || exit 1
         printf 'Working (15s • Esc to interrupt)\\n' > "$pane"
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         sleep 15
         ;;
     alive_fail_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         for _ in $(seq 1 50); do
             msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
@@ -947,16 +956,14 @@ case "$OPS_TEST_SCENARIO" in
     handled_without_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         for _ in $(seq 1 50); do
             msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
             if [ -n "$msg" ]; then
                 mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
                 sleep 0.2
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
-                mv -f "$tmp" "$beat"
+                write_beat
                 sleep 10
                 exit 0
             fi
@@ -966,7 +973,7 @@ case "$OPS_TEST_SCENARIO" in
     unrelated_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         for _ in $(seq 1 50); do
             msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
@@ -976,9 +983,7 @@ case "$OPS_TEST_SCENARIO" in
                 mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
                 mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
                 sleep 0.2
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
-                mv -f "$tmp" "$beat"
+                write_beat
                 sleep 10
                 exit 0
             fi
@@ -989,7 +994,7 @@ case "$OPS_TEST_SCENARIO" in
         exec 9>>"$lock"
         flock -n 9 || exit 1
         printf 'Working (1s • Esc to interrupt)\\n' > "$pane"
-        printf '%s 3600\\n' "$now" > "$beat"
+        write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
         sleep 0.5
         if [ -n "$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)" ]; then
@@ -1008,9 +1013,7 @@ case "$OPS_TEST_SCENARIO" in
                 mv "$msg" "$box/to-supervisor/done/$name"
                 sleep 0.2
                 rm -f "$box/heartbeat/supervisor.delivered"
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s 3600\\n' "$(date +%s)" > "$tmp"
-                mv -f "$tmp" "$beat"
+                write_beat
                 sleep 10
                 exit 0
             fi

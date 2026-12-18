@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 5
+# devloop-shared-version: 6
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -147,7 +147,8 @@ Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è 
 
   devloop [--project NOME] role status
                                    lo stato del supervisore: la CLI e il modello di
-                                   [roles.supervisor], la sessione, lo stop
+                                   [roles.supervisor], la sessione, lo stop e un eventuale
+                                   cambio di profilo interrotto (#1098)
   devloop [--project NOME] role start|stop supervisor [--dry-run]
           [--reason "<motivo>"] [--until "<fine>"] (solo stop)
                                    avvia la sessione (e aspetta il primo battito) o la chiude,
@@ -160,6 +161,16 @@ Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è 
                                    [roles.supervisor], riavvia il servizio, chiude la sessione
                                    e i processi residui della CLI di prima, avvia la sessione
                                    nuova
+  devloop [--project NOME] role retry supervisor [--clear-stop] [--dry-run]
+                                   un solo retry esplicito di un cambio di profilo interrotto
+                                   o fallito (#1098), riprendendo dalla fase raggiunta
+                                   (--clear-stop revoca un eventuale role stop e chiude la
+                                   misura role-stop:supervisor conservando stato e contatore)
+  devloop [--project NOME] role rollback supervisor [--clear-stop] [--dry-run]
+                                   ripristina overlay (proprietario, modo e ACL), servizio e
+                                   profilo precedente dopo un cambio fallito, con verifica
+                                   della salute (#1098; --clear-stop revoca un eventuale role
+                                   stop e chiude la misura role-stop:supervisor)
   devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
           [--dry-run]                sostituisce la sola sessione dell'agent dell'host
   devloop [--project NOME] role boot [--operator-uid UID]
@@ -1439,13 +1450,29 @@ proc_session() {
         | awk '/^DEVLOOP_ROLE_SESSION=/ { sub(/^[^=]*=/, ""); print; exit }'; } || true
 }
 
+# other_session_pids UTENTE SESSIONE: i processi di tutte le altre sessioni tmux aperte di
+# UTENTE (diverse da SESSIONE), pannelli e discendenti, separati da spazi (#1098). Su un utente
+# condiviso permette di distinguere una sessione di configurazione o un altro progetto aperti in
+# tmux da un processo davvero ambiguo fuori da ogni sessione.
+other_session_pids() {
+    local user=$1 skip=$2 sess pids all=''
+    while IFS= read -r sess; do
+        [ -n "$sess" ] && [ "$sess" != "$skip" ] || continue
+        pids=$(session_pids "$user" "$sess")
+        [ -z "$pids" ] || all="$all $pids"
+    done < <(sudo -u "$user" -H -- tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
+    printf '%s' "${all# }"
+}
+
 # classify_procs UTENTE SESSIONE CLI: i processi di CLI di UTENTE fuori dalla sessione (quelli di
 # in_session esclusi), per appartenenza, separati da spazi: in mine quelli venuti dalla SESSIONE
-# del progetto, in foreign quelli venuti da un'altra sessione dei ruoli (un altro progetto dello
-# stesso utente: restano), in unknown quelli senza la sessione da cui vengono (appartenenza
-# incerta). L'assenza di altre sessioni tmux non prova nulla: i demoni sopravvivono alla loro.
+# del progetto, in foreign quelli venuti da un'altra sessione dei ruoli o vivi in un'altra
+# sessione tmux aperta (un altro progetto o una sessione di configurazione separata sullo stesso
+# utente: restano, #1098), in unknown quelli senza sessione di origine né altra sessione tmux
+# (appartenenza davvero incerta: restano intatti e fermano il cambio). L'assenza di altre sessioni
+# tmux non prova nulla: i demoni sopravvivono alla loro.
 classify_procs() {
-    local user=$1 session=$2 cli=$3 pid mark
+    local user=$1 session=$2 cli=$3 pid mark other_pids='' other_loaded=0
     mine='' foreign='' unknown=''
     [ -n "$cli" ] || return 0
     for pid in $(cli_procs "$user" "$cli"); do
@@ -1456,7 +1483,15 @@ classify_procs() {
         elif [ -n "$mark" ]; then
             foreign="$foreign $pid"
         else
-            unknown="$unknown $pid"
+            if [ "$other_loaded" = 0 ]; then
+                other_pids=$(other_session_pids "$user" "$session")
+                other_loaded=1
+            fi
+            if [ -n "$other_pids" ] && [[ " $other_pids " == *" $pid "* ]]; then
+                foreign="$foreign $pid"
+            else
+                unknown="$unknown $pid"
+            fi
         fi
     done
     mine=${mine# } foreign=${foreign# } unknown=${unknown# }
@@ -1682,10 +1717,195 @@ restart_service() {
     rnote "$SERVICE_NAME riavviato e attivo dopo $START_CHECK secondi, con l'overlay nuovo"
 }
 
+# Il massimo numero di retry espliciti per un cambio di profilo interrotto o fallito (#1098).
+ROLE_SWITCH_MAX_RETRIES=1
+
+# close_role_clis UTENTE SESSIONE CLI1 [CLI2]: chiude la sessione e termina i processi residui
+# attribuibili di CLI1 (e di CLI2 se diversa), rifiutando ogni processo ambiguo (#1098).
+close_role_clis() {
+    local user=$1 session=$2 cli1=$3 cli2=${4:-}
+    close_role "$user" "$session" "$cli1" || return 1
+    if [ -n "$cli2" ] && [ "$cli2" != "$cli1" ]; then
+        in_session=''
+        close_role "$user" "$session" "$cli2" || return 1
+    fi
+}
+
+# switch_state_file RUOLO: il file di stato durevole di un cambio di profilo (#1098), in rest/
+# (sticky bit 3770, file 644 di root: i ruoli non possono toglierlo né falsificarlo).
+switch_state_file() {
+    printf '%s/%s.switch' "$rest" "$1"
+}
+
+# switch_state_reset: azzera le variabili dello stato del cambio di profilo.
+switch_state_reset() {
+    sw_state='' sw_phase='' sw_started='' sw_updated='' sw_author=''
+    sw_attempts=0 sw_retries=0 sw_max_retries=$ROLE_SWITCH_MAX_RETRIES
+    sw_backup='' sw_old_kind='' sw_old_model='' sw_old_provider='' sw_old_name=''
+    sw_new_kind='' sw_new_model='' sw_new_provider='' sw_new_name=''
+    sw_steps='' sw_last_error='' sw_target_error='' sw_rollback_error=''
+}
+
+# backup_path_syntax PERCORSO: vero se PERCORSO è un backup dell'overlay direttamente in
+# STATE_PATH (config.local.toml.role-*.bak), senza attraversamenti.
+backup_path_syntax() {
+    local p=$1 base
+    [[ $p == "$STATE_PATH/"* ]] || return 1
+    base=${p#"$STATE_PATH/"}
+    [[ $base != */* ]] && [[ $base =~ ^config\.local\.toml\.role-[A-Za-z0-9._-]+\.bak$ ]]
+}
+
+# backup_path_valid PERCORSO: backup_path_syntax, file regolare e non un link.
+backup_path_valid() {
+    backup_path_syntax "$1" && [ -f "$1" ] && ! [ -L "$1" ]
+}
+
+# switch_state_valid RUOLO [MINE]: legge e valida lo stato durevole del cambio di profilo di
+# RUOLO (#1098), file regolare di root, non un link; torna 0 se presente e valido.
+switch_state_valid() {
+    local file line key val
+    switch_state_reset
+    file=$(switch_state_file "$1")
+    [ -f "$file" ] && ! [ -L "$file" ] || return 1
+    [ "${2:-}" = mine ] || [ "$(stat -c %u -- "$file" 2>/dev/null)" = 0 ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in '' | '#'*) continue ;; esac
+        key=${line%%=*}
+        val=${line#*=}
+        case $key in
+            version) [ "$val" = 1 ] || return 1 ;;
+            state) sw_state=$val ;;
+            phase) sw_phase=$val ;;
+            started_at) sw_started=$val ;;
+            updated_at) sw_updated=$val ;;
+            author) sw_author=$val ;;
+            attempts) sw_attempts=$val ;;
+            retries) sw_retries=$val ;;
+            max_retries) sw_max_retries=$val ;;
+            backup) sw_backup=$val ;;
+            old_kind) sw_old_kind=$val ;;
+            old_model) sw_old_model=$val ;;
+            old_provider) sw_old_provider=$val ;;
+            old_name) sw_old_name=$val ;;
+            new_kind) sw_new_kind=$val ;;
+            new_model) sw_new_model=$val ;;
+            new_provider) sw_new_provider=$val ;;
+            new_name) sw_new_name=$val ;;
+            steps) sw_steps=$val ;;
+            last_error) sw_last_error=$val ;;
+            target_error) sw_target_error=$val ;;
+            rollback_error) sw_rollback_error=$val ;;
+            *) return 1 ;;
+        esac
+    done <"$file"
+    [[ $sw_state =~ ^(in_progress|failed|retry_exhausted|both_blocked)$ ]] || return 1
+    [[ $sw_phase =~ ^(backup_saved|overlay_updated|service_failed|service_restarted|close_failed|session_closed|start_failed|rollback_failed)$ ]] || return 1
+    [[ $sw_started =~ ^[0-9]{1,12}$ ]] && [[ $sw_updated =~ ^[0-9]{1,12}$ ]] || return 1
+    [[ $sw_attempts =~ ^[0-9]{1,4}$ ]] && [[ $sw_retries =~ ^[0-9]{1,4}$ ]] \
+        && [[ $sw_max_retries =~ ^[0-9]{1,4}$ ]] || return 1
+    [[ $sw_old_kind =~ ^(claude|codex)$ ]] && [[ $sw_new_kind =~ ^(claude|codex)$ ]] || return 1
+    [[ $sw_old_model =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] \
+        && [[ $sw_new_model =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || return 1
+    [[ $sw_old_provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+        && [[ $sw_new_provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || return 1
+    [[ $sw_old_name =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] \
+        && [[ $sw_new_name =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
+    backup_path_syntax "$sw_backup"
+}
+
+# switch_state_save STATO FASE [ERRORE]: scrive in modo atomico lo stato durevole del cambio di
+# profilo di $target in $rest/$target.switch (644 di root).
+switch_state_save() {
+    local st=$1 ph=$2 err=${3:-} file tmp now s_steps s_err s_terr s_rerr
+    file=$(switch_state_file "$target")
+    now=$(date +%s)
+    sw_state=$st
+    sw_phase=$ph
+    sw_updated=$now
+    [ -n "$sw_started" ] || sw_started=$now
+    if [ -n "$err" ]; then
+        sw_last_error=${err//[[:cntrl:]]/ }
+        if [ "$st" != both_blocked ]; then
+            sw_target_error=$sw_last_error
+        else
+            sw_rollback_error=$sw_last_error
+        fi
+    fi
+    s_steps=${steps//[[:cntrl:]]/ }
+    s_err=${sw_last_error//[[:cntrl:]]/ }
+    s_terr=${sw_target_error//[[:cntrl:]]/ }
+    s_rerr=${sw_rollback_error//[[:cntrl:]]/ }
+    tmp=$(mktemp "$rest/.switch-XXXXXX") || return 1
+    if ! {
+        printf 'version=1\nstate=%s\nphase=%s\nstarted_at=%s\nupdated_at=%s\nauthor=%s\nattempts=%s\nretries=%s\nmax_retries=%s\nbackup=%s\nold_kind=%s\nold_model=%s\nold_provider=%s\nold_name=%s\nnew_kind=%s\nnew_model=%s\nnew_provider=%s\nnew_name=%s\nsteps=%s\nlast_error=%s\ntarget_error=%s\nrollback_error=%s\n' \
+            "$sw_state" "$sw_phase" "$sw_started" "$sw_updated" "${sw_author:-$author}" \
+            "$sw_attempts" "$sw_retries" "$sw_max_retries" "$sw_backup" \
+            "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" \
+            "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" \
+            "$s_steps" "$s_err" "$s_terr" "$s_rerr" >"$tmp" \
+            && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$file"
+    }; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+# switch_state_clear RUOLO: toglie il file di stato del cambio di profilo a completamento o
+# ripristino verificato.
+switch_state_clear() {
+    rm -f -- "$(switch_state_file "$1")"
+}
+
+# switch_status_summary RUOLO [FERMATO]: una riga leggibile dello stato del cambio
+# interrotto/fallito (con le variabili di switch_state_valid già caricate); con FERMATO=1 indica
+# --clear-stop nei comandi di ripresa.
+switch_status_summary() {
+    local role=$1 is_stopped=${2:-0} label detail next opt=''
+    [ "$is_stopped" != 1 ] || opt=' --clear-stop'
+    case $sw_state in
+        in_progress) label='cambio di profilo interrotto' ;;
+        failed) label='cambio di profilo fallito' ;;
+        retry_exhausted) label='cambio di profilo fallito (retry esaurito)' ;;
+        both_blocked) label='entrambi i profili disponibili sono bloccati' ;;
+    esac
+    if [ "$sw_state" = both_blocked ]; then
+        detail="profilo di destinazione ($sw_new_kind, $sw_new_model) fallito: ${sw_target_error:-$sw_last_error}; ripristino del profilo precedente ($sw_old_kind, $sw_old_model) fallito: ${sw_rollback_error:-$sw_last_error}"
+        next="risolvere la causa e completare il ripristino con devloop --project $project role rollback $role$opt"
+    else
+        detail="$sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model; fase: $sw_phase; tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries"
+        [ -z "$sw_last_error" ] || detail="$detail; motivo: $sw_last_error"
+        if [ "$sw_retries" -lt "$sw_max_retries" ]; then
+            next="riprovare una volta con devloop --project $project role retry $role$opt, oppure ripristinare con devloop --project $project role rollback $role$opt"
+        else
+            next="retry esaurito: ripristinare il profilo precedente con devloop --project $project role rollback $role$opt"
+        fi
+    fi
+    printf 'devloop: %s: %s (%s); copia: %s; %s\n' "$role" "$label" "$detail" "$sw_backup" "$next"
+}
+
 # half_failed TESTO: un cambio fallito dopo l'inizio delle modifiche: nessun ripristino
-# automatico. Scrive la copia, i passi fatti e quello fallito, ed esce con 2.
+# automatico (#753, #1098). Salva stato, fase e contatore durevoli, scrive la copia, i passi
+# fatti, la diagnosi e il percorso di retry o ripristino, ed esce con 2.
 half_failed() {
-    rdie "role $action $target interrotto: $1. Passi fatti:${steps:- nessuno}. Copia dell'overlay di prima: $backup. Nessun ripristino automatico: per il recupero a mano, o per tornare alla CLI di prima, ops/README.md, \"$ROLE_SECTION\""
+    local reason=$1 next st=failed
+    trap - INT TERM
+    [ "$sw_retries" -lt "$sw_max_retries" ] || st=retry_exhausted
+    switch_state_save "$st" "${sw_phase:-overlay_updated}" "$reason" || true
+    if [ "$sw_retries" -lt "$sw_max_retries" ]; then
+        next="per vedere lo stato: devloop --project $project role status; per un solo retry esplicito: devloop --project $project role retry $target; per ripristinare il profilo precedente: devloop --project $project role rollback $target"
+    else
+        next="retry esaurito ($sw_retries/$sw_max_retries): nessun altro retry automatico o ripetuto; per vedere lo stato: devloop --project $project role status; per ripristinare il profilo precedente: devloop --project $project role rollback $target"
+    fi
+    rdie "role $action $target interrotto: $reason. Passi fatti:${steps:- nessuno}. Fase raggiunta: ${sw_phase:-sconosciuta} (tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries). Copia dell'overlay di prima: $backup. Nessun ripristino automatico: $next (ops/README.md, \"$ROLE_SECTION\")"
+}
+
+# rollback_failed TESTO: il ripristino del profilo precedente è fallito (#1098): entrambi i
+# profili disponibili risultano bloccati. Registra lo stato durevole ed esce con 2.
+rollback_failed() {
+    local reason=$1
+    trap - INT TERM
+    switch_state_save both_blocked rollback_failed "$reason" || true
+    rdie "role rollback $target fallito: entrambi i profili disponibili sono bloccati. Profilo di destinazione ($sw_new_kind, modello $sw_new_model) fallito: ${sw_target_error:-$sw_last_error}. Ripristino del profilo precedente ($sw_old_kind, modello $sw_old_model) fallito: $reason. Copia dell'overlay: $sw_backup. Vedere stato e diagnosi con devloop --project $project role status, rimuovere la causa e ripetere devloop --project $project role rollback $target (ops/README.md, \"$ROLE_SECTION\")"
 }
 
 # overlay_acl_copy DA A: copia su A l'ACL di DA, con le voci che danno agli utenti dei ruoli la
@@ -1696,32 +1916,112 @@ overlay_acl_copy() {
     acl=$(getfacl -p -- "$1") && printf '%s\n' "$acl" | setfacl --set-file=- -- "$2"
 }
 
-# overlay_change OPERAZIONE [ARGOMENTI...]: salva la copia dell'overlay (in backup), poi lo
-# cambia con overlay_tool, da un temporaneo accanto con il suo proprietario, il suo modo e la
-# sua ACL (#885).
-overlay_change() {
-    local tmp out
+# overlay_copy_meta DA A: copia su A proprietario, modo e ACL di DA (#885, #1098).
+overlay_copy_meta() {
+    chown --reference="$1" -- "$2" && chmod --reference="$1" -- "$2" && overlay_acl_copy "$1" "$2"
+}
+
+# overlay_backup: salva la copia dell'overlay in $backup conservando proprietario, modo e ACL
+# (#885, #1098), in modo atomico da un temporaneo accanto.
+overlay_backup() {
+    local tmp
     backup="$overlay.role-$(date -u +%Y%m%dT%H%M%SZ)-$action-$target.bak"
     [ ! -e "$backup" ] || backup="${backup%.bak}-$$.bak"
-    cp -p -- "$overlay" "$backup" || rdie "non salvo la copia dell'overlay in $backup: nessuna modifica"
-    rnote "copia dell'overlay salvata: $backup"
     tmp=$(mktemp "$STATE_PATH/.config.local.toml.role-XXXXXX") \
-        || rdie "non scrivo in $STATE_PATH: l'overlay resta com'era (copia: $backup)"
-    if out=$(overlay_tool "$1" "$overlay" "$target" "$tmp" "${@:2}") \
-        && chown --reference="$overlay" -- "$tmp" && chmod --reference="$overlay" -- "$tmp" \
-        && overlay_acl_copy "$overlay" "$tmp" \
+        || rdie "l'overlay non si cambia: non scrivo in $STATE_PATH; resta com'era"
+    if cp -p -- "$overlay" "$tmp" && overlay_copy_meta "$overlay" "$tmp" \
+        && mv -f -T -- "$tmp" "$backup"; then
+        rnote "copia dell'overlay salvata: $backup"
+        return 0
+    fi
+    rm -f -- "$tmp"
+    rdie "l'overlay non si cambia: non salvo la copia con proprietario, modo e ACL in $backup; resta com'era"
+}
+
+# overlay_write_table SORGENTE OPERAZIONE [ARGOMENTI...]: scrive in $overlay la tabella
+# [roles.$target] modificata a partire da SORGENTE, conservando proprietario, modo e ACL (#885,
+# #1098). Torna 1 con il motivo in overlay_why se fallisce.
+overlay_write_table() {
+    local src=$1 op=$2 tmp out=''
+    shift 2
+    overlay_why=''
+    tmp=$(mktemp "$STATE_PATH/.config.local.toml.role-XXXXXX") || {
+        overlay_why="non scrivo in $STATE_PATH"
+        return 1
+    }
+    if out=$(overlay_tool "$op" "$src" "$target" "$tmp" "$@") \
+        && overlay_copy_meta "$src" "$tmp" \
         && mv -f -T -- "$tmp" "$overlay"; then
         return 0
     fi
     rm -f -- "$tmp"
-    rdie "l'overlay non si cambia${out:+: $out}; resta com'era (copia: $backup)"
+    overlay_why=${out:-copia di proprietario, modo o ACL non riuscita}
+    return 1
+}
+
+# overlay_restore COPIA: ripristina $overlay da COPIA conservando proprietario, modo e ACL
+# (#1098), verificando che la tabella ripristinata corrisponda al profilo precedente.
+overlay_restore() {
+    local src=$1 tmp line=''
+    overlay_why=''
+    backup_path_valid "$src" || { overlay_why="copia $src mancante o non valida"; return 1; }
+    line=$(overlay_tool get "$src" "$target") || { overlay_why="copia $src non leggibile: $line"; return 1; }
+    [ "$line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ] || {
+        overlay_why="copia $src non corrisponde al profilo precedente ($sw_old_kind $sw_old_model $sw_old_provider $sw_old_name)"
+        return 1
+    }
+    tmp=$(mktemp "$STATE_PATH/.config.local.toml.role-XXXXXX") || {
+        overlay_why="non scrivo in $STATE_PATH"
+        return 1
+    }
+    if cp -p -- "$src" "$tmp" && overlay_copy_meta "$src" "$tmp" \
+        && mv -f -T -- "$tmp" "$overlay" \
+        && line=$(overlay_tool get "$overlay" "$target") \
+        && [ "$line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ]; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    overlay_why="ripristino dell'overlay con proprietario, modo e ACL non riuscito"
+    return 1
+}
+
+# verify_role_health RUOLO CLI MODELLO FORNITORE NOME: verifica salute dopo cambio, retry o
+# ripristino (#1098): overlay coerente, servizio attivo (salvo pausa), sessione tmux aperta e
+# battito o stato di riposo presente. 1 con il motivo in health_why se manca qualcosa.
+verify_role_health() {
+    local role=$1 want_k=$2 want_m=$3 want_p=$4 want_n=$5 line=''
+    health_why=''
+    if ! line=$(overlay_tool get "$overlay" "$role") \
+        || [ "$line" != "$want_k $want_m $want_p $want_n" ]; then
+        health_why="[roles.$role] nell'overlay non coincide con $want_k/$want_m ($line)"
+        return 1
+    fi
+    if ! pause_valid && ! systemctl is-active --quiet "$SERVICE_NAME"; then
+        health_why="$SERVICE_NAME non è attivo"
+        return 1
+    fi
+    if ! has_session "$(role_user "$role")" "$(role_session "$role")"; then
+        health_why="la sessione $(role_session "$role") di $(role_user "$role") non è aperta"
+        return 1
+    fi
+    if [ ! -f "$COORDINATION_DIR/heartbeat/$role" ] && [ ! -f "$rest/$role" ]; then
+        health_why="manca il battito o lo stato di riposo del $role"
+        return 1
+    fi
+    return 0
+}
+
+# role_check_soft RUOLO [CLI]: verifica prerequisiti della CLI e accesso agli helper con
+# start-role.sh --check, chiudendo il descrittore del lock (8>&-) e restituendo il codice.
+role_check_soft() {
+    printf 'devloop: controllo i prerequisiti di %s per il %s\n' "${2:-la CLI di [roles.$1]}" "$1"
+    bash "$script" --params "$params" --check ${2:+--cli "$2"} "$1" 8>&-
 }
 
 # role_check RUOLO [CLI]: i prerequisiti della CLI (della tabella, o CLI) per l'utente del ruolo,
 # con start-role.sh --check del checkout dell'operatore; se manca qualcosa esce senza modifiche.
 role_check() {
-    printf 'devloop: controllo i prerequisiti di %s per il %s\n' "${2:-la CLI di [roles.$1]}" "$1"
-    if ! bash "$script" --params "$params" --check ${2:+--cli "$2"} "$1"; then
+    if ! role_check_soft "$@"; then
         rdie "nessuna modifica: ${2:-la CLI di [roles.$1]} non è pronta per il $1 ($(role_user "$1")); fare i passi indicati sopra (ops/README.md, \"Preparare una CLI per un ruolo\") e ripetere"
     fi
 }
@@ -1780,6 +2080,10 @@ role_boot() {
         if stopped_valid "$role"; then
             printf "devloop: role boot: il %s è fermato dall'operatore dalle %s (%s): la sua sessione non si riapre (devloop --project %s role start %s)\n" \
                 "$role" "$(utc "$s_at")" "$s_who" "$project" "$role"
+            continue
+        fi
+        if switch_state_valid "$role"; then
+            rnote "role boot: il $role ha un cambio di profilo interrotto ($sw_state, fase $sw_phase): la sessione non si riapre da sola; verificare con devloop --project $project role status"
             continue
         fi
         queued="$queued $role"
@@ -1869,6 +2173,10 @@ role_restart() {
                 "$role" "$(utc "$s_at")" "$s_who"
             continue
         fi
+        if switch_state_valid "$role"; then
+            rnote "role restart: il $role ha un cambio di profilo interrotto ($sw_state, fase $sw_phase): la sessione non si riavvia; verificare con devloop --project $project role status"
+            continue
+        fi
         user=$(role_user "$role")
         session=$(role_session "$role")
         if ! session_open "$role"; then
@@ -1942,7 +2250,7 @@ role_restart() {
 if [ "$1" = role ]; then
     action=${2:-}
     [ $# -lt 2 ] || shift 2
-    target='' cli='' model='' provider='' dry=0 operator_uid=''
+    target='' cli='' model='' provider='' dry=0 clear_stop=0 operator_uid=''
     while [ $# -gt 0 ]; do
         case $1 in
             --operator-uid)
@@ -1961,6 +2269,7 @@ if [ "$1" = role ]; then
                 shift 2
                 ;;
             --dry-run) dry=1; shift ;;
+            --clear-stop) clear_stop=1; shift ;;
             --reason | --until)
                 [ $# -ge 2 ] || die "$1 vuole un valore"
                 measure_option "$1" "$2"
@@ -1980,7 +2289,7 @@ if [ "$1" = role ]; then
         status)
             [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] || die 'role status non vuole argomenti'
             ;;
-        start | stop)
+        start | stop | retry | rollback)
             [ "$target" = supervisor ] || die "role $action vuole supervisor"
             [ -z "$cli$model$provider" ] \
                 || die "role $action non vuole --cli, --model né --provider: la CLI è quella di [roles.$target] (per cambiarla: role switch)"
@@ -1998,11 +2307,13 @@ if [ "$1" = role ]; then
                 || die "role $action vuole solo --operator-uid"
             ROLES_OPERATOR_UID=$operator_uid
             ;;
-        '') die 'role vuole status, start, stop, switch, boot o restart (devloop --help)' ;;
-        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, boot o restart)" ;;
+        '') die 'role vuole status, start, stop, switch, retry, rollback, boot o restart (devloop --help)' ;;
+        *) die "role: sottocomando sconosciuto: '$action' (status, start, stop, switch, retry, rollback, boot o restart)" ;;
     esac
     [ -z "$operator_uid" ] || [ "$action" = boot ] || [ "$action" = restart ] \
         || die '--operator-uid vale solo per role boot e role restart'
+    [ "$clear_stop" = 0 ] || [ "$action" = retry ] || [ "$action" = rollback ] \
+        || die '--clear-stop vale solo per role retry e role rollback'
     if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ]; then
         die "role $action non vuole --reason né --until: valgono per role stop, le misure temporanee (#838)"
     fi
@@ -2079,13 +2390,21 @@ if [ "$1" = role ]; then
                 stop="; fermato dall'operatore alle $(utc "$s_at") ($s_who)"
             fi
             printf 'devloop: %s: %s; %s%s\n' "$role" "$conf" "$sess" "$stop"
+            if [ -d "$rest" ] && switch_state_valid "$role"; then
+                switch_status_summary "$role" "${stop:+1}"
+            elif [ -d "$rest" ] && { [ -e "$(switch_state_file "$role")" ] || [ -L "$(switch_state_file "$role")" ]; }; then
+                printf 'devloop: %s: stato del cambio di profilo %s presente ma non valido o non di root: ignorato\n' \
+                    "$role" "$(switch_state_file "$role")"
+            fi
         done
         exit 0
     fi
 
     rest_ready 'lo stop dei ruoli' "$ROLE_SECTION"
-    # Lo stop, mai a metà di un riavvio periodico delle sessioni (#950).
-    if [ "$dry" = 0 ] && [ "$action" = stop ]; then
+    # Serializzazione per progetto (#950, #1098): stop, start, switch, retry e rollback prendono
+    # il lock del progetto prima di leggere i blocchi dell'operatore e di toccare overlay, servizio
+    # o sessioni.
+    if [ "$dry" = 0 ]; then
         restart_lock "role $action" || die "role $action: $lock_why: nessuna modifica; ripetere"
     fi
     if maintenance_valid; then
@@ -2127,6 +2446,12 @@ if [ "$1" = role ]; then
             exit 0
             ;;
         start)
+            if switch_state_valid "$target"; then
+                if stopped_valid "$target"; then
+                    rdie "role start $target: è presente un cambio di profilo interrotto ($sw_state, fase $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup) e il $target è fermato dall'operatore. Non azzero il contatore: vedere lo stato con devloop --project $project role status; per revocare lo stop e riprendere usare devloop --project $project role retry $target --clear-stop (se disponibile) o devloop --project $project role rollback $target --clear-stop"
+                fi
+                rdie "role start $target: è presente un cambio di profilo interrotto ($sw_state, fase $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup). Non azzero il contatore: vedere lo stato con devloop --project $project role status, usare role retry $target (se disponibile) o role rollback $target"
+            fi
             if [ -z "$old_kind" ]; then
                 die "l'overlay non ha [roles.supervisor] come tabella: la CLI e il modello del supervisore non sono configurati"
             fi
@@ -2144,12 +2469,24 @@ if [ "$1" = role ]; then
                 exit 0
             fi
             unstop "$target" || rdie "non tolgo lo stop $rest/$target.stopped: sessione non avviata"
-            bash "$script" --params "$params" "$target" \
+            bash "$script" --params "$params" "$target" 8>&- \
                 || rdie "role start $target: la sessione non è partita, start-role.sh ha detto perché; per riprovare: devloop --project $project role start $target"
             rnote "il $target è avviato ($author), con CLI $old_kind, modello $old_model"
             exit 0
             ;;
         switch)
+            if switch_state_valid "$target"; then
+                if [ "$sw_state" = both_blocked ]; then
+                    rdie "role switch $target: entrambi i profili disponibili sono bloccati ($sw_old_kind/$sw_old_model e $sw_new_kind/$sw_new_model; copia: $sw_backup). Nessuna modifica: vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
+                elif [ "$sw_retries" -lt "$sw_max_retries" ]; then
+                    rdie "role switch $target: è già presente un cambio di profilo interrotto ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model, fase: $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: usare devloop --project $project role retry $target (un solo retry) oppure devloop --project $project role rollback $target (stato: devloop --project $project role status)"
+                else
+                    rdie "role switch $target: il cambio di profilo precedente ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model, fase: $sw_phase) ha esaurito il retry ($sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
+                fi
+            fi
+            if stopped_valid "$target"; then
+                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; riavviarlo con devloop --project $project role start $target prima di cambiare profilo"
+            fi
             if [ -z "$old_kind" ]; then
                 die "l'overlay non ha [roles.supervisor] come tabella: role switch cambia solo la tabella (ops/host/config.local.toml.example)"
             fi
@@ -2164,23 +2501,180 @@ if [ "$1" = role ]; then
             cleanup_check "$user" "$session" "$old_kind"
             change="CLI $old_kind -> $cli, modello $old_model -> $model, fornitore $old_provider -> $provider, name $old_name -> $cli-$target"
             if [ "$dry" = 1 ]; then
-                printf 'devloop: [dry-run] salverei una copia di %s e cambierei [roles.%s]: %s\n' "$overlay" "$target" "$change"
+                printf 'devloop: [dry-run] salverei una copia di %s (con proprietario, modo e ACL) e cambierei [roles.%s]: %s\n' "$overlay" "$target" "$change"
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
                 printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
-                printf 'devloop: [dry-run] avvierei la sessione con %s --params %s %s, aspettando il primo battito\n' "$script" "$params" "$target"
+                printf 'devloop: [dry-run] avvierei la sessione con %s --params %s %s, aspettando un battito nuovo della nuova sessione\n' "$script" "$params" "$target"
                 exit 0
             fi
+            switch_state_reset
+            sw_author=$author
+            sw_attempts=1
+            sw_retries=0
+            sw_max_retries=$ROLE_SWITCH_MAX_RETRIES
+            sw_old_kind=$old_kind sw_old_model=$old_model sw_old_provider=$old_provider sw_old_name=$old_name
+            sw_new_kind=$cli sw_new_model=$model sw_new_provider=$provider sw_new_name="$cli-$target"
             rnote "role switch $target ($author): $change"
-            overlay_change set "name=$cli-$target" "kind=$cli" "provider=$provider" "model=$model"
+            overlay_backup
+            sw_backup=$backup
+            steps=" copia dell'overlay"
+            sw_phase=backup_saved
+            switch_state_save in_progress backup_saved \
+                || rdie "non scrivo lo stato del cambio di profilo in $rest: l'overlay resta com'era (copia: $backup)"
+            trap 'half_failed "comando interrotto da segnale"' INT TERM
+            if ! overlay_write_table "$overlay" set "name=$cli-$target" "kind=$cli" "provider=$provider" "model=$model"; then
+                trap - INT TERM
+                switch_state_clear "$target"
+                rdie "l'overlay non si cambia${overlay_why:+: $overlay_why}; resta com'era (copia: $backup)"
+            fi
             steps=" copia dell'overlay; [roles.$target] cambiata ($change)"
-            restart_service || half_failed "$service_why"
+            sw_phase=overlay_updated
+            switch_state_save in_progress overlay_updated || true
+            restart_service || { sw_phase=service_failed; half_failed "$service_why"; }
             steps="$steps; servizio riavviato"
-            unstop "$target" || true
-            close_role "$user" "$session" "$old_kind" || half_failed "$close_why"
+            sw_phase=service_restarted
+            switch_state_save in_progress service_restarted || true
+            close_role "$user" "$session" "$old_kind" || { sw_phase=close_failed; half_failed "$close_why"; }
             steps="$steps; sessione di prima e processi residui chiusi"
-            bash "$script" --params "$params" "$target" \
-                || half_failed "la sessione nuova con $cli non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"
+            sw_phase=session_closed
+            switch_state_save in_progress session_closed || true
+            bash "$script" --params "$params" "$target" 8>&- \
+                || { sw_phase=start_failed; half_failed "la sessione nuova con $cli non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"; }
+            verify_role_health "$target" "$cli" "$model" "$provider" "$cli-$target" \
+                || { sw_phase=start_failed; half_failed "verifica salute dopo il cambio non riuscita: $health_why"; }
+            trap - INT TERM
+            switch_state_clear "$target"
             rnote "role switch $target riuscito: $cli, modello $model; copia dell'overlay di prima: $backup"
+            exit 0
+            ;;
+        retry)
+            switch_state_valid "$target" \
+                || die "role retry $target: nessun cambio di profilo interrotto o fallito da riprovare"
+            if [ "$sw_state" = both_blocked ]; then
+                rdie "role retry $target: entrambi i profili disponibili sono bloccati ($sw_old_kind/$sw_old_model e $sw_new_kind/$sw_new_model; copia: $sw_backup). Vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
+            fi
+            if [ "$sw_retries" -ge "$sw_max_retries" ]; then
+                rdie "role retry $target: retry esaurito ($sw_retries/$sw_max_retries, fase: $sw_phase, motivo: ${sw_target_error:-$sw_last_error}, copia: $sw_backup). Nessun altro retry automatico o ripetuto: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
+            fi
+            if stopped_valid "$target" && [ "$clear_stop" != 1 ]; then
+                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; per revocare lo stop e riprovare conservando stato e contatore del cambio: devloop --project $project role retry $target --clear-stop"
+            fi
+            backup_path_valid "$sw_backup" \
+                || rdie "role retry $target: copia dell'overlay $sw_backup mancante o non valida; verificare con devloop --project $project role status"
+            checkout_why
+            [ -z "$why" ] || die "$why"
+            cleanup_check "$user" "$session" "$sw_old_kind"
+            if [ "$sw_new_kind" != "$sw_old_kind" ]; then
+                cleanup_check "$user" "$session" "$sw_new_kind"
+            fi
+            backup=$sw_backup
+            steps=$sw_steps
+            if [ "$dry" = 1 ]; then
+                role_check "$target" "$sw_new_kind"
+                if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                    printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
+                        "$rest" "$target" "$target"
+                fi
+                printf 'devloop: [dry-run] riprenderei il cambio %s/%s -> %s/%s dalla fase %s (retry %s/%s, copia: %s)\n' \
+                    "$sw_old_kind" "$sw_old_model" "$sw_new_kind" "$sw_new_model" "$sw_phase" \
+                    "$((sw_retries + 1))" "$sw_max_retries" "$sw_backup"
+                printf 'devloop: [dry-run] verificherei overlay, servizio (salvo pausa), chiusura sessione/processi residui e avvio con %s --params %s %s\n' \
+                    "$script" "$params" "$target"
+                exit 0
+            fi
+            if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                unstop "$target" || rdie "role retry $target: non tolgo lo stop $rest/$target.stopped: nessuna modifica"
+            fi
+            sw_attempts=$((sw_attempts + 1))
+            sw_retries=$((sw_retries + 1))
+            switch_state_save in_progress "$sw_phase" \
+                || rdie "role retry $target: non aggiorno lo stato durevole del cambio in $rest"
+            trap 'half_failed "comando interrotto da segnale"' INT TERM
+            rnote "role retry $target ($author): tentativo $sw_attempts (retry $sw_retries/$sw_max_retries) da fase $sw_phase ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model)"
+            role_check_soft "$target" "$sw_new_kind" \
+                || half_failed "prerequisiti o helper di $sw_new_kind non pronti per il $target"
+            cur_table=$(overlay_tool get "$overlay" "$target" 2>/dev/null) || cur_table=''
+            if [ "$sw_phase" = backup_saved ] \
+                || [ "$cur_table" != "$sw_new_kind $sw_new_model $sw_new_provider $sw_new_name" ]; then
+                overlay_write_table "$sw_backup" set "name=$sw_new_name" "kind=$sw_new_kind" \
+                    "provider=$sw_new_provider" "model=$sw_new_model" \
+                    || half_failed "l'overlay non si cambia${overlay_why:+: $overlay_why}"
+                steps=" copia dell'overlay; [roles.$target] cambiata (CLI $sw_old_kind -> $sw_new_kind, modello $sw_old_model -> $sw_new_model, fornitore $sw_old_provider -> $sw_new_provider, name $sw_old_name -> $sw_new_name)"
+                sw_phase=overlay_updated
+                switch_state_save in_progress overlay_updated || true
+            fi
+            if [ "$sw_phase" = overlay_updated ] || [ "$sw_phase" = service_failed ] \
+                || { ! pause_valid && ! systemctl is-active --quiet "$SERVICE_NAME"; }; then
+                restart_service || { sw_phase=service_failed; half_failed "$service_why"; }
+                [[ $steps == *"servizio riavviato"* ]] || steps="$steps; servizio riavviato"
+                sw_phase=service_restarted
+                switch_state_save in_progress service_restarted || true
+            fi
+            close_role_clis "$user" "$session" "$sw_new_kind" "$sw_old_kind" \
+                || { sw_phase=close_failed; half_failed "$close_why"; }
+            [[ $steps == *"sessione di prima e processi residui chiusi"* ]] \
+                || steps="$steps; sessione di prima e processi residui chiusi"
+            sw_phase=session_closed
+            switch_state_save in_progress session_closed || true
+            bash "$script" --params "$params" "$target" 8>&- \
+                || { sw_phase=start_failed; half_failed "la sessione nuova con $sw_new_kind non è partita al retry: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"; }
+            verify_role_health "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" \
+                || { sw_phase=start_failed; half_failed "verifica salute dopo il retry non riuscita: $health_why"; }
+            trap - INT TERM
+            switch_state_clear "$target"
+            rnote "role retry $target riuscito (tentativo $sw_attempts): $sw_new_kind, modello $sw_new_model; copia dell'overlay di prima: $sw_backup"
+            exit 0
+            ;;
+        rollback)
+            switch_state_valid "$target" \
+                || die "role rollback $target: nessun cambio di profilo interrotto o fallito da ripristinare"
+            if stopped_valid "$target" && [ "$clear_stop" != 1 ]; then
+                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; per revocare lo stop e ripristinare il profilo precedente: devloop --project $project role rollback $target --clear-stop"
+            fi
+            backup_path_valid "$sw_backup" \
+                || rdie "role rollback $target: copia dell'overlay $sw_backup mancante o non valida"
+            b_line=$(overlay_tool get "$sw_backup" "$target") \
+                || rdie "role rollback $target: la copia $sw_backup non si legge: $b_line"
+            [ "$b_line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ] \
+                || rdie "role rollback $target: la copia $sw_backup ($b_line) non corrisponde al profilo precedente ($sw_old_kind $sw_old_model $sw_old_provider $sw_old_name)"
+            checkout_why
+            [ -z "$why" ] || die "$why"
+            cleanup_check "$user" "$session" "$sw_new_kind"
+            if [ "$sw_old_kind" != "$sw_new_kind" ]; then
+                cleanup_check "$user" "$session" "$sw_old_kind"
+            fi
+            if [ "$dry" = 1 ]; then
+                role_check "$target" "$sw_old_kind"
+                if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                    printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
+                        "$rest" "$target" "$target"
+                fi
+                printf 'devloop: [dry-run] ripristinerei %s da %s (proprietario, modo e ACL) al profilo %s, modello %s\n' \
+                    "$overlay" "$sw_backup" "$sw_old_kind" "$sw_old_model"
+                printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
+                printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui attribuibili\n' "$session" "$user"
+                printf 'devloop: [dry-run] avvierei la sessione precedente con %s --params %s %s e verificherei la salute\n' \
+                    "$script" "$params" "$target"
+                exit 0
+            fi
+            if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                unstop "$target" || rdie "role rollback $target: non tolgo lo stop $rest/$target.stopped: nessuna modifica"
+            fi
+            trap 'rollback_failed "comando interrotto da segnale"' INT TERM
+            rnote "role rollback $target ($author): ripristino $sw_old_kind/$sw_old_model da $sw_backup (dopo fallimento di $sw_new_kind/$sw_new_model)"
+            overlay_restore "$sw_backup" || rollback_failed "$overlay_why"
+            restart_service || rollback_failed "$service_why"
+            close_role_clis "$user" "$session" "$sw_new_kind" "$sw_old_kind" \
+                || rollback_failed "$close_why"
+            role_check_soft "$target" "$sw_old_kind" \
+                || rollback_failed "prerequisiti o helper del profilo precedente ($sw_old_kind) non pronti"
+            bash "$script" --params "$params" "$target" 8>&- \
+                || rollback_failed "la sessione del profilo precedente ($sw_old_kind, modello $sw_old_model) non è partita: start-role.sh ha detto perché"
+            verify_role_health "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" \
+                || rollback_failed "verifica salute dopo il ripristino non riuscita: $health_why"
+            trap - INT TERM
+            switch_state_clear "$target"
+            rnote "role rollback $target riuscito e verificato: ripristinati overlay (con proprietario, modo e ACL), servizio e profilo precedente ($sw_old_kind, modello $sw_old_model); copia conservata: $sw_backup"
             exit 0
             ;;
     esac

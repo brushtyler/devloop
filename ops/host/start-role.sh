@@ -65,6 +65,8 @@ usage() {
     say '  --cli CLI        per host: claude, codex o agy; con --check, la CLI da verificare'
     say "  --check          non avvia nulla: verifica che la CLI sia pronta per l'utente del"
     say '                   ruolo (installata, login, fiducia, approvazione), senza usarla'
+    say "  --check-helpers  solo per supervisor: come --check, verificando anche presenza e"
+    say "                   accesso dell'utente del ruolo agli helper e ai percorsi operativi (#1098)"
     say '  --model MODELLO  solo per host: il modello della CLI'
     say '  --startup-timeout SECONDI'
     say '                   solo per supervisor: quanto aspettare il primo battito'
@@ -83,10 +85,12 @@ STARTUP_TIMEOUT=''
 TIMEOUT_GIVEN=0
 VERIFY_DELIVERY=0
 CHECK=0
+CHECK_HELPERS=0
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
         --check) CHECK=1; shift ;;
+        --check-helpers) CHECK=1; CHECK_HELPERS=1; shift ;;
         --verify-delivery) VERIFY_DELIVERY=1; shift ;;
         --startup-timeout)
             [ $# -ge 2 ] || die '--startup-timeout vuole un numero di secondi'
@@ -118,7 +122,10 @@ done
 if [ "$CHECK" = 1 ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] || die '--startup-timeout non vale con --check, che non avvia nulla'
     [ "$VERIFY_DELIVERY" = 0 ] || die '--verify-delivery non vale con --check, che non avvia nulla'
-    [ "$ROLE" != host ] || [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
+    if [ "$ROLE" = host ]; then
+        [ "$CHECK_HELPERS" = 0 ] || die "--check-helpers vale solo per supervisor: l'agent dell'host non usa gli helper del supervisore"
+        [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
+    fi
 elif [ "$ROLE" = host ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] \
         || die "--startup-timeout vale solo per supervisor: l'agent dell'host non scrive battiti"
@@ -239,14 +246,24 @@ ok "$ROLE_USER, directory di lavoro $ROLE_DIR"
 if [ "$CHECK" = 1 ]; then
     # I prerequisiti della CLI per l'utente del ruolo (#753): nessuna sessione, nessun turno. Il
     # perimetro del ruolo: la directory di lavoro, il clone dei token, la casella fra i ruoli.
+    # Verifica anche l'accesso agli helper del supervisore (#1098).
     step "Prerequisiti di $CLI per $ROLE_USER"
     WHO=role
     [ "$ROLE" != host ] || WHO=host
     PERIMETER=("$TOKEN_CLONE")
     [ "$ROLE" = host ] || PERIMETER+=("$COORDINATION_DIR")
-    if ops_cli_readiness "$CLI" "$WHO" "$ROLE_USER" "$ROLE_HOME" "$ROLE_DIR" "${PERIMETER[@]}"; then
+    cli_ok=0
+    ops_cli_readiness "$CLI" "$WHO" "$ROLE_USER" "$ROLE_HOME" "$ROLE_DIR" "${PERIMETER[@]}" || cli_ok=1
+    helpers_ok=0
+    if [ "$ROLE" != host ]; then
+        ops_role_helpers_ready "$ROLE" "$ROLE_USER" "$CHECK_HELPERS" "$TOKEN_CLONE" || helpers_ok=1
+    fi
+    if [ "$cli_ok" = 0 ] && [ "$helpers_ok" = 0 ]; then
         say "$CLI è pronta per il $ROLE ($ROLE_USER)."
         exit 0
+    fi
+    if [ "$helpers_ok" != 0 ]; then
+        say "errore di accesso agli helper del $ROLE ($ROLE_USER): rieseguire setup-$ROLE.sh e verificare ACL e permessi (ops/README.md, «Il cambio di CLI dei ruoli (#753)»)." >&2
     fi
     say "$CLI non è pronta per il $ROLE ($ROLE_USER): fare i passi indicati (ops/README.md, «Preparare una CLI per un ruolo»)." >&2
     exit 1
@@ -370,6 +387,13 @@ SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
 # legge nel loro ambiente per terminare i processi residui di questo ruolo di questo progetto, e
 # solo quelli: l'utente di un ruolo può servire più progetti.
 SESSION_ENV+=("DEVLOOP_ROLE_SESSION=$SESSION")
+# Identificativo univoco di questo avvio (#1098): ereditato da role-wait.sh e scritto in
+# heartbeat/<ruolo>.session così la verifica dell'avvio attribuisce il battito alla nuova
+# sessione. Non usa `date` per lasciare a STARTED il primo `date +%s` dello script.
+START_ID="$$-${EPOCHSECONDS:-0}-${RANDOM:-0}"
+if [ "$ROLE" != host ]; then
+    SESSION_ENV+=("DEVLOOP_ROLE_START_ID=$START_ID")
+fi
 # Il supervisore con Claude Code (#746): quando la memoria dell'host scarseggia, Claude Code ferma
 # i comandi in background della sessione, e nella sessione del supervisore quel comando è il
 # risveglio (role-wait.sh), anche a riposo: fermarlo non libera memoria utile (è un ciclo di
@@ -406,10 +430,12 @@ fi
 # nanosecondo (signal_id).
 BEAT_FILE=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE
 REST_FILE=$COORDINATION_DIR/$COORDINATION_REST/$ROLE
+SESSION_MARK_FILE=$BEAT_FILE.session
 # signal_id FILE: inode e ora di modifica al nanosecondo di FILE; nulla se non c'è.
 signal_id() { stat -c '%i %y' -- "$1" 2>/dev/null || true; }
 BEAT_BEFORE=$(signal_id "$BEAT_FILE")
 REST_BEFORE=$(signal_id "$REST_FILE")
+SESSION_MARK_BEFORE=$(signal_id "$SESSION_MARK_FILE")
 STARTED=$(date +%s)
 if ! "${LAUNCH[@]}"; then
     "${AS_ROLE[@]}" rm -f "$FIRST" || true
@@ -421,10 +447,34 @@ if [ "$ROLE" = host ]; then
     exit 0
 fi
 
+# beat_attributable: richiede che role-wait.sh scriva un marker nuovo in
+# heartbeat/<ruolo>.session (#1098) con lo stesso SESSION, lo stesso START_ID (mai '-') e ora non
+# precedente all'avvio, così un helper residuo o un marker precedente non può essere attribuito
+# alla nuova sessione.
+SAW_FOREIGN_BEAT=0
+beat_attributable() {
+    local mark_id='' line='' m_at='' m_sess='' m_start=''
+    mark_id=$(signal_id "$SESSION_MARK_FILE")
+    if [ -z "$mark_id" ] || [ "$mark_id" = "$SESSION_MARK_BEFORE" ]; then
+        SAW_FOREIGN_BEAT=1
+        return 1
+    fi
+    if line=$(ops_beat_session "$ROLE"); then
+        read -r m_at m_sess m_start <<<"$line"
+        if [ "$m_at" -ge "$STARTED" ] && [ "$m_sess" = "$SESSION" ] \
+            && [ "$m_start" = "$START_ID" ]; then
+            return 0
+        fi
+    fi
+    SAW_FOREIGN_BEAT=1
+    return 1
+}
+
 # role_started: il ruolo è partito, cioè role-wait.sh ha scritto il suo battito ("<ora> <periodo>")
 # o il suo stato di riposo ("<inizio> <motivo>": riposo, pausa, manutenzione) dopo l'avvio: un
-# file diverso da quello di prima dell'avvio, con un'ora non precedente. Con --verify-delivery (o
-# quando role-wait.sh ha scritto .wait) verifica anche che il lock dell'attesa sia vivo (#1101).
+# file diverso da quello di prima dell'avvio, con un'ora non precedente e attribuibile alla nuova
+# sessione (#1098). Con --verify-delivery (o quando role-wait.sh ha scritto .wait) verifica anche
+# che il lock dell'attesa sia vivo (#1101).
 WAIT_ALIVE=0
 SAW_BEAT=0
 role_started() {
@@ -433,7 +483,8 @@ role_started() {
     id=$(signal_id "$BEAT_FILE")
     if [ -n "$id" ] && [ "$id" != "$BEAT_BEFORE" ] && [ -f "$BEAT_FILE" ] \
         && read -r at period <"$BEAT_FILE" 2>/dev/null \
-        && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$STARTED" ]; then
+        && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$STARTED" ] \
+        && beat_attributable; then
         SAW_BEAT=1
         if [ "$VERIFY_DELIVERY" = 1 ] || ops_wait_state "$ROLE" >/dev/null; then
             if ops_lock_held "$BEAT_FILE.lock"; then
@@ -446,7 +497,7 @@ role_started() {
     fi
     id=$(signal_id "$REST_FILE")
     [ -n "$id" ] && [ "$id" != "$REST_BEFORE" ] || return 1
-    if at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ]; then
+    if at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$STARTED" ] && beat_attributable; then
         SAW_BEAT=1
         if [ "$VERIFY_DELIVERY" = 1 ] || [ -e "$REST_FILE.lock" ]; then
             if ops_lock_held "$REST_FILE.lock"; then
@@ -462,15 +513,23 @@ role_started() {
 
 # startup_failed [MESSAGGIO]: il ruolo non è partito (o non ha superato la verifica della
 # consegna) entro il limite. Le ultime righe del pannello, la domanda di fiducia della cartella
-# se c'è, il comando per entrare; la sessione resta aperta.
+# se c'è, eventuali errori di accesso agli helper (#1098), il comando per entrare; la sessione
+# resta aperta.
 startup_failed() {
-    local headline=${1:-} pane shown map
+    local headline=${1:-} pane shown map helper_out='' helper_todo=''
     if [ -z "$headline" ]; then
         if [ "$SAW_BEAT" = 1 ]; then
             headline="la sessione $SESSION è aperta e il $ROLE ha scritto il primo battito ($BEAT_NAME), ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s dall'avvio."
+        elif [ "$SAW_FOREIGN_BEAT" = 1 ]; then
+            headline="il $ROLE non ha scritto un primo battito attribuibile alla nuova sessione $SESSION ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio (rilevato solo un battito senza identificativo della nuova sessione o di un avvio precedente): la sessione $SESSION è aperta, ma il ruolo non è partito."
         else
             headline="il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
         fi
+    fi
+    if helper_out=$(ops_role_helpers_ready "$ROLE" "$ROLE_USER" 0 "$TOKEN_CLONE"); then
+        helper_todo=''
+    else
+        helper_todo=$(printf '%s\n' "$helper_out" | grep '^  da fare:' || true)
     fi
     pane=$("${AS_ROLE[@]}" tmux capture-pane -p -t "=$SESSION:" 2>/dev/null) || pane=''
     # Senza le righe vuote in fondo (un pannello è alto quanto il terminale), le ultime 20.
@@ -501,6 +560,10 @@ startup_failed() {
             say "Le righe del pannello non si mostrano: la mappa delle sostituzioni dei percorsi dell'host non si costruisce (#583)."
         else
             say "Il pannello della sessione è vuoto."
+        fi
+        if [ -n "$helper_todo" ]; then
+            say "Errore di accesso agli helper del $ROLE ($ROLE_USER):"
+            printf '%s\n' "$helper_todo"
         fi
         if [[ ${pane,,} =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust) ]]; then
             say "La CLI è ferma sulla domanda di fiducia della cartella di lavoro: entrare nella sessione e confermare la fiducia nella directory del ruolo."
