@@ -532,8 +532,13 @@ class PreflightFallbackTests(unittest.TestCase):
     """The readiness check runs on the checker's chain of models (#148): with ``preflight =
     "agy"`` and Neon out of quota (the real fixture of agy 1.5.9), Hydrogen runs the check."""
 
-    def tick(self, cli):
-        cfg = dataclasses.replace(CFG, preflight='agy')
+    def tick(self, cli, *, cross_group=True):
+        agy = CFG.agent('agy')
+        if cross_group:
+            # Hydrogen in another quota group so quota exhaustion on Neon falls back to it.
+            agy = dataclasses.replace(agy, fallback_models=(
+                dataclasses.replace(agy.fallback_models[0], quota_group='agy-other'),))
+        cfg = dataclasses.replace(CFG, preflight='agy', agents=dict(CFG.agents, agy=agy))
         self.assertNotEqual(cfg.implementer, 'agy')
         self.gh, self.ws, self.logs = IssueGH(), FakeWS(), []
         with tempfile.TemporaryDirectory() as tmp:

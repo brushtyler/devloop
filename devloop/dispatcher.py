@@ -243,7 +243,9 @@ from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .reviewerchoice import effect_set as reviewer_effect_set
 from .reviewerchoice import status_lines as reviewer_status_lines
 from .reviewerchoice import valid_set as valid_reviewer_set
-from .config import ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role
+from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role,
+                     quota_group_of)
+from .unavailability import QUOTA
 from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
                       label_styles,
                       _open_findings_reason, _worktree_config_refused, _worktree_refusal,
@@ -4840,19 +4842,54 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return f'; not remembered: {error}'
         return f'; skipped until {entry["until"]}'
 
-    # Memory of unavailable models (#151) -----------------------------------
+    # Memory of unavailable models and quota groups (#151, #1090) -----------
     def _remembered(self, models, candidate):
-        """The memory record that makes ``candidate`` skipped until it expires, or None: only
-        for an agent with fallback models. Every remembered model is skipped, the last of the
+        """``(record, group)`` that makes ``candidate`` skipped until it expires, or None.
+        A remembered quota group (``group`` non-empty, ADR 0010, section 3.3) holds for every
+        agent, even without ``fallback_models``, and also within the same action via
+        ``models.exhausted_groups``. A per-model record (``group == ''``) holds only for an
+        agent with ``fallback_models``. Every remembered model is skipped, the last of the
         chain too: a chain remembered whole runs no CLI."""
+        group = quota_group_of(candidate)
+        if group:
+            if self.memory is not None:
+                entry = self.memory.active_group(group)
+                if entry is not None:
+                    return entry, group
+            if group in models.exhausted_groups:
+                return models.exhausted_groups[group], group
         if self.memory is None or not models.agent.fallback_models:
             return None
-        return self.memory.active(candidate.key, candidate.model)
+        entry = self.memory.active(candidate.key, candidate.model)
+        return (entry, '') if entry is not None else None
 
-    def _remember(self, agent, candidate, exc):
+    def _remember(self, agent, candidate, exc, models=None):
         """Record ``candidate`` unavailable for ``agent``, until the reset the error announces
-        (``exc.resets_at``) or ``fallback_memory_seconds`` from now. Returns the text the log
-        line adds; an agent without fallback models records nothing."""
+        (``exc.resets_at``) or ``fallback_memory_seconds`` from now. Quota exhaustion
+        (``exc.kind == QUOTA``) records the model's quota group for every agent, even without
+        ``fallback_models``, and marks it in ``models.exhausted_groups`` so same-group fallbacks
+        are skipped in the same action too (ADR 0010, section 3.3). Single-model unavailability
+        (or a model without a known or declared quota group) records only ``(key, model)`` for
+        agents with ``fallback_models``. Returns the text the log line adds."""
+        if getattr(exc, 'kind', None) == QUOTA:
+            group = quota_group_of(candidate)
+            if group:
+                if self.memory is None:
+                    if models is not None:
+                        models.exhausted_groups[group] = {'reason': exc.reason, 'until': ''}
+                    return ''
+                until = exc.resets_at
+                if until is None:
+                    until = self.memory.now() + agent.fallback_memory_seconds
+                try:
+                    entry = self.memory.record_group(group, exc.reason, until)
+                except OSError as error:
+                    if models is not None:
+                        models.exhausted_groups[group] = {'reason': exc.reason, 'until': ''}
+                    return f'; quota group {group} not remembered: {error}'
+                if models is not None:
+                    models.exhausted_groups[group] = entry
+                return f'; quota group {group} skipped until {entry["until"]}'
         if self.memory is None or not agent.fallback_models:
             return ''
         until = exc.resets_at
@@ -4865,13 +4902,22 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return f'; skipped until {entry["until"]}'
 
     def _forget(self, agent, candidate):
-        """Forget ``candidate`` once it answered: it is available again."""
-        if self.memory is None or not agent.fallback_models:
+        """Forget ``candidate`` and any expired record of its quota group once it answered.
+        An unexpired quota-group record is preserved: a concurrent turn may have exhausted the
+        shared quota while this turn was already running."""
+        if self.memory is None:
             return
-        try:
-            self.memory.forget(candidate.key, candidate.model)
-        except OSError as error:
-            self.log(f'  {candidate.key}: model {candidate.model} not forgotten: {error}')
+        if agent.fallback_models:
+            try:
+                self.memory.forget(candidate.key, candidate.model)
+            except OSError as error:
+                self.log(f'  {candidate.key}: model {candidate.model} not forgotten: {error}')
+        group = quota_group_of(candidate)
+        if group:
+            try:
+                self.memory.forget_group(group, only_expired=True)
+            except OSError as error:
+                self.log(f'  {candidate.key}: quota group {group} not forgotten: {error}')
 
     def _turn(self, models, mode, prompt, schema, path, label, allowed=None, where=None,
               note=None, role=None, attempt=1, instructions=None, visual=None, grade=None):
@@ -4953,13 +4999,21 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             candidate = models.left.pop(0)
             remembered = self._remembered(models, candidate)
             if remembered is not None:
-                models.skipped.append((candidate.model, remembered['reason'],
-                                       remembered['until']))
-                models.tried.append((candidate.model, 'skipped: unavailable until '
-                                                      f'{remembered["until"]} '
-                                                      f'({remembered["reason"]})'))
-                self.log(f'  {candidate.key}: model {candidate.model} skipped: unavailable until '
-                         f'{remembered["until"]} ({remembered["reason"]})')
+                record, group = remembered
+                until = record.get('until') or ''
+                if until:
+                    models.skipped.append((candidate.model, record['reason'], until))
+                if group:
+                    when = f'unavailable until {until}' if until else 'exhausted'
+                    models.tried.append((candidate.model, f'skipped: quota group `{group}` {when} '
+                                                          f'({record["reason"]})'))
+                    self.log(f'  {candidate.key}: model {candidate.model} skipped: quota group '
+                             f'{group} {when} ({record["reason"]})')
+                else:
+                    models.tried.append((candidate.model, f'skipped: unavailable until {until} '
+                                                          f'({record["reason"]})'))
+                    self.log(f'  {candidate.key}: model {candidate.model} skipped: unavailable '
+                             f'until {until} ({record["reason"]})')
                 continue
             if allowed is not None and not allowed(candidate):
                 models.tried.append((candidate.model, 'not independent of the authors of the PR '
@@ -4991,7 +5045,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 self._close_turn(entry, 'unavailable', exc)
                 models.tried.append((candidate.model, f'{exc} ({exc.reason})'))
                 self.log(f'  {candidate.key}: model {candidate.model} unavailable: {exc.reason}'
-                         + self._remember(models.agent, candidate, exc))
+                         + self._remember(models.agent, candidate, exc, models))
                 failed = exc
                 continue
             except NoOutput as exc:

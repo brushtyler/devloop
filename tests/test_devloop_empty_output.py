@@ -12,7 +12,9 @@ from devloop.planning import Action, Snapshot
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
 from test_devloop_agy_permissions import DENIED_ENVELOPE, JETSKI, SequenceCLI
-from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, DATA, HYDROGEN, RETIRED, FakeCLI, with_agent
+
+MODEL_UNAVAILABLE = RETIRED['not recognized as a known model']
 from test_devloop_fallback_memory import HYDROGEN_NAME, T0, Clock
 
 # What agy printed on 2026-11-17 for the reviews of PR #217 and PR #220 on Argon: exit 0, empty
@@ -133,7 +135,8 @@ class EmptyRunTests(unittest.TestCase):
         self.assertNotIn('models tried', body)
 
     def test_an_unavailable_primary_then_an_empty_fallback(self):
-        cli = SequenceCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_high=[EMPTY])
+        cli = SequenceCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE),
+                          gemini_4_hydrogen_high=[EMPTY])
         self.tick(cli)
         self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
@@ -165,7 +168,7 @@ class MemoryTests(unittest.TestCase):
                 self.assertEqual(unavailability.describe(state, now=T0), [])
 
     def test_a_quota_with_a_reset_is_still_remembered(self):
-        # The same chain, with Neon exhausted instead of empty: recorded as before.
+        # The same chain, with Neon exhausted instead of empty: quota group remembered with reset.
         with tempfile.TemporaryDirectory() as tmp:
             state, clock = Path(tmp) / 'state', Clock()
             cli = FakeCLI(gemini_4_neon_high=(3, '', 'RESOURCE_EXHAUSTED. Resets in 1h.'))
@@ -173,8 +176,9 @@ class MemoryTests(unittest.TestCase):
             d = Dispatcher(config.parse_config(DATA), FakeGH(), FakeWS(), agents.AgentRunner(
                 Path(tmp) / 'logs', 10, run=cli, clock=clock), log=lambda _: None,
                 memory=memory)
-            d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', tmp, 'x')
-            self.assertEqual(memory.active('agy', NEON)['until'],
+            with self.assertRaises(agents.ModelsUnavailable):
+                d._turn(Models(CFG.agent('agy')), 'review', 'p', 'review', tmp, 'x')
+            self.assertEqual(memory.active_group('agy-gemini')['until'],
                              unavailability.iso(T0 + 3600))
 
 

@@ -16,7 +16,7 @@ from .config import agy_effort, key_role
 from .markdown import agent_bot, devloop_version, header, parse_version
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .turnunit import TurnNotClosed, split_outcome
-from .unavailability import delimited, reset_seconds
+from .unavailability import MODEL, QUOTA, delimited, reset_match, reset_seconds
 from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
                         partial_text, run_in_group)
 
@@ -241,12 +241,15 @@ class ModelUnavailable(AgentError):
     """A failed turn whose output says that the model is unavailable (issue #121). The message
     is the one the plain failure would have; ``reason`` says what matched. ``resets_at``: the
     epoch the error announces the model back at (``Resets in <duration>`` after the failure
-    was detected, #151), or None when it announces none."""
+    was detected, #151), or None when it announces none. ``kind`` (ADR 0010, section 3.2):
+    ``QUOTA`` (quota exhaustion, affects the model's quota group) or ``MODEL`` (single-model
+    unavailability, such as a retired or unknown model)."""
 
-    def __init__(self, message, log=None, reason='', resets_at=None):
+    def __init__(self, message, log=None, reason='', resets_at=None, kind=MODEL):
         super().__init__(message, log)
         self.reason = reason
         self.resets_at = resets_at
+        self.kind = kind
 
 
 class ContentRefused(AgentError):
@@ -371,7 +374,24 @@ def unavailable_reason(agent, returncode, text):
         match = re.search(delimited(pattern), text, re.IGNORECASE)
         if match:
             return f'`{pattern}` in "{_excerpt(text, match)}"'
+    match = reset_match(text)
+    if match:
+        return f'`Resets in` in "{_excerpt(text, match)}"'
     return None
+
+
+def unavailable_kind(agent, text):
+    """Whether an unavailability in ``text`` (``error_messages``) is quota exhaustion
+    (``QUOTA``) or single-model unavailability (``MODEL``) (ADR 0010, section 3.2). Recognised
+    as quota when ``Resets in <duration>`` appears or any pattern of ``agent.quota_patterns``
+    matches as a delimited word or code; anything else counts as ``MODEL``."""
+    text = text or ''
+    if reset_match(text) is not None:
+        return QUOTA
+    for pattern in agent.quota_patterns:
+        if re.search(delimited(pattern), text, re.IGNORECASE):
+            return QUOTA
+    return MODEL
 
 
 def refusal_reason(agent, text):
@@ -1751,7 +1771,8 @@ class AgentRunner:
             if left_no_output(agent.kind, done.stdout, out_file):
                 reason = unavailable_reason(agent, done.returncode, text)
                 if reason:
-                    raise ModelUnavailable(message, log, reason, self._resets_at(text))
+                    raise ModelUnavailable(message, log, reason, self._resets_at(text),
+                                           kind=unavailable_kind(agent, text))
             # A result or a parse error: the turn failed, but not for lack of a model (#121).
             raise AgentError(message, log)
         try:
@@ -1764,7 +1785,8 @@ class AgentRunner:
             self._refused(agent, f'{agent.key} returned an error{denied}', text, log, workdir)
             reason = unavailable_reason(agent, None, text)
             if reason:
-                raise ModelUnavailable(str(exc), log, reason, self._resets_at(text)) from exc
+                raise ModelUnavailable(str(exc), log, reason, self._resets_at(text),
+                                       kind=unavailable_kind(agent, text)) from exc
             if denied:
                 raise EnvelopeError(f'{exc}{denied}', log) from exc
             exc.log = log

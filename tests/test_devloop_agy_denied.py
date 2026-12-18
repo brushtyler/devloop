@@ -15,7 +15,9 @@ from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeWS, pr
 from test_devloop_agy_permissions import (COMMAND_RULES, DENIED, DENIED_ENVELOPE, JETSKI,
                                           NO_FALLBACK, SequenceCLI, block_commands)
-from test_devloop_fallback import NEON, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, HYDROGEN, RETIRED, FakeCLI, with_agent
+
+MODEL_UNAVAILABLE = RETIRED['not recognized as a known model']
 from test_devloop_fallback_memory import T0, Clock
 
 HELIUM = 'gemini-4-helium-high'
@@ -124,7 +126,8 @@ class TurnEffortTests(Base):
             {'model': 'gemini-4-hydrogen', 'effort': 'xhigh', 'model_label': 'Gemini 4 Hydrogen',
              'provider': 'google'},
             {'model': plain, 'model_label': 'Orchestrator', 'provider': 'google'}]))
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_xhigh=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE),
+                      gemini_4_hydrogen_xhigh=(1, '', MODEL_UNAVAILABLE))
         turns, _ = self.records(cli, cfg)
         self.assertEqual([(r['model'], r['effort'], r['fallback_for'], r['outcome'])
                           for r, _ in turns],
@@ -334,7 +337,7 @@ class NextFallbackTests(Base):
 
     def test_a_second_denial_moves_to_the_next_fallback_and_remembers_the_model(self):
         cfg = two_fallbacks(denied_cooldown_hours=2)
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
+        cli = FakeCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE),
                       gemini_4_hydrogen_high=(0, COMMAND_ENVELOPE, JETSKI))
         body = self.review(cli, cfg)
         self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN, HELIUM])
@@ -363,7 +366,7 @@ class NextFallbackTests(Base):
 
         # Once it has passed, the model is tried again.
         self.clock.now = T0 + 2 * 3600
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
+        cli = FakeCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE))
         self.review(cli, cfg)
         self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertIsNone(self.memory().active('agy', HYDROGEN))
@@ -382,7 +385,7 @@ class EscalationTests(Base):
     model (#319)."""
 
     def test_the_last_fallback_escalates_naming_the_model_and_the_command(self):
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
+        cli = FakeCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE),
                       gemini_4_hydrogen_high=(0, COMMAND_ENVELOPE, JETSKI))
         body = self.review(cli)
         self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
