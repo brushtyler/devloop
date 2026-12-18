@@ -335,12 +335,10 @@ def _boundary_overlaps(earlier, later):
     return earlier.microsecond == 0 or later.microsecond == 0 or earlier >= later
 
 
-def _window_has_confirmed_line(parsed, window, target_name, prev_name, next_name,
-                               prev_passing, start_sec_end, end_overlap, next_is_run_step,
-                               seen_error):
+def _window_has_confirmed_line(parsed, window, target_name, prev_passing_names,
+                               next_passing_names, prev_passing, start_sec_end, end_overlap):
     """Whether ``window`` contains at least one non-empty line unambiguously belonging to the
     failed step rather than a non-failing neighbour sharing its boundary second(s)."""
-    unambiguous_start_runs = 0
     for i in window:
         _, ts, text = parsed[i]
         if not text:
@@ -352,15 +350,13 @@ def _window_has_confirmed_line(parsed, window, target_name, prev_name, next_name
         if not in_start and not in_end:
             return True
         label = _group_label(text)
-        if label is not None:
-            if (_matches_step_group(label, target_name)
-                    and not (in_start and _matches_step_group(label, prev_name))
-                    and not (in_end and _matches_step_group(label, next_name))):
-                return True
-            if (not in_start and label.startswith('Run ')
-                    and not _matches_step_group(label, next_name)):
-                unambiguous_start_runs += 1
-    return unambiguous_start_runs > (1 if next_is_run_step and not seen_error else 0)
+        if (label is not None and _matches_step_group(label, target_name)
+                and not (in_start and any(_matches_step_group(label, name)
+                                          for name in prev_passing_names))
+                and not (in_end and any(_matches_step_group(label, name)
+                                        for name in next_passing_names))):
+            return True
+    return False
 
 
 def _group_label(text):
@@ -400,7 +396,8 @@ def _step_window_indices(parsed, steps, idx):
     """Indices in ``parsed`` for failed step ``steps[idx]`` by its ``started_at``/``completed_at``
     window, refined at same-second boundaries with ``##[group]`` and runner cleanup markers.
     Returns empty when every line in the window falls in a second shared with a non-failing
-    neighbour step and no reliable delimiter or failure marker attributes it to the failed step."""
+    neighbour step and no matching step-name delimiter or failure marker attributes it to the
+    failed step."""
     target = steps[idx]
     target_name = (target.get('name') or '').strip()
     start_dt = _parse_ts(target.get('started_at'))
@@ -431,13 +428,23 @@ def _step_window_indices(parsed, steps, idx):
                 if prev_ran else None)
     prev_name = (prev_ran.get('name') or '').strip() if prev_ran else ''
     prev_overlaps = prev_ran is not None and _boundary_overlaps(prev_end, start_dt)
-    prev_passing = prev_overlaps and prev_ran.get('conclusion') not in FAILED_CONCLUSIONS
+    prev_passing_names = [
+        (s.get('name') or '').strip() for s in steps[:idx]
+        if s.get('conclusion') not in FAILED_CONCLUSIONS
+        and _boundary_overlaps(_parse_ts(s.get('completed_at')) or _parse_ts(s.get('started_at')),
+                               start_dt)
+    ]
+    prev_passing = bool(prev_passing_names)
     next_name = (next_ran.get('name') or '').strip() if next_ran else ''
     next_overlaps = next_ran is not None and (end_dt is None
                                               or _boundary_overlaps(end_dt, next_start))
-    next_passing = next_overlaps and next_ran.get('conclusion') not in FAILED_CONCLUSIONS
-    next_is_run_step = (next_passing and not next_name.startswith('Post ')
-                        and next_name != 'Complete job')
+    next_passing_names = [
+        (s.get('name') or '').strip() for s in steps[idx + 1:]
+        if s.get('conclusion') not in FAILED_CONCLUSIONS
+        and (ns := _parse_ts(s.get('started_at'))) is not None
+        and _boundary_overlaps(next_start if end_dt is None else end_dt, ns)
+    ] if next_overlaps else []
+    next_passing = bool(next_passing_names)
     start_anchored = False
     if prev_overlaps:
         first_error = next((pos for pos, i in enumerate(window)
@@ -452,30 +459,28 @@ def _step_window_indices(parsed, steps, idx):
             same_name_prev = sum(
                 1 for s in steps[:idx]
                 if _same_second(_parse_ts(s.get('started_at')), start_dt)
-                and (s.get('name') or '').strip() == target_name
+                and _matches_step_group((s.get('name') or '').strip(), target_name)
             )
-            if len(matching) > same_name_prev:
+            same_name_next = (
+                sum(1 for s in steps[idx + 1:]
+                    if s.get('conclusion') not in FAILED_CONCLUSIONS
+                    and _same_second(_parse_ts(s.get('started_at')), start_dt)
+                    and _matches_step_group((s.get('name') or '').strip(), target_name))
+                if next_passing and first_error == len(window) else 0
+            )
+            if len(matching) > same_name_prev + same_name_next:
                 cut, start_anchored = matching[same_name_prev], True
         if cut is None and groups:
             run_groups = [
                 pos for pos, label in groups
                 if pos < first_error and label.startswith('Run ')
                 and not _matches_step_group(label, prev_name)
+                and not any(_matches_step_group(label, name) for name in prev_passing_names)
                 and not _matches_step_group(label, next_name)
+                and not any(_matches_step_group(label, name) for name in next_passing_names)
             ]
-            prev_run_count = sum(
-                1 for s in steps[:idx]
-                if _same_second(_parse_ts(s.get('started_at')), start_dt)
-                and (s.get('name') or '').strip() != 'Set up job'
-            )
-            next_same_sec_run = next_is_run_step and _same_second(next_start, start_dt)
-            min_run_groups = prev_run_count + (
-                1 if next_same_sec_run and first_error == len(window) else 0
-            )
-            if len(run_groups) > min_run_groups:
-                cut, start_anchored = run_groups[prev_run_count], True
-            elif run_groups and (first_error < len(window)
-                                 or any(parsed[i][1] >= start_sec_end for i in window)):
+            if run_groups and (first_error < len(window)
+                               or any(parsed[i][1] >= start_sec_end for i in window)):
                 cut = run_groups[-1]
         if cut is not None:
             window = window[cut:]
@@ -504,15 +509,15 @@ def _step_window_indices(parsed, steps, idx):
     if not start_anchored and (prev_passing or next_passing):
         end_overlap = (end_dt or next_start).replace(microsecond=0) if next_passing else None
         if not _window_has_confirmed_line(
-            parsed, window, target_name, prev_name, next_name,
-            prev_passing, start_sec_end, end_overlap, next_is_run_step, seen_error,
+            parsed, window, target_name, prev_passing_names, next_passing_names,
+            prev_passing, start_sec_end, end_overlap,
         ):
             return []
     return window
 
 
 def _step_group_indices(parsed, steps, idx):
-    """Fallback for ``_step_window_indices`` when timestamps are absent or do not match: find the
+    """Fallback for ``_step_window_indices`` when timestamps are absent: find the
     ``##[group]`` header matching ``steps[idx]['name']`` up to the next step or cleanup marker."""
     target_name = (steps[idx].get('name') or '').strip()
     if not target_name:
@@ -565,10 +570,12 @@ def extract_failed_step_log(log, job):
     if not failed_indices:
         return ''
     parsed = _parse_rest_log(log)
+    has_ts = any(ts is not None for _, ts, _ in parsed)
     chosen, seen = [], set()
     for idx in failed_indices:
-        indices = _step_window_indices(parsed, steps, idx)
-        if not indices:
+        if has_ts and _parse_ts(steps[idx].get('started_at')) is not None:
+            indices = _step_window_indices(parsed, steps, idx)
+        else:
             indices = _step_group_indices(parsed, steps, idx)
         for i in indices:
             if i not in seen:

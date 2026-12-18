@@ -488,6 +488,37 @@ class WaitTests(Case):
         self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
         self.assertNotIn('setup completed successfully', self.last_body())
 
+        # A generic `##[group]Run ...` emitted internally by the previous passing step (e.g. a
+        # composite action) in the shared start second is still ambiguous without failed-step
+        # evidence and must keep the wait and timeout.
+        prepare_job = {
+            **REST_JOB,
+            'steps': [dict(REST_JOB['steps'][0], name='Prepare environment'),
+                      *REST_JOB['steps'][1:]],
+        }
+        composite_run = '\n'.join((
+            '2026-12-11T10:00:00.1000000Z ##[group]Run org/prepare@v1',
+            '2026-12-11T10:00:01.0100000Z ##[group]Run echo prepare',
+            '2026-12-11T10:00:01.0200000Z ##[endgroup]',
+            '2026-12-11T10:00:01.0300000Z setup completed successfully',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        ))
+        d = self.make()
+        self.gh.jobs = {**self.gh.jobs, 1: prepare_job}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: composite_run}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100), [])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(len(self.waited()), 1)
+        self.now += TIMEOUT
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+        self.assertNotIn('Run echo prepare', self.last_body())
+        self.assertNotIn('setup completed successfully', self.last_body())
+
     def test_a_job_not_completed_does_not_read_the_rest_log(self):
         d = self.make()
         self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB, status='in_progress')}

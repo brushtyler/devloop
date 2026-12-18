@@ -184,13 +184,31 @@ class RestFailedStepTests(unittest.TestCase):
             '2026-12-11T10:00:05.9000000Z Post job cleanup.',
             '2026-12-11T10:00:05.9000000Z ##[group]Post Checkout\n'
             '2026-12-11T10:00:05.9500000Z cleaned up',
+            '2026-12-11T10:00:05.9000000Z ##[group]Run rm -rf tmp\n'
+            '2026-12-11T10:00:05.9500000Z cleaned tmp',
             '2026-12-11T10:00:01.0100000Z setup completed successfully\n'
             '2026-12-11T10:00:05.9000000Z Post checkout done',
         ):
             with self.subTest(end_only=end_only):
                 self.assertEqual(rest_failed_step_lines(end_only, job), [])
-        # Previous step started and ended in the same second with its own Run group, while the
-        # failed step has no lines -> empty; when the failed step also emits a Run group, keep it.
+        # A generic `##[group]Run ...` emitted internally by a passing previous step (e.g. a
+        # composite action) started in the previous second and ending in the shared start second
+        # does not match the failed step name and must still return empty without other evidence.
+        prepare_job = {
+            **job,
+            'steps': [dict(job['steps'][0], name='Prepare environment'), *job['steps'][1:]],
+        }
+        composite_prev = '\n'.join((
+            '2026-12-11T10:00:00.1000000Z ##[group]Run org/prepare@v1',
+            '2026-12-11T10:00:01.0100000Z ##[group]Run echo prepare',
+            '2026-12-11T10:00:01.0200000Z ##[endgroup]',
+            '2026-12-11T10:00:01.0300000Z setup completed successfully',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        ))
+        self.assertEqual(rest_failed_step_lines(composite_prev, prepare_job), [])
+        # Generic Run groups in a shared start second without failed-step confirmation (error
+        # marker, exclusive-second line, or matching step name) stay empty even when multiple
+        # groups appear; once confirmed, the earlier neighbour group is trimmed out.
         same_sec_prev = {
             'status': 'completed', 'conclusion': 'failure',
             'steps': [
@@ -206,12 +224,26 @@ class RestFailedStepTests(unittest.TestCase):
             '2026-12-11T10:00:01.1200000Z prepare',
         ))
         self.assertEqual(rest_failed_step_lines(prev_only, same_sec_prev), [])
-        both_runs = prev_only + '\n' + '\n'.join((
+        two_generic_runs = prev_only + '\n' + '\n'.join((
+            '2026-12-11T10:00:01.4000000Z ##[group]Run echo step2',
+            '2026-12-11T10:00:01.5000000Z prepare step2',
+        ))
+        self.assertEqual(rest_failed_step_lines(two_generic_runs, same_sec_prev), [])
+        both_runs_confirmed = prev_only + '\n' + '\n'.join((
             '2026-12-11T10:00:01.4000000Z ##[group]Run pytest',
             '2026-12-11T10:00:01.5000000Z FAILED test_a.py::test_x',
+            '2026-12-11T10:00:01.6000000Z ##[error]Process completed with exit code 1.',
         ))
-        self.assertEqual(rest_failed_step_lines(both_runs, same_sec_prev), [
+        self.assertEqual(rest_failed_step_lines(both_runs_confirmed, same_sec_prev), [
             '##[group]Run pytest', 'FAILED test_a.py::test_x',
+            '##[error]Process completed with exit code 1.',
+        ])
+        matching_name_confirmed = prev_only + '\n' + '\n'.join((
+            '2026-12-11T10:00:01.4000000Z ##[group]Run tests',
+            '2026-12-11T10:00:01.5000000Z FAILED test_a.py::test_x',
+        ))
+        self.assertEqual(rest_failed_step_lines(matching_name_confirmed, same_sec_prev), [
+            '##[group]Run tests', 'FAILED test_a.py::test_x',
         ])
         # A Set up job group followed by a Run group in the shared start second drops the setup.
         with_run = '\n'.join((
