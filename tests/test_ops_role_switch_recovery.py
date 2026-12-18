@@ -34,7 +34,6 @@ from helpers.ops import (BASH, FAKE_SUPERVISOR, GROUP, ME, OPS, ROLE_RUNBOOKS, R
                          DevloopCommandCase, OpsTestCase)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleSwitchRecoveryTests(DevloopCommandCase):
     """``devloop role switch|retry|rollback|status`` recovery, serialization and isolation (#1098)."""
 
@@ -597,7 +596,6 @@ exec {q(STAT)} "$@"''')
             self.assertIn('nessun cambio di profilo interrotto', res.stderr)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class StartRoleAttributionAndHelperTests(OpsTestCase):
     """Real ``ops/host/start-role.sh`` + ``ops/host/role-wait.sh`` tests for heartbeat attribution
     to the new session and helper-access checks (#1098)."""
