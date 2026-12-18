@@ -595,6 +595,253 @@ exec {q(STAT)} "$@"''')
             self.assertEqual(res.returncode, 2)
             self.assertIn('nessun cambio di profilo interrotto', res.stderr)
 
+    def install_simulated_owner_chown(self, initial_owner='devloop:devloop', fail_on=None,
+                                      reset_map=True):
+        """Simulate distinct file ownership per inode: newly created files default to root:root,
+        while ``self.overlay`` starts with ``initial_owner``; only ``chown --reference`` transfers
+        simulated ownership to temp files before rename."""
+        self.owners_file = self.tmp / 'owners.tsv'
+        self.chown_count = self.tmp / 'chown.count'
+        self.chown_count.write_text('0\n')
+        if reset_map:
+            self.owners_file.write_text(f'{self.overlay.stat().st_ino}\t{initial_owner}\n')
+        q = shlex.quote
+        fail_expr = '' if fail_on is None else str(fail_on)
+        self.shim('chown', f'''count=$(cat {q(str(self.chown_count))})
+count=$((count + 1))
+printf '%s\\n' "$count" > {q(str(self.chown_count))}
+if [ {q(fail_expr)} = all ] || [ {q(fail_expr)} = "$count" ]; then
+    echo "chown: operazione non permessa" >&2
+    exit 1
+fi
+ref=''
+while [ $# -gt 0 ]; do
+    case $1 in
+        --reference=*) ref=${{1#--reference=}}; shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+[ -n "$ref" ] && [ $# -eq 1 ] || exit 2
+dst=$1
+src_ino=$({q(STAT)} -c %i -- "$ref") || exit 1
+dst_ino=$({q(STAT)} -c %i -- "$dst") || exit 1
+owner=$(awk -v ino="$src_ino" '$1 == ino {{ o = $2 }} END {{ print (o != "" ? o : "root:root") }}' {q(str(self.owners_file))})
+printf '%s\\t%s\\n' "$dst_ino" "$owner" >> {q(str(self.owners_file))}
+''')
+
+    def simulated_owner(self, path):
+        ino = str(path.stat().st_ino)
+        owner = 'root:root'
+        if self.owners_file.exists():
+            for line in self.owners_file.read_text().splitlines():
+                parts = line.split('\t', 1)
+                if len(parts) == 2 and parts[0] == ino:
+                    owner = parts[1]
+        return owner
+
+    def test_overlay_owner_is_preserved_across_backup_switch_and_rollback(self):
+        self.setup_role_project()
+        self.install_simulated_owner_chown('devloop:devloop')
+        orig_ino = self.overlay.stat().st_ino
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+
+        # 1. Successful switch preserves distinct owner on both backup and rewritten overlay.
+        done = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        [backup1] = self.backups()
+        self.assertNotEqual(self.overlay.stat().st_ino, orig_ino)
+        self.assertEqual(self.simulated_owner(backup1), 'devloop:devloop')
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+
+        # 2. Failed switch + rollback restores distinct owner from backup (even if the current
+        # overlay's owner drifted to root:root before rollback).
+        (self.failing / 'start-claude').touch()
+        failed = self.role('switch', 'supervisor', '--cli', 'claude', '--model', 'claude-opus-5-5')
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        backup2 = self.backups()[-1]
+        self.assertEqual(self.simulated_owner(backup2), 'devloop:devloop')
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+        with self.owners_file.open('a') as fh:
+            fh.write(f'{self.overlay.stat().st_ino}\troot:root\n')
+        self.assertEqual(self.simulated_owner(self.overlay), 'root:root')
+
+        codex_before_rb_ino = self.overlay.stat().st_ino
+        rb = self.role('rollback', 'supervisor')
+        self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+        self.assertEqual(self.table()['kind'], 'codex')
+        self.assertNotEqual(self.overlay.stat().st_ino, codex_before_rb_ino)
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+
+    def test_overlay_owner_copy_failure_prevents_replacement(self):
+        # 1. Failure of chown during backup refuses switch before modifying overlay or state.
+        self.setup_role_project()
+        self.install_simulated_owner_chown('devloop:devloop', fail_on=1)
+        orig_ino = self.overlay.stat().st_ino
+        orig_text = self.overlay.read_text()
+        res = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn('non salvo la copia con proprietario, modo e ACL', res.stderr)
+        self.assertEqual(self.overlay.stat().st_ino, orig_ino)
+        self.assertEqual(self.overlay.read_text(), orig_text)
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+        self.assertEqual(self.backups(), [])
+        self.assertFalse(self.switch_file.exists())
+        self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
+
+        # 2. Failure of chown during overlay rewrite (2nd call, after backup succeeds) leaves
+        # original overlay intact, cleans temp files and clears switch state.
+        self.install_simulated_owner_chown('devloop:devloop', fail_on=2)
+        res2 = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(res2.returncode, 2, res2.stdout + res2.stderr)
+        self.assertIn("l'overlay non si cambia", res2.stderr)
+        self.assertIn('resta com', res2.stderr)
+        self.assertEqual(self.overlay.stat().st_ino, orig_ino)
+        self.assertEqual(self.overlay.read_text(), orig_text)
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+        self.assertFalse(self.switch_file.exists())
+        self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
+        self.assertNotIn('systemctl ', ' '.join(self.mutating_calls()))
+
+        # 3. Failure of chown during rollback restore prevents replacing the overlay.
+        self.install_simulated_owner_chown('devloop:devloop')
+        (self.failing / 'start-codex').touch()
+        sw = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(sw.returncode, 2, sw.stdout + sw.stderr)
+        codex_ino = self.overlay.stat().st_ino
+        codex_text = self.overlay.read_text()
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+        self.install_simulated_owner_chown('devloop:devloop', fail_on=1, reset_map=False)
+        rb = self.role('rollback', 'supervisor')
+        self.assertEqual(rb.returncode, 2, rb.stdout + rb.stderr)
+        self.assertIn("ripristino dell'overlay con proprietario, modo e ACL non riuscito",
+                      rb.stderr)
+        self.assertEqual(self.overlay.stat().st_ino, codex_ino)
+        self.assertEqual(self.overlay.read_text(), codex_text)
+        self.assertEqual(self.simulated_owner(self.overlay), 'devloop:devloop')
+        self.assertEqual(list(self.state_dir.glob('.config.local.toml.role-*')), [])
+
+    def test_stop_during_pending_switch_can_be_revoked_explicitly_for_retry_and_rollback(self):
+        # Sequence 1: failure -> role stop -> status/refusals -> dry-run --clear-stop ->
+        # role retry --clear-stop (removes stop, closes measure, preserves counter, recovers).
+        self.setup_role_project()
+        (self.failing / 'start-codex').touch()
+        sw = self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol')
+        self.assertEqual(sw.returncode, 2, sw.stdout + sw.stderr)
+        self.assertEqual(self.parse_switch_state()['retries'], '0')
+
+        stopped = self.role('stop', 'supervisor', '--reason', 'indagine codex',
+                            '--until', '2026-12-31')
+        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        stop_file = self.rest / 'supervisor.stopped'
+        self.assertTrue(stop_file.exists())
+        self.mark_root_rest(stop_file)
+        self.assertEqual(self.measure_calls(), [
+            'measure add role-stop:supervisor --by operatore --reason indagine codex '
+            '--until 2026-12-31'])
+
+        # role status surfaces both the operator stop and the --clear-stop recovery commands.
+        st = self.role('status')
+        self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
+        self.assertIn("fermato dall'operatore", st.stdout)
+        self.assertIn('role retry supervisor --clear-stop', st.stdout)
+        self.assertIn('role rollback supervisor --clear-stop', st.stdout)
+
+        # role start, role retry and role rollback without --clear-stop all refuse without
+        # removing the stop, closing the measure, or resetting the switch counter.
+        self.calls.unlink()
+        start = self.role('start', 'supervisor')
+        self.assertEqual(start.returncode, 2, start.stdout + start.stderr)
+        self.assertIn('cambio di profilo interrotto', start.stderr)
+        self.assertIn('--clear-stop', start.stderr)
+        for act in ('retry', 'rollback'):
+            res = self.role(act, 'supervisor')
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("fermato dall'operatore", res.stderr)
+            self.assertIn(f'role {act} supervisor --clear-stop', res.stderr)
+        self.assertTrue(stop_file.exists())
+        self.assertEqual(self.parse_switch_state()['retries'], '0')
+        self.assertEqual(len(self.measure_calls()), 1)
+        self.assertEqual(self.mutating_calls(), [])
+
+        # --clear-stop is rejected on other role subcommands.
+        for args in (('status', '--clear-stop'), ('start', 'supervisor', '--clear-stop'),
+                     ('stop', 'supervisor', '--clear-stop'),
+                     ('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol',
+                      '--clear-stop')):
+            with self.subTest(args=args):
+                bad = self.role(*args)
+                self.assertEqual(bad.returncode, 2)
+                self.assertIn('--clear-stop vale solo per role retry e role rollback', bad.stderr)
+
+        # Fix the target profile; dry-run with --clear-stop changes nothing and keeps the counter.
+        (self.failing / 'start-codex').unlink()
+        dry = self.role('retry', 'supervisor', '--clear-stop', '--dry-run')
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("[dry-run] revocherei lo stop dell'operatore", dry.stdout)
+        self.assertIn('chiuderei la misura role-stop:supervisor', dry.stdout)
+        self.assertTrue(stop_file.exists())
+        self.assertEqual(self.parse_switch_state()['retries'], '0')
+        self.assertEqual(len(self.measure_calls()), 1)
+
+        # Explicit retry --clear-stop removes stop, closes temporary measure, preserves counter
+        # (attempt 2) and completes verified switch recovery.
+        retry = self.role('retry', 'supervisor', '--clear-stop')
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        self.assertIn('role retry supervisor riuscito (tentativo 2): codex, modello gpt-6.1-sol',
+                      retry.stdout)
+        self.assertFalse(stop_file.exists())
+        self.assertFalse(self.switch_file.exists())
+        self.assertEqual(self.table()['kind'], 'codex')
+        self.assertEqual(self.measure_calls()[1:], ['measure close role-stop:supervisor'])
+        self.assertTrue((self.sessions / 'supervisor-set/devloop-supervisor-widget').exists())
+        self.assertTrue((self.box / 'heartbeat/supervisor').exists())
+
+    def test_stop_after_retry_exhausted_allows_verified_rollback_clear_stop(self):
+        # Sequence 2: failure -> retry exhausted -> role stop -> retry --clear-stop still refused
+        # -> rollback --clear-stop revokes stop, closes measure and restores previous profile.
+        self.setup_role_project()
+        (self.failing / 'start-codex').touch()
+        self.assertEqual(
+            self.role('switch', 'supervisor', '--cli', 'codex', '--model', 'gpt-6.1-sol').returncode,
+            2)
+        self.assertEqual(self.role('retry', 'supervisor').returncode, 2)
+        self.assertEqual(self.parse_switch_state()['state'], 'retry_exhausted')
+
+        stopped2 = self.role('stop', 'supervisor', '--reason', 'attesa rollback',
+                             '--until', '2026-12-31')
+        self.assertEqual(stopped2.returncode, 0, stopped2.stdout + stopped2.stderr)
+        stop_file = self.rest / 'supervisor.stopped'
+        self.mark_root_rest(stop_file)
+        st2 = self.role('status')
+        self.assertEqual(st2.returncode, 0, st2.stdout + st2.stderr)
+        self.assertIn('role rollback supervisor --clear-stop', st2.stdout)
+
+        # Even with --clear-stop, an exhausted retry is still refused without removing the stop.
+        exhausted = self.role('retry', 'supervisor', '--clear-stop')
+        self.assertEqual(exhausted.returncode, 2, exhausted.stdout + exhausted.stderr)
+        self.assertIn('retry esaurito (1/1', exhausted.stderr)
+        self.assertTrue(stop_file.exists())
+        self.assertEqual(len(self.measure_calls()), 1)
+
+        # Dry-run rollback --clear-stop does not remove stop or close measure.
+        dry_rb = self.role('rollback', 'supervisor', '--clear-stop', '--dry-run')
+        self.assertEqual(dry_rb.returncode, 0, dry_rb.stdout + dry_rb.stderr)
+        self.assertIn("[dry-run] revocherei lo stop dell'operatore", dry_rb.stdout)
+        self.assertTrue(stop_file.exists())
+
+        # Real rollback --clear-stop removes stop, closes measure and restores verified claude.
+        rb = self.role('rollback', 'supervisor', '--clear-stop')
+        self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+        self.assertIn('role rollback supervisor riuscito e verificato', rb.stdout)
+        self.assertFalse(stop_file.exists())
+        self.assertFalse(self.switch_file.exists())
+        self.assertEqual(self.table()['kind'], 'claude')
+        self.assertEqual(self.measure_calls()[1:], ['measure close role-stop:supervisor'])
+        self.assertTrue((self.sessions / 'supervisor-set/devloop-supervisor-widget').exists())
+        self.assertTrue((self.box / 'heartbeat/supervisor').exists())
+
 
 class StartRoleAttributionAndHelperTests(OpsTestCase):
     """Real ``ops/host/start-role.sh`` + ``ops/host/role-wait.sh`` tests for heartbeat attribution
@@ -676,14 +923,49 @@ case ${{OPS_TEST_MODE:-attributed}} in
     attributed)
         # Simulate real role-wait.sh writing heartbeat + attributed .session using inherited env.
         now=$(date +%s)
-        printf '%s 3600\\n' "$now" > "$OPS_TEST_BOX/heartbeat/supervisor"
-        printf '%s %s %s\\n' "$now" "$DEVLOOP_ROLE_SESSION" "$DEVLOOP_ROLE_START_ID" > "$OPS_TEST_BOX/heartbeat/supervisor.session"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$now" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s %s %s\\n' "$now" "$DEVLOOP_ROLE_SESSION" "$DEVLOOP_ROLE_START_ID" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor.session"
         ;;
     foreign-beat)
         # Simulate a stale/foreign process writing a fresh heartbeat with another start_id!
         now=$(date +%s)
-        printf '%s 3600\\n' "$now" > "$OPS_TEST_BOX/heartbeat/supervisor"
-        printf '%s %s stale-start-999\\n' "$now" "$DEVLOOP_ROLE_SESSION" > "$OPS_TEST_BOX/heartbeat/supervisor.session"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$now" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s %s stale-start-999\\n' "$now" "$DEVLOOP_ROLE_SESSION" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor.session"
+        ;;
+    missing-marker)
+        # Simulate an older/residual helper writing a fresh heartbeat without .session!
+        now=$(date +%s)
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$now" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor"
+        ;;
+    dash-start-id)
+        # Simulate a residual helper without DEVLOOP_ROLE_START_ID writing '-' as start_id!
+        now=$(date +%s)
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$now" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s %s -\\n' "$now" "$DEVLOOP_ROLE_SESSION" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor.session"
+        ;;
+    wrong-session)
+        # Simulate another project's session writing a fresh heartbeat with matching start_id.
+        now=$(date +%s)
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$now" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor"
+        tmp=$(mktemp "$OPS_TEST_BOX/heartbeat/.tmp-XXXXXX")
+        printf '%s devloop-supervisor-other %s\\n' "$now" "$DEVLOOP_ROLE_START_ID" > "$tmp"
+        mv -f "$tmp" "$OPS_TEST_BOX/heartbeat/supervisor.session"
         ;;
     silent)
         echo "Waiting: helper failed with permission denied"
@@ -708,12 +990,25 @@ esac
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn('Sessione avviata: il supervisor ha scritto il primo battito.', ok.stdout)
 
-        # Reset session; a heartbeat written with a stale start_id is rejected even with fresh ts!
-        Path(f'{self.calls}.sessions').unlink()
-        bad = self.start('--startup-timeout', '2', 'supervisor', mode='foreign-beat')
-        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
-        self.assertIn('non ha scritto un primo battito attribuibile alla nuova sessione', bad.stderr)
-        self.assertNotIn('Sessione avviata', bad.stdout + bad.stderr)
+        sess_file = self.box / 'heartbeat/supervisor.session'
+        for case, mode, pre_marker in (
+                ('missing marker', 'missing-marker', None),
+                ("dash start_id '-'", 'dash-start-id', None),
+                ('previous marker unchanged', 'missing-marker',
+                 f'{int(time.time())} devloop-supervisor prev-start-1\n'),
+                ('stale explicit start_id', 'foreign-beat', None),
+                ('wrong session name', 'wrong-session', None)):
+            with self.subTest(case=case):
+                Path(f'{self.calls}.sessions').unlink(missing_ok=True)
+                (self.box / 'heartbeat/supervisor').unlink(missing_ok=True)
+                sess_file.unlink(missing_ok=True)
+                if pre_marker is not None:
+                    sess_file.write_text(pre_marker)
+                bad = self.start('--startup-timeout', '2', 'supervisor', mode=mode)
+                self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+                self.assertIn('non ha scritto un primo battito attribuibile alla nuova sessione',
+                              bad.stderr)
+                self.assertNotIn('Sessione avviata', bad.stdout + bad.stderr)
 
     def test_role_wait_records_attributed_beat_session(self):
         # Run real role-wait.sh with DEVLOOP_ROLE_SESSION and DEVLOOP_ROLE_START_ID; it writes
@@ -773,6 +1068,8 @@ class RoleSwitchDocsTests(unittest.TestCase):
         docs.assert_documented(self, section, phrases=(
             'role retry supervisor',
             'role rollback supervisor',
+            '--clear-stop',
+            'role-stop:supervisor',
             'role status',
             'un solo retry esplicito',
             'non lo azzera',

@@ -161,13 +161,16 @@ Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è 
                                    [roles.supervisor], riavvia il servizio, chiude la sessione
                                    e i processi residui della CLI di prima, avvia la sessione
                                    nuova
-  devloop [--project NOME] role retry supervisor [--dry-run]
+  devloop [--project NOME] role retry supervisor [--clear-stop] [--dry-run]
                                    un solo retry esplicito di un cambio di profilo interrotto
                                    o fallito (#1098), riprendendo dalla fase raggiunta
-  devloop [--project NOME] role rollback supervisor [--dry-run]
+                                   (--clear-stop revoca un eventuale role stop e chiude la
+                                   misura role-stop:supervisor conservando stato e contatore)
+  devloop [--project NOME] role rollback supervisor [--clear-stop] [--dry-run]
                                    ripristina overlay (proprietario, modo e ACL), servizio e
                                    profilo precedente dopo un cambio fallito, con verifica
-                                   della salute (#1098)
+                                   della salute (#1098; --clear-stop revoca un eventuale role
+                                   stop e chiude la misura role-stop:supervisor)
   devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
           [--dry-run]                sostituisce la sola sessione dell'agent dell'host
   devloop [--project NOME] role boot [--operator-uid UID]
@@ -1853,10 +1856,12 @@ switch_state_clear() {
     rm -f -- "$(switch_state_file "$1")"
 }
 
-# switch_status_summary RUOLO: una riga leggibile dello stato del cambio interrotto/fallito (con
-# le variabili di switch_state_valid già caricate).
+# switch_status_summary RUOLO [FERMATO]: una riga leggibile dello stato del cambio
+# interrotto/fallito (con le variabili di switch_state_valid già caricate); con FERMATO=1 indica
+# --clear-stop nei comandi di ripresa.
 switch_status_summary() {
-    local role=$1 label detail next
+    local role=$1 is_stopped=${2:-0} label detail next opt=''
+    [ "$is_stopped" != 1 ] || opt=' --clear-stop'
     case $sw_state in
         in_progress) label='cambio di profilo interrotto' ;;
         failed) label='cambio di profilo fallito' ;;
@@ -1865,14 +1870,14 @@ switch_status_summary() {
     esac
     if [ "$sw_state" = both_blocked ]; then
         detail="profilo di destinazione ($sw_new_kind, $sw_new_model) fallito: ${sw_target_error:-$sw_last_error}; ripristino del profilo precedente ($sw_old_kind, $sw_old_model) fallito: ${sw_rollback_error:-$sw_last_error}"
-        next="risolvere la causa e completare il ripristino con devloop --project $project role rollback $role"
+        next="risolvere la causa e completare il ripristino con devloop --project $project role rollback $role$opt"
     else
         detail="$sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model; fase: $sw_phase; tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries"
         [ -z "$sw_last_error" ] || detail="$detail; motivo: $sw_last_error"
         if [ "$sw_retries" -lt "$sw_max_retries" ]; then
-            next="riprovare una volta con devloop --project $project role retry $role, oppure ripristinare con devloop --project $project role rollback $role"
+            next="riprovare una volta con devloop --project $project role retry $role$opt, oppure ripristinare con devloop --project $project role rollback $role$opt"
         else
-            next="retry esaurito: ripristinare il profilo precedente con devloop --project $project role rollback $role"
+            next="retry esaurito: ripristinare il profilo precedente con devloop --project $project role rollback $role$opt"
         fi
     fi
     printf 'devloop: %s: %s (%s); copia: %s; %s\n' "$role" "$label" "$detail" "$sw_backup" "$next"
@@ -2245,7 +2250,7 @@ role_restart() {
 if [ "$1" = role ]; then
     action=${2:-}
     [ $# -lt 2 ] || shift 2
-    target='' cli='' model='' provider='' dry=0 operator_uid=''
+    target='' cli='' model='' provider='' dry=0 clear_stop=0 operator_uid=''
     while [ $# -gt 0 ]; do
         case $1 in
             --operator-uid)
@@ -2264,6 +2269,7 @@ if [ "$1" = role ]; then
                 shift 2
                 ;;
             --dry-run) dry=1; shift ;;
+            --clear-stop) clear_stop=1; shift ;;
             --reason | --until)
                 [ $# -ge 2 ] || die "$1 vuole un valore"
                 measure_option "$1" "$2"
@@ -2306,6 +2312,8 @@ if [ "$1" = role ]; then
     esac
     [ -z "$operator_uid" ] || [ "$action" = boot ] || [ "$action" = restart ] \
         || die '--operator-uid vale solo per role boot e role restart'
+    [ "$clear_stop" = 0 ] || [ "$action" = retry ] || [ "$action" = rollback ] \
+        || die '--clear-stop vale solo per role retry e role rollback'
     if [ -n "$measure_why$measure_until" ] && [ "$action" != stop ]; then
         die "role $action non vuole --reason né --until: valgono per role stop, le misure temporanee (#838)"
     fi
@@ -2383,7 +2391,7 @@ if [ "$1" = role ]; then
             fi
             printf 'devloop: %s: %s; %s%s\n' "$role" "$conf" "$sess" "$stop"
             if [ -d "$rest" ] && switch_state_valid "$role"; then
-                switch_status_summary "$role"
+                switch_status_summary "$role" "${stop:+1}"
             elif [ -d "$rest" ] && { [ -e "$(switch_state_file "$role")" ] || [ -L "$(switch_state_file "$role")" ]; }; then
                 printf 'devloop: %s: stato del cambio di profilo %s presente ma non valido o non di root: ignorato\n' \
                     "$role" "$(switch_state_file "$role")"
@@ -2439,6 +2447,9 @@ if [ "$1" = role ]; then
             ;;
         start)
             if switch_state_valid "$target"; then
+                if stopped_valid "$target"; then
+                    rdie "role start $target: è presente un cambio di profilo interrotto ($sw_state, fase $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup) e il $target è fermato dall'operatore. Non azzero il contatore: vedere lo stato con devloop --project $project role status; per revocare lo stop e riprendere usare devloop --project $project role retry $target --clear-stop (se disponibile) o devloop --project $project role rollback $target --clear-stop"
+                fi
                 rdie "role start $target: è presente un cambio di profilo interrotto ($sw_state, fase $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup). Non azzero il contatore: vedere lo stato con devloop --project $project role status, usare role retry $target (se disponibile) o role rollback $target"
             fi
             if [ -z "$old_kind" ]; then
@@ -2545,8 +2556,8 @@ if [ "$1" = role ]; then
             if [ "$sw_retries" -ge "$sw_max_retries" ]; then
                 rdie "role retry $target: retry esaurito ($sw_retries/$sw_max_retries, fase: $sw_phase, motivo: ${sw_target_error:-$sw_last_error}, copia: $sw_backup). Nessun altro retry automatico o ripetuto: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
             fi
-            if stopped_valid "$target"; then
-                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; riavviarlo o togliere lo stop prima del retry"
+            if stopped_valid "$target" && [ "$clear_stop" != 1 ]; then
+                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; per revocare lo stop e riprovare conservando stato e contatore del cambio: devloop --project $project role retry $target --clear-stop"
             fi
             backup_path_valid "$sw_backup" \
                 || rdie "role retry $target: copia dell'overlay $sw_backup mancante o non valida; verificare con devloop --project $project role status"
@@ -2560,12 +2571,19 @@ if [ "$1" = role ]; then
             steps=$sw_steps
             if [ "$dry" = 1 ]; then
                 role_check "$target" "$sw_new_kind"
+                if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                    printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
+                        "$rest" "$target" "$target"
+                fi
                 printf 'devloop: [dry-run] riprenderei il cambio %s/%s -> %s/%s dalla fase %s (retry %s/%s, copia: %s)\n' \
                     "$sw_old_kind" "$sw_old_model" "$sw_new_kind" "$sw_new_model" "$sw_phase" \
                     "$((sw_retries + 1))" "$sw_max_retries" "$sw_backup"
                 printf 'devloop: [dry-run] verificherei overlay, servizio (salvo pausa), chiusura sessione/processi residui e avvio con %s --params %s %s\n' \
                     "$script" "$params" "$target"
                 exit 0
+            fi
+            if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                unstop "$target" || rdie "role retry $target: non tolgo lo stop $rest/$target.stopped: nessuna modifica"
             fi
             sw_attempts=$((sw_attempts + 1))
             sw_retries=$((sw_retries + 1))
@@ -2610,8 +2628,8 @@ if [ "$1" = role ]; then
         rollback)
             switch_state_valid "$target" \
                 || die "role rollback $target: nessun cambio di profilo interrotto o fallito da ripristinare"
-            if stopped_valid "$target"; then
-                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; togliere lo stop prima del ripristino"
+            if stopped_valid "$target" && [ "$clear_stop" != 1 ]; then
+                die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; per revocare lo stop e ripristinare il profilo precedente: devloop --project $project role rollback $target --clear-stop"
             fi
             backup_path_valid "$sw_backup" \
                 || rdie "role rollback $target: copia dell'overlay $sw_backup mancante o non valida"
@@ -2627,6 +2645,10 @@ if [ "$1" = role ]; then
             fi
             if [ "$dry" = 1 ]; then
                 role_check "$target" "$sw_old_kind"
+                if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                    printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
+                        "$rest" "$target" "$target"
+                fi
                 printf 'devloop: [dry-run] ripristinerei %s da %s (proprietario, modo e ACL) al profilo %s, modello %s\n' \
                     "$overlay" "$sw_backup" "$sw_old_kind" "$sw_old_model"
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
@@ -2634,6 +2656,9 @@ if [ "$1" = role ]; then
                 printf 'devloop: [dry-run] avvierei la sessione precedente con %s --params %s %s e verificherei la salute\n' \
                     "$script" "$params" "$target"
                 exit 0
+            fi
+            if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
+                unstop "$target" || rdie "role rollback $target: non tolgo lo stop $rest/$target.stopped: nessuna modifica"
             fi
             trap 'rollback_failed "comando interrotto da segnale"' INT TERM
             rnote "role rollback $target ($author): ripristino $sw_old_kind/$sw_old_model da $sw_backup (dopo fallimento di $sw_new_kind/$sw_new_model)"

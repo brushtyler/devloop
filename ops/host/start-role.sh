@@ -447,30 +447,26 @@ if [ "$ROLE" = host ]; then
     exit 0
 fi
 
-# beat_attributable: se role-wait.sh scrive heartbeat/<ruolo>.session (#1098), verifica che il
-# battito o il riposo provenga davvero da questa nuova sessione (stesso SESSION e stesso START_ID),
-# rifiutando battiti residui di una sessione precedente o di un altro progetto.
+# beat_attributable: richiede che role-wait.sh scriva un marker nuovo in
+# heartbeat/<ruolo>.session (#1098) con lo stesso SESSION, lo stesso START_ID (mai '-') e ora non
+# precedente all'avvio, così un helper residuo o un marker precedente non può essere attribuito
+# alla nuova sessione.
 SAW_FOREIGN_BEAT=0
 beat_attributable() {
     local mark_id='' line='' m_at='' m_sess='' m_start=''
     mark_id=$(signal_id "$SESSION_MARK_FILE")
-    [ -n "$mark_id" ] || return 0
-    if line=$(ops_beat_session "$ROLE"); then
-        read -r m_at m_sess m_start <<<"$line"
-        if [ "$mark_id" = "$SESSION_MARK_BEFORE" ]; then
-            if [ "$m_sess" != "$SESSION" ] \
-                || { [ "$m_start" != - ] && [ "$m_start" != "$START_ID" ]; }; then
-                SAW_FOREIGN_BEAT=1
-                return 1
-            fi
-            return 0
-        fi
-        if [ "$m_sess" = "$SESSION" ] && { [ "$m_start" = "$START_ID" ] || [ "$m_start" = - ]; }; then
-            return 0
-        fi
+    if [ -z "$mark_id" ] || [ "$mark_id" = "$SESSION_MARK_BEFORE" ]; then
         SAW_FOREIGN_BEAT=1
         return 1
     fi
+    if line=$(ops_beat_session "$ROLE"); then
+        read -r m_at m_sess m_start <<<"$line"
+        if [ "$m_at" -ge "$STARTED" ] && [ "$m_sess" = "$SESSION" ] \
+            && [ "$m_start" = "$START_ID" ]; then
+            return 0
+        fi
+    fi
+    SAW_FOREIGN_BEAT=1
     return 1
 }
 
@@ -525,7 +521,7 @@ startup_failed() {
         if [ "$SAW_BEAT" = 1 ]; then
             headline="la sessione $SESSION è aperta e il $ROLE ha scritto il primo battito ($BEAT_NAME), ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s dall'avvio."
         elif [ "$SAW_FOREIGN_BEAT" = 1 ]; then
-            headline="il $ROLE non ha scritto un primo battito attribuibile alla nuova sessione $SESSION ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio (rilevato solo un battito di un'altra sessione o di un avvio precedente): la sessione $SESSION è aperta, ma il ruolo non è partito."
+            headline="il $ROLE non ha scritto un primo battito attribuibile alla nuova sessione $SESSION ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio (rilevato solo un battito senza identificativo della nuova sessione o di un avvio precedente): la sessione $SESSION è aperta, ma il ruolo non è partito."
         else
             headline="il $ROLE non ha scritto il primo battito ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma il ruolo non è partito."
         fi

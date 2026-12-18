@@ -461,7 +461,14 @@ e dice come entrarci.
   verifica la salute (overlay coerente, servizio attivo salvo pausa, sessione aperta e nuovo battito
   o riposo). Se fallisce anche il ripristino del profilo precedente, il comando registra lo stato e
   segnala esplicitamente che **entrambi i profili disponibili sono bloccati**, con le diagnosi di
-  entrambi.
+  entrambi;
+- **stop durante il recupero (`--clear-stop`)**: se l'operatore ha eseguito `role stop supervisor`
+  mentre un cambio è ancora pendente, `role start` rifiuta comunque lo stato pendente senza azzerare
+  i contatori e `role retry` / `role rollback` rispettano lo stop finché non viene revocato. Per
+  revocare esplicitamente lo stop (togliendo `rest/supervisor.stopped` e chiudendo la misura
+  temporanea `role-stop:supervisor`) e riprendere conservando stato e contatore del cambio, passare
+  `--clear-stop` a `role retry supervisor --clear-stop` (se il retry è disponibile) oppure a `role
+  rollback supervisor --clear-stop` (anche `role status` mostra il comando con `--clear-stop`).
 
 Quando serve intervenire prima di `role retry` o `role rollback`:
 
@@ -500,7 +507,8 @@ Sono due cose diverse:
 
 `role stop`, come `pause`, accetta `--reason "<motivo>"` e `--until "<fine>"` (una data
 `AAAA-MM-GG` o una condizione scritta) e registra la misura temporanea nello `state_dir`; `role
-start`, come `resume`, chiude la registrazione. `devloop status` e il riepilogo la ricordano
+start`, come `resume` (e `role retry --clear-stop` o `role rollback --clear-stop` durante un cambio
+di profilo interrotto), chiude la registrazione. `devloop status` e il riepilogo la ricordano
 finché resta, e una data passata porta un avviso all'operatore, mai un ripristino
 ([docs/devloop/guide.md, «Temporary measures»](../docs/devloop/guide.md#temporary-measures),
 #838). Una misura `role-disable:coordinator` registrata prima di #992 si chiude a mano, con
