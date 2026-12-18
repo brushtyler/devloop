@@ -833,6 +833,9 @@ in [AGENTS.md](../../AGENTS.md) ("Contenuti di autori non fidati").
 The supervisor chooses the implementer and the reviewers of an issue where its labels count,
 with the labels or with the commands, never those of a PR, which only the trusted users choose
 ([Choose who works on an issue or a PR](#choose-who-works-on-an-issue-or-a-pr)).
+The supervisor may also set or override the [work grade](#work-grade) (`grade:small`,
+`grade:normal`, `grade:large`) on issues and PRs opened by a trusted user or by one of devloop's
+apps (ADR 0010, D-G, #1103).
 
 The coordinator's labels and issues (#528, #595) left with the coordinator role (#963, step 5 of
 [ADR 0013](../adr/0013-devloop-senza-coordinatore-e-piano-di-controllo.md#1-le-funzioni-del-coordinatore-e-la-dismissione)):
@@ -1314,6 +1317,36 @@ the three stops devloop at startup. With a set of reviewers chosen for the PR
 pair is the first of the set in the order of `roles.reviewers`. See
 [When the second reviewer starts](reference.md#when-the-second-reviewer-starts).
 
+### Work grade
+
+Every issue at takeover and every PR head is classified into one of three work grades: `small`,
+`normal` or `large` ([ADR 0010](../adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md#52-chi-assegna-il-grado),
+Q10-5, #1103):
+
+- **Issues** (for the implementer): from the [readiness check](#readiness-check-before-implementation)
+  (`grade`, `grade_reason`, `security`), or `normal` by default when the readiness check is off.
+- **PRs** (for reviewers, fixers and conflict syncs): from the PR's full diff against `main`
+  (`small`: at most 40 changed lines across at most 3 files, no binary file, review level 1 and
+  no section 5.3 exception; `large`: more than 400 changed lines or more than 15 files;
+  `normal`: the rest). A PR's grade may rise between heads and never goes down when the diff
+  shrinks.
+- **Override labels:** `grade:small`, `grade:normal` and `grade:large` (created by
+  `devloop setup`), on issues and PRs, override the readiness check and the diff when currently
+  present and added by a trusted user — or by the supervisor on issues and PRs opened by a
+  trusted user or a devloop app ([Labels from the supervisor](#labels-from-the-supervisor), D-G).
+  Two or more admitted `grade:*` labels on the same issue or PR escalate to the operator as
+  `configuration`.
+- **Minimum `normal` exceptions** (ADR 0010, section 5.3, prevailing over labels): review
+  level 2, a security finding in any round of the PR or `security: true` from the readiness
+  check, operator-only paths (including CLI instruction files and CLI configuration), and
+  trust-policy paths, readiness-check `trust_policy` other than `none` or a reviewer declaring
+  the trust policy touched in any round.
+
+The grade, its source and its reasons are recorded in the `request` snapshot, the PR marker, the
+policy receipt's `reasons` and the ledger turns (`implement`, `review`, `fix`, `sync`). Selecting
+models and efforts per grade (Q10-6) and shifting grades by remaining quota (Q10-7) belong to
+later steps.
+
 ### Readiness check before implementation
 
 With `preflight = "<agent>"` in the configuration, an issue is checked before the implementer
@@ -1344,7 +1377,11 @@ follows [`devloop/schemas/preflight.json`](../../devloop/schemas/preflight.json)
   issue asks, each on one line with its file, or `[]`. They are informative, never a gap: the
   comment of the check lists them under "References for the implementer", and the implementer
   gets them in its prompt, so that it reuses them
-  ([The reuse](reference.md#evidence-of-a-blocking-finding)).
+  ([The reuse](reference.md#evidence-of-a-blocking-finding));
+- `grade`, `grade_reason` and `security` (ADR 0010, Q10-5, #1103): the [work grade](#work-grade)
+  assigned to the issue (`small`, `normal` or `large`), its reason and whether the issue has
+  security implications. When `security` is `true` or `trust_policy` is other than `none`,
+  devloop enforces at least `normal` regardless of `grade` or labels.
 
 The prompt also says who added the latest `agent:ready`, and with which role (#883): only a
 trusted user's label is the operator's decision to queue the issue

@@ -253,9 +253,9 @@ class TrustPolicyPromptTest(unittest.TestCase):
                       'With `uncovered` the issue is not ready: devloop adds a gap of kind '
                       '`operator_decision` with the question to the operator',
                       '- `trust_policy`: `none`, `covered` or `uncovered`, as above.',
-                      # #1068: with the references for the implementer.
+                      # #1068: with the references for the implementer; #1103: with grade_reason.
                       'Write `description`, `proposed_default`, `split`, '
-                      '`trust_policy_reason` and `references` in $language.'):
+                      '`trust_policy_reason`, `references` and `grade_reason` in $language.'):
             self.assertIn(words, text)
         rendered = _template('preflight', **prompt_values(devloop_project.load()),
                              trust_policy=rule, language='italiano')

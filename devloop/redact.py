@@ -117,7 +117,8 @@ _FINDING = ('title', 'detail', 'evidence', 'suggested_fix')
 _GAP = ('description', 'proposed_default')
 _CONTRIBUTION = ('missing', 'reserved_reason', 'operator_question', 'options.*')
 # Of a ledger turn, verification or event, alone or as a section of a register (#325, #355).
-_LEDGER = ('error', 'last_command', 'denied_command', 'command', 'reason')
+_LEDGER = ('error', 'last_command', 'denied_command', 'command', 'reason',
+           'grade.reasons.*.reason')
 # Of the record of a write: the PR, a fix, a sync.
 _WRITE = ('acceptance_map.*.reason', 'host_step', 'operator_step', 'skipped_models.*.reason')
 TEXT_FIELDS = {
@@ -127,9 +128,9 @@ TEXT_FIELDS = {
                'previous_findings.*.note', 'skipped_models.*.reason'),
     'fix': ('responses.*.note', 'requests.*.request', 'summary', 'merge_risk', 'title',
             *_WRITE),
-    'pr': _WRITE,
+    'pr': (*_WRITE, 'grade.reasons.*.reason'),
     'sync': _WRITE,
-    'preflight': ('split', 'trust_policy_reason', 'references.*',
+    'preflight': ('split', 'trust_policy_reason', 'references.*', 'grade_reason',
                   *(f'gaps.*.{field}' for field in _GAP)),
     'notice': ('reason',),
     'ledger': (*_LEDGER, *(f'records.*.{field}' for field in _LEDGER)),

@@ -30,6 +30,8 @@ from .agentdefault import valid as valid_agent_default
 from .config import INSTALL_ROOT
 from .generated import generated_record, render_generated
 from .github import GitHubError
+from .grade import GRADES
+from .grade import valid_record as valid_grade_record
 from .hoststep import render_cleared, render_step
 from .i18n import ENGLISH, LANGUAGES, Catalog
 from .schema import declaration
@@ -300,6 +302,9 @@ TEXTS = Catalog(
                        'implementer gets them in its prompt.'),
         'trust_covered': ('**Trust policy:** touched, covered by a decision of the '
                           'operator.'),
+        'preflight_grade': '**Work grade:** `{grade}`',
+        'preflight_security': ('**Security implications:** declared by the readiness check '
+                               '(minimum grade `normal`).'),
         'recheck_command': 'The command `/devloop recheck`',
         'recheck_relabeled': '`agent:ready` added again',
         'recheck_title': '## Readiness check not run again',
@@ -485,6 +490,9 @@ TEXTS = Catalog(
                        'l\'implementer li riceve nel suo prompt.'),
         'trust_covered': ('**Policy di fiducia:** toccata, coperta da una decisione '
                           'dell\'operatore.'),
+        'preflight_grade': '**Grado del lavoro:** `{grade}`',
+        'preflight_security': ('**Implicazioni di sicurezza:** dichiarate dal controllo di '
+                               'prontezza (grado minimo `normal`).'),
         'recheck_command': 'Il comando `/devloop recheck`',
         'recheck_relabeled': '`agent:ready` rimesso',
         'recheck_title': '## Controllo di prontezza non ripetuto',
@@ -737,10 +745,12 @@ def _valid_attempt(a):
 
 def _valid_pr(m):
     """The marker of a devloop PR. ``attempt`` (#384) is missing from the PRs opened before, or
-    without ``attempt_identity``."""
+    without ``attempt_identity``. ``grade`` (ADR 0010, Q10-5, #1103) is missing from the PRs
+    opened before."""
     return (_is_int(m.get('issue'), 1)
             and all(isinstance(m.get(k), str) for k in ('implementer', 'reviewer'))
-            and ('attempt' not in m or _valid_attempt(m['attempt'])))
+            and ('attempt' not in m or _valid_attempt(m['attempt']))
+            and ('grade' not in m or valid_grade_record(m['grade'])))
 
 
 def _valid_policy(p):
@@ -802,6 +812,9 @@ def _valid_preflight(p):
             and isinstance(p.get('base', ''), str)
             and trust in PREFLIGHT_TRUST and isinstance(p.get('trust_policy_reason', ''), str)
             and not (trust == 'uncovered' and p.get('ready'))
+            and ('grade' not in p or p['grade'] in GRADES)
+            and isinstance(p.get('grade_reason', ''), str)
+            and isinstance(p.get('security', False), bool)
             and all(isinstance(p.get(k), bool) for k in ('ready', 'blocked'))
             and not (p['ready'] and p['blocked']) and _is_int(p.get('labeled'))
             and isinstance(p.get('gaps'), list) and all(_valid_gap(g) for g in p['gaps']))
@@ -859,14 +872,17 @@ def _valid_ledger(r):
                 and len({s['section'] for s in records}) == len(records))
     if r['type'] == 'turn':
         # ``attempt`` (#384): missing from the turns of no attempt, as before.
+        # ``grade`` (ADR 0010, Q10-5, #1103): missing from turns written before or without one.
         return (r.get('state') in TURN_STATES
                 and all(isinstance(r.get(k), str) for k in ('kind', 'agent', 'started_at'))
                 and ('attempt' not in r or isinstance(r['attempt'], str)
                      and ATTEMPT_ID.fullmatch(r['attempt']) is not None)
+                and ('grade' not in r or valid_grade_record(r['grade']))
                 and (r['state'] == 'closed'
                      or all(r.get(k) is None for k in ('ended_at', 'outcome', 'telemetry'))))
     if r['type'] == 'request':
-        return isinstance(r.get('hash'), str) and isinstance(r.get('comments'), list)
+        return (isinstance(r.get('hash'), str) and isinstance(r.get('comments'), list)
+                and ('grade' not in r or valid_grade_record(r['grade'])))
     if r['type'] == 'verification':
         # ``retried`` (#598): the failed tests run again alone, only on such a retry.
         return (isinstance(r.get('command'), str) and r.get('outcome') in ('pass', 'fail')
@@ -1511,6 +1527,13 @@ def render_preflight(record, head, note='', refused=(), language=ENGLISH):
         # #472: the decision of the operator the check found for the trust policy, shown.
         reason = record.get('trust_policy_reason', '').strip()
         parts += ['', t('trust_covered') + (f' {reason}' if reason else '')]
+    if record.get('grade') in GRADES:
+        # ADR 0010, Q10-5 (#1103): work grade and its reason.
+        reason = (record.get('grade_reason') or '').strip()
+        parts += ['', t('preflight_grade', grade=record['grade'])
+                  + (f' — {reason}' if reason else '')]
+    if record.get('security') is True:
+        parts += ['', t('preflight_security')]
     if refused:
         parts += ['', f'### {t("refused_title")}', '', *_refused_lines(t, refused)]
     if note:

@@ -384,10 +384,11 @@ class DispatcherJournalTests(unittest.TestCase):
         d = self.make(implemented())
         d._do_implement(7)
         (record,) = self.gh.records(7, 'turn')
+        # ``grade``: work grade recorded in the turn record (ADR 0010, §5.5, Q10-5).
         self.assertEqual(set(record), {
             'type', 'state', 'kind', 'agent', 'identity', 'mode', 'model', 'effort',
             'fallback_for', 'model_real', 'label', 'started_at', 'ended_at', 'duration_ms',
-            'outcome', 'error', 'telemetry'})
+            'outcome', 'error', 'telemetry', 'grade'})
         self.assertNotIn('turn-', self.gh.thread[7][-1]['body'])
 
     def test_an_interrupted_turn_becomes_uncertain_and_is_never_retried(self):

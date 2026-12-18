@@ -139,7 +139,7 @@ class PreflightPromptTests(unittest.TestCase):
         self.assertIn('they are never a gap and do not change `ready`', section)
         self.assertIn('- `references`: the references for the implementer, as above, or `[]`.',
                       text)
-        self.assertIn('`trust_policy_reason` and `references` in $language', text)
+        self.assertIn('`trust_policy_reason`, `references` and `grade_reason` in $language', text)
 
 
 class SchemaTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class SchemaTests(unittest.TestCase):
 
     def test_an_output_written_before_the_field_cites_nothing(self):
         old = checked(True)
-        self.assertEqual(DEFAULTS['preflight'], {'references': []})
+        self.assertEqual(DEFAULTS['preflight']['references'], [])
         value = validate(with_defaults('preflight', old), load_schema('preflight'))
         self.assertEqual(value['references'], [])
 
