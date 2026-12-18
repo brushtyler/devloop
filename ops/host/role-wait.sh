@@ -232,6 +232,7 @@ WAIT_STATE=$HEARTBEAT.wait
 DELIVERED=$HEARTBEAT.delivered
 DELIVERY_OK=$HEARTBEAT.delivery-ok
 DELIVERY_FAILED=$HEARTBEAT.delivery-failed
+BEAT_SESSION=$HEARTBEAT.session
 WAIT_LOCK_FD=''
 
 write_heartbeat_file() {
@@ -244,8 +245,18 @@ write_heartbeat_file() {
     return 1
 }
 
+record_beat_session() {
+    local now=$1 sess=${DEVLOOP_ROLE_SESSION:-$TARGET_SESSION} start_id=${DEVLOOP_ROLE_START_ID:--}
+    [[ $sess =~ ^[A-Za-z0-9._-]+$ ]] || sess=$TARGET_SESSION
+    [[ $start_id =~ ^[A-Za-z0-9._-]+$ ]] || start_id=-
+    write_heartbeat_file "$BEAT_SESSION" "$now $sess $start_id" 2>/dev/null || true
+}
+
 beat() {
-    write_heartbeat_file "$HEARTBEAT" "$(date +%s) $PERIOD"
+    local now
+    now=$(date +%s)
+    write_heartbeat_file "$HEARTBEAT" "$now $PERIOD" || return 1
+    record_beat_session "$now"
 }
 beat_or_warn() {
     beat || printf 'role-wait: non scrivo il battito %s: il watchdog dei ruoli vedrà il %s fermo (setup-supervisor.sh)\n' \
@@ -968,6 +979,7 @@ rest_state() {
         rm -f "$tmp"
         fail_wait "non scrivo lo stato di riposo $REST_STATE"
     fi
+    record_beat_session "$START"
 }
 
 # pause_signal "<ORA> <MOTIVO>": vero per un segnale della sentinella che sveglia anche in pausa
@@ -1221,7 +1233,7 @@ detach_and_wait() {
     fi
     ready=$(mktemp "$MINE/.ready-XXXXXX") || die "non scrivo in $MINE"
     [ "$REST" = 0 ] || rest_arg=(--rest)
-    DEVLOOP_ROLE_SESSION=$TARGET_SESSION setsid "${BASH:-bash}" "$0" \
+    DEVLOOP_ROLE_SESSION=$TARGET_SESSION DEVLOOP_ROLE_START_ID="${DEVLOOP_ROLE_START_ID:-}" setsid "${BASH:-bash}" "$0" \
         --role "$ROLE" --params "$PARAMS_FILE" --period "$PERIOD" \
         --deliver tmux --coalesce "$COALESCE" --delivery-timeout "$DELIVERY_TIMEOUT" \
         "${rest_arg[@]}" --detached-child "$ready" --session-id "$TARGET_SESSION_ID" \

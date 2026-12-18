@@ -2636,6 +2636,95 @@ ops_delivery_failed() {
     printf '%s %s\n' "$at" "$why"
 }
 
+# ops_beat_session ROLE: l'identità della sessione che ha scritto l'ultimo battito o stato di
+# riposo di ROLE (#1098), da COORDINATION_DIR/heartbeat/ROLE.session ("<ora> <sessione> <avvio>"):
+# stampa "<ora> <sessione> <avvio>"; nulla, e 1, se non c'è o non è valido.
+ops_beat_session() {
+    local at='' sess='' start_id=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.session" ] || return 1
+    read -r at sess start_id <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.session" 2>/dev/null \
+        || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [[ $sess =~ ^[A-Za-z0-9._-]+$ ]] \
+        && [[ $start_id =~ ^(-|[A-Za-z0-9._-]+)$ ]] || return 1
+    printf '%s %s %s\n' "$at" "$sess" "$start_id"
+}
+
+# ops_role_helpers_ready ROLE USER [STRICT] [TOKEN_CLONE]: verifica che USER possa accedere agli
+# helper e ai percorsi operativi di ROLE (#1098), usando il builtin `[` di bash come USER (che
+# rispetta le ACL, #554, mai /usr/bin/test). Con STRICT=1 verifica anche la presenza di ogni
+# helper; con STRICT=0 verifica quelli presenti su disco e quelli sotto SUPERVISOR_OPS_DIR se la
+# directory esiste. Stampa solo nomi dei parametri, mai percorsi dell'host (#583). Torna 0 se
+# tutto è accessibile, 1 altrimenti.
+ops_role_helpers_ready() {
+    local role=$1 user=$2 strict=${3:-0} token_clone=${4:-} failed=0
+    local as_user=() check_ops=0
+    [ "$role" = supervisor ] || return 0
+    [ "$(id -un)" = "$user" ] || as_user=(sudo -u "$user" -H --)
+    if [ "$strict" = 1 ] || [ -e "$SUPERVISOR_OPS_DIR" ]; then
+        check_ops=1
+    fi
+    _ops_helper_probe() {
+        local kind=$1 path=$2 label=$3 must=$4
+        if [ "$must" != 1 ] && [ ! -e "$path" ]; then
+            return 0
+        fi
+        case $kind in
+            file-r)
+                if "${as_user[@]}" /usr/bin/bash -c '[ -f "$1" ] && [ -r "$1" ]' _ "$path" 2>/dev/null; then
+                    printf '  ok: %s accessibile a %s\n' "$label" "$user"
+                else
+                    printf '  da fare: accesso in lettura a %s per %s (setup-%s.sh o ACL)\n' \
+                        "$label" "$user" "$role"
+                    failed=1
+                fi
+                ;;
+            dir-rx)
+                if "${as_user[@]}" /usr/bin/bash -c '[ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]' _ "$path" 2>/dev/null; then
+                    printf '  ok: %s leggibile da %s\n' "$label" "$user"
+                else
+                    printf '  da fare: accesso in lettura alla directory %s per %s (setup-%s.sh o ACL)\n' \
+                        "$label" "$user" "$role"
+                    failed=1
+                fi
+                ;;
+            dir-wx)
+                if "${as_user[@]}" /usr/bin/bash -c '[ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]' _ "$path" 2>/dev/null; then
+                    printf '  ok: %s scrivibile da %s\n' "$label" "$user"
+                else
+                    printf '  da fare: accesso in scrittura alla directory %s per %s (setup-%s.sh o gruppo %s)\n' \
+                        "$label" "$user" "$role" "$COORDINATION_GROUP"
+                    failed=1
+                fi
+                ;;
+        esac
+    }
+    _ops_helper_probe file-r "$SUPERVISOR_OPS_DIR/host/role-wait.sh" \
+        '$SUPERVISOR_OPS_DIR/host/role-wait.sh' "$check_ops"
+    _ops_helper_probe file-r "$SUPERVISOR_OPS_DIR/host/mailbox.sh" \
+        '$SUPERVISOR_OPS_DIR/host/mailbox.sh' "$check_ops"
+    _ops_helper_probe file-r "$SUPERVISOR_OPS_DIR/lib.sh" \
+        '$SUPERVISOR_OPS_DIR/lib.sh' "$check_ops"
+    _ops_helper_probe file-r "$SUPERVISOR_OPS_DIR/params.env" \
+        '$SUPERVISOR_OPS_DIR/params.env' "$check_ops"
+    _ops_helper_probe file-r "$STATE_PATH/config.local.toml" \
+        '$STATE_PATH/config.local.toml' "$strict"
+    _ops_helper_probe dir-rx "$STATE_PATH/$EVENTS_DIR" \
+        "\$STATE_PATH/$EVENTS_DIR" "$strict"
+    _ops_helper_probe dir-wx "$COORDINATION_DIR/$COORDINATION_HEARTBEAT" \
+        "\$COORDINATION_DIR/$COORDINATION_HEARTBEAT" "$strict"
+    _ops_helper_probe dir-wx "$COORDINATION_DIR/$COORDINATION_REST" \
+        "\$COORDINATION_DIR/$COORDINATION_REST" "$strict"
+    _ops_helper_probe dir-rx "$COORDINATION_DIR/to-supervisor" \
+        '$COORDINATION_DIR/to-supervisor' "$strict"
+    _ops_helper_probe dir-wx "$COORDINATION_DIR/to-operator" \
+        '$COORDINATION_DIR/to-operator' "$strict"
+    if [ -n "$token_clone" ]; then
+        _ops_helper_probe file-r "$token_clone/scripts/supervisor-token.py" \
+            '$SUPERVISOR_CLONE/scripts/supervisor-token.py' "$strict"
+    fi
+    return "$failed"
+}
+
 # ops_pane_text_busy_reason TESTO: stampa il motivo se le ultime righe non vuote del pannello
 # tmux mostrano una domanda interattiva/approvazione o un turno attivo, e torna 0; 1 se pronto
 # (#1101).
