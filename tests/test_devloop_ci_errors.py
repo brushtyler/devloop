@@ -14,7 +14,8 @@ from devloop import markdown
 from devloop.context import format_ci_summary
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
-from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
+from devloop.localtests import (FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines,
+                                rest_failed_step_lines)
 from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
 from devloop.review import (CI_DETAIL_BUDGET, CI_NAME_CHARS, CI_NAMES_BUDGET, TEXTS,
                             ci_failure_detail)
@@ -57,6 +58,9 @@ class FailedStepLinesTests(unittest.TestCase):
         self.assertEqual(failed_step_lines(log), ['red', 'plain'])
         # A line without the prefix stays as it is.
         self.assertEqual(failed_step_lines('just a line'), ['just a line'])
+        # A REST job log line loses its BOM and UTC timestamp too (#1109).
+        self.assertEqual(failed_step_lines('\ufeff2026-12-11T10:00:01.1234567Z \x1b[31mboom\x1b[0m'),
+                         ['boom'])
         self.assertEqual(failed_step_lines(''), [])
         self.assertEqual(failed_step_lines(None), [])
 
@@ -69,6 +73,87 @@ class FailedStepLinesTests(unittest.TestCase):
         # A single line longer than the limit keeps its end.
         (only,) = failed_step_lines('a' * 10 + 'b' * FAILED_STEP_CHARS)
         self.assertEqual(only, 'b' * FAILED_STEP_CHARS)
+
+
+class RestFailedStepTests(unittest.TestCase):
+    """#1109: extracting the failed step from the single-job REST log using job metadata."""
+
+    def test_same_second_boundaries_drop_neighbour_steps(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Checkout', 'status': 'completed', 'conclusion': 'success', 'number': 1,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:04Z'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:04Z', 'completed_at': '2026-12-11T10:00:04Z'},
+                {'name': 'Post Checkout', 'status': 'completed', 'conclusion': 'success',
+                 'number': 3, 'started_at': '2026-12-11T10:00:04Z',
+                 'completed_at': '2026-12-11T10:00:05Z'},
+            ],
+        }
+        log = '\n'.join((
+            '\ufeff2026-12-11T10:00:04.1000000Z Checkout finished.',
+            '2026-12-11T10:00:04.3000000Z ##[group]Run pytest',
+            '2026-12-11T10:00:04.3100000Z pytest',
+            '2026-12-11T10:00:04.3200000Z ##[endgroup]',
+            '2026-12-11T10:00:04.4000000Z FAILED tests/test_a.py::test_x',
+            '2026-12-11T10:00:04.5000000Z ##[error]Process completed with exit code 1.',
+            '2026-12-11T10:00:04.6000000Z Post job cleanup.',
+            '2026-12-11T10:00:05.1000000Z Cleaning up orphan processes',
+        ))
+        lines = rest_failed_step_lines(log, job)
+        self.assertEqual(lines, [
+            '##[group]Run pytest', 'pytest', '##[endgroup]',
+            'FAILED tests/test_a.py::test_x', '##[error]Process completed with exit code 1.',
+        ])
+
+    def test_group_header_fallback_when_steps_have_no_timestamps(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Set up job', 'status': 'completed', 'conclusion': 'success'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'success'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure'},
+                {'name': 'Upload', 'status': 'completed', 'conclusion': 'success'},
+            ],
+        }
+        log = '\n'.join((
+            '##[group]Run tests',
+            'passed first run',
+            '##[group]Run tests',
+            '##[endgroup]',
+            'AssertionError: expected 1 == 2',
+            '##[error]Process completed with exit code 1.',
+            '##[group]Upload',
+            'uploaded artifacts',
+        ))
+        lines = rest_failed_step_lines(log, job)
+        self.assertEqual(lines, [
+            '##[group]Run tests', '##[endgroup]',
+            'AssertionError: expected 1 == 2', '##[error]Process completed with exit code 1.',
+        ])
+
+    def test_multiple_failed_steps_and_empty_cases(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Step A', 'status': 'completed', 'conclusion': 'failure', 'number': 1,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:02Z'},
+                {'name': 'Step B', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:03Z', 'completed_at': '2026-12-11T10:00:04Z'},
+            ],
+        }
+        log = '\n'.join((
+            '2026-12-11T10:00:01.500Z error A',
+            '2026-12-11T10:00:03.500Z error B',
+        ))
+        self.assertEqual(rest_failed_step_lines(log, job), ['error A', 'error B'])
+        # Non-completed, passing, missing failed step, or no lines for the failed step -> empty.
+        self.assertEqual(rest_failed_step_lines(log, dict(job, status='in_progress')), [])
+        self.assertEqual(rest_failed_step_lines(log, dict(job, conclusion='success')), [])
+        self.assertEqual(rest_failed_step_lines(log, dict(job, steps=[
+            {'name': 'Ok', 'status': 'completed', 'conclusion': 'success'}])), [])
+        self.assertEqual(rest_failed_step_lines('2026-12-11T10:00:00.100Z setup only', job), [])
 
 
 # A failed Jest step (#930): the error blocks of the failed tests come first, then much output,

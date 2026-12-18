@@ -16,9 +16,11 @@ from types import SimpleNamespace
 
 from devloop.dispatch_actions import CI_LOG_MISSING, TEXTS, failed_jobs
 from devloop.dispatcher import Dispatcher
-from devloop.github import GitHub, GitHubError
+from devloop.github import GitHub, GitHubError, LogUnreadable
 from devloop.journal import TurnJournal
 from devloop.ledger import Ledger
+from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES
+from devloop.redact import HOST_PATH, Redactor
 from devloop.supervision import CI_INFRASTRUCTURE
 from test_devloop import SHA1, fixed, raw_review
 from test_devloop_ci_infrastructure import RUN, InfraGH, check, ran
@@ -33,6 +35,30 @@ LOG = '\n'.join(f'Unit Tests (Python 3.12)\tRun tests\t2026-12-11T10:00:0{i}.123
                                           'FAILED (failures=1)')))
 IN_PROGRESS = 'gh run view --job 1: run 42 is still in progress; logs will be available when ' \
               'it is complete'
+REST_JOB = {
+    'id': 1, 'status': 'completed', 'conclusion': 'failure', 'runner_id': 3,
+    'runner_name': 'GitHub Actions 3', 'run_attempt': 1,
+    'steps': [
+        {'name': 'Set up job', 'status': 'completed', 'conclusion': 'success', 'number': 1,
+         'started_at': '2026-12-11T10:00:00Z', 'completed_at': '2026-12-11T10:00:01Z'},
+        {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+         'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:05Z'},
+        {'name': 'Post Checkout', 'status': 'completed', 'conclusion': 'success', 'number': 3,
+         'started_at': '2026-12-11T10:00:05Z', 'completed_at': '2026-12-11T10:00:06Z'},
+    ],
+}
+REST_LOG = '\n'.join((
+    '\ufeff2026-12-11T10:00:00.1000000Z ##[group]Operating System',
+    '2026-12-11T10:00:00.2000000Z Ubuntu 24.04',
+    '2026-12-11T10:00:00.3000000Z ##[endgroup]',
+    '2026-12-11T10:00:01.1000000Z ##[group]Run python3 scripts/run-tests.py',
+    '2026-12-11T10:00:01.2000000Z ##[endgroup]',
+    f'2026-12-11T10:00:02.1234567Z {ERROR}',
+    '2026-12-11T10:00:05.7000000Z FAILED (failures=1)',
+    '2026-12-11T10:00:05.8000000Z ##[error]Process completed with exit code 1.',
+    '2026-12-11T10:00:05.9000000Z Post job cleanup.',
+    '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+))
 OPERATOR = 'brushtyler'  # a trusted user of the configuration of the tests
 FIX_REQUEST = f'Il log del passo fallito dice: {ERROR}'
 
@@ -364,6 +390,166 @@ class WaitTests(Case):
                 self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
                 self.assertEqual(self.reviews(), [])
 
+    def test_a_failed_job_with_others_running_reads_the_rest_log(self):
+        # #1109: job 1 completed and failed while job 2 is still running; `gh run view --job`
+        # refuses the read, but the single-job REST log endpoint returns the failed step.
+        d = self.make()
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.log_errors = {(RUN, 1): IN_PROGRESS}
+        self.gh.rest_logs = {1: REST_LOG}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        self.assertEqual((review['source'], review['round']), ('ci', 1))
+        detail = review['blocking_findings'][0]['detail']
+        self.assertIn(ERROR, detail)
+        self.assertIn('##[error]Process completed with exit code 1.', detail)
+        self.assertNotIn('Ubuntu 24.04', detail)
+        self.assertNotIn('Post job cleanup.', detail)
+        self.assertNotIn('2026-12-11T10:00:', detail)
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+        self.assertEqual(self.escalations(100), [])
+
+    def test_an_empty_log_after_completion_reads_the_rest_log(self):
+        # #1109: every job of the run is completed, `gh run view --job --log-failed` still
+        # returns no lines, and the REST endpoint has the failed step.
+        d = self.make()
+        self.gh.details = [check(1), check(2, conclusion='success', name='Lint', bucket='pass')]
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: REST_LOG}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        self.assertEqual((review['source'], review['round']), ('ci', 1))
+        detail = review['blocking_findings'][0]['detail']
+        self.assertIn(ERROR, detail)
+        self.assertNotIn('Ubuntu 24.04', detail)
+        self.assertNotIn('Post job cleanup.', detail)
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+
+    def test_when_neither_path_has_useful_lines_the_wait_and_escalation_stay(self):
+        # #1109: REST log with only passing-step output (no failed-step lines) or REST errors
+        # still wait up to required_timeout_minutes and escalate ci_infrastructure (#1055).
+        passing_only = '\n'.join((
+            '2026-12-11T10:00:00.1000000Z ##[group]Operating System',
+            '2026-12-11T10:00:00.2000000Z Ubuntu 24.04',
+            '2026-12-11T10:00:00.3000000Z ##[endgroup]',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        ))
+        d = self.make()
+        self.gh.details = [check(1), check(2, conclusion='success', name='Lint', bucket='pass')]
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: passing_only}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100), [])
+        self.now += TIMEOUT
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+        self.assertNotIn('Ubuntu 24.04', self.last_body())
+
+        # Both primary and REST fail with errors containing host paths: redacted in escalation.
+        d = self.make()
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.log_errors = {(RUN, 1): IN_PROGRESS}
+        self.gh.rest_log_errors = {
+            1: 'gh api repos/o/r/actions/jobs/1/logs: open /home/devloop/secret/tmp: denied'}
+        self.tick(d)
+        self.assertEqual(self.reviews(), [])
+        self.now += TIMEOUT
+        self.tick(d)
+        self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+        body = self.last_body()
+        self.assertIn('run 42 is still in progress', body)
+        self.assertIn(f'open {HOST_PATH}: denied', body)
+        self.assertNotIn('/home/devloop/secret/tmp', body)
+
+    def test_a_job_not_completed_does_not_read_the_rest_log(self):
+        d = self.make()
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB, status='in_progress')}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: REST_LOG}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(getattr(self.gh, 'rest_log_reads', []), [])
+
+    def test_two_failed_jobs_via_rest_keep_separate_attribution(self):
+        job2 = {
+            'id': 2, 'status': 'completed', 'conclusion': 'failure', 'runner_id': 4,
+            'runner_name': 'GitHub Actions 4', 'run_attempt': 1,
+            'steps': [
+                {'name': 'Set up job', 'status': 'completed', 'conclusion': 'success',
+                 'number': 1, 'started_at': '2026-12-11T10:01:00Z',
+                 'completed_at': '2026-12-11T10:01:01Z'},
+                {'name': 'Lint', 'status': 'completed', 'conclusion': 'failure',
+                 'number': 2, 'started_at': '2026-12-11T10:01:01Z',
+                 'completed_at': '2026-12-11T10:01:04Z'},
+            ],
+        }
+        lint_rest = '\n'.join((
+            '2026-12-11T10:01:00.5000000Z setup noise',
+            '2026-12-11T10:01:01.2000000Z ##[group]Run ruff check .',
+            '2026-12-11T10:01:01.3000000Z ##[endgroup]',
+            '2026-12-11T10:01:02.0000000Z x.py:3:1: F401 unused import',
+            '2026-12-11T10:01:04.2000000Z ##[error]Process completed with exit code 1.',
+        ))
+        d = self.make()
+        self.gh.details = [check(1), check(2, name='Lint')]
+        self.gh.jobs = {1: dict(REST_JOB), 2: job2}
+        self.gh.log_errors = {(RUN, 1): IN_PROGRESS}
+        self.gh.logs = {(RUN, 2): ''}
+        self.gh.rest_logs = {1: REST_LOG, 2: lint_rest}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        detail = review['blocking_findings'][0]['detail']
+        first, second = detail.split('`Lint`')
+        self.assertIn('`Unit Tests (Python 3.12)`', first)
+        self.assertIn(ERROR, first)
+        self.assertNotIn('F401 unused import', first)
+        self.assertIn('F401 unused import', second)
+        self.assertNotIn(ERROR, second)
+        self.assertNotIn('setup noise', detail)
+
+        # If one job has REST lines and the second has none from either source, wait holds both.
+        d = self.make()
+        self.gh.details = [check(1), check(2, name='Lint')]
+        self.gh.jobs = {1: dict(REST_JOB), 2: job2}
+        self.gh.logs = {(RUN, 1): '', (RUN, 2): ''}
+        self.gh.rest_logs = {1: REST_LOG, 2: ''}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertIn('Lint', self.waited()[0])
+        self.assertNotIn('Unit Tests (Python 3.12)', self.waited()[0])
+
+    def test_rest_log_applies_limits_failure_lines_first_and_redaction(self):
+        long_rest = '\n'.join(
+            ['2026-12-11T10:00:00.1000000Z setup line']
+            + ['2026-12-11T10:00:01.1000000Z FAIL src/orders.test.js',
+               '2026-12-11T10:00:01.2000000Z   ● Orders › totals',
+               '2026-12-11T10:00:01.3000000Z     path /home/devloop/state/secret.json']
+            + [f'2026-12-11T10:00:02.{i:07d}Z noise {i}' for i in range(120)]
+            + ['2026-12-11T10:00:05.8000000Z ##[error]Process completed with exit code 1.',
+               '2026-12-11T10:00:05.9000000Z Post job cleanup.']
+        )
+        d = self.make()
+        d.identities.redactor = Redactor(paths=[('STATE_DIR', '/home/devloop/state')])
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: long_rest}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        detail = review['blocking_findings'][0]['detail']
+        block = detail.split('```text\n', 1)[1].split('\n```', 1)[0]
+        self.assertLessEqual(len(block.splitlines()), FAILED_STEP_LINES)
+        self.assertLessEqual(len(block), FAILED_STEP_CHARS)
+        self.assertIn('FAIL src/orders.test.js', block)
+        self.assertIn('path $STATE_DIR/secret.json', block)
+        self.assertNotIn('/home/devloop/state', detail)
+        self.assertIn('##[error]Process completed with exit code 1.', block)
+        self.assertNotIn('setup line', detail)
+        self.assertNotIn('Post job cleanup.', detail)
+
 
 class JournalTests(unittest.TestCase):
     def test_one_wait_per_repository_pr_head_run_and_attempt_that_survives_a_restart(self):
@@ -448,6 +634,39 @@ class HelperTests(unittest.TestCase):
                                    stderr='')
         self.assertEqual(GitHub('o/r', run=run).job_details(1), {'id': 1, 'run_attempt': 2})
         self.assertIn('run_attempt', calls[-1][-1])
+
+    def test_job_rest_log_reads_the_rest_endpoint_and_retries_transient_errors(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=REST_LOG, stderr='')
+        self.assertEqual(GitHub('o/r', run=run).job_rest_log(7), REST_LOG)
+        self.assertEqual(calls, [['gh', 'api', 'repos/o/r/actions/jobs/7/logs']])
+
+        # 404 fails at once without retrying.
+        calls = []
+        gh = GitHub('o/r', run=lambda argv, **kw: (
+            calls.append(argv),
+            SimpleNamespace(returncode=1, stdout='', stderr='gh: Not Found (HTTP 404)'),
+        )[1], sleep=lambda s: None, log=lambda m: None)
+        with self.assertRaises(LogUnreadable) as raised:
+            gh.job_rest_log(7)
+        self.assertEqual(str(raised.exception),
+                         'gh api repos/o/r/actions/jobs/7/logs: gh: Not Found (HTTP 404)')
+        self.assertEqual(len(calls), 1)
+
+        # Transient 503 is repeated as a read-only call and reports the attempts.
+        calls, slept = [], []
+        gh = GitHub('o/r', run=lambda argv, **kw: (
+            calls.append(argv),
+            SimpleNamespace(returncode=1, stdout='', stderr='gh: Service Unavailable (HTTP 503)'),
+        )[1], sleep=slept.append, log=lambda m: None)
+        with self.assertRaises(LogUnreadable) as raised:
+            gh.job_rest_log(7)
+        self.assertIn('HTTP 503', str(raised.exception))
+        self.assertIn('(3 attempts)', str(raised.exception))
+        self.assertEqual((len(calls), slept), (3, [5, 15]))
 
     def test_the_failed_jobs_of_the_checks(self):
         self.assertEqual(failed_jobs([check(3), check(1), check(2, bucket='pass'),
