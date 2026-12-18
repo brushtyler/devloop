@@ -39,7 +39,8 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       format_preflight_references, format_previous_rounds,
                       format_readiness_decisions, format_round_grants, format_supervisor_notes, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
-from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
+from .github import (FAILED_CONCLUSIONS, GitHubError, GitHubUncertain, LogUnreadable,
+                     infrastructure_reason, job_id)
 from .grade import conflict_text, receipt_grade
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .journal import JournalError, pick_ci_log_wait
@@ -49,8 +50,8 @@ from .operatorstep import format_step as format_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
-from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
-                         suite_summary)
+from .localtests import (RUN_TESTS_LOG, extract_failed_step_log, failed_modules,
+                         failed_step_lines, select_modules, suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
@@ -1538,17 +1539,70 @@ class ActionsMixin:
         of the host, the names of the parameters in place of those the redactor knows (#583)."""
         return without_host_details(str(exc), getattr(self.identities, 'redactor', None))
 
+    def _redact_step_log(self, log):
+        """Redact known host details from a CI step log when a redactor is configured (#583,
+        #1109), before ``failed_step_lines`` enforces its character limit."""
+        redactor = getattr(self.identities, 'redactor', None)
+        if redactor is None or not log:
+            return log
+        return redactor.redact_text(log)
+
+    def _failed_step_rest(self, check, job):
+        """Fallback for ``_failed_step`` (#1109): when ``job`` is a completed failed job, read
+        its plain-text log via REST and extract the failed step using ``job_details``. Returns
+        ``(lines, error)``: ``lines`` is the list of lines extracted (possibly empty), ``error``
+        is the ``GitHubError`` if reading metadata or the REST log failed (None otherwise)."""
+        try:
+            details = self.gh.job_details(job)
+        except GitHubError as exc:
+            self.log(f'  the metadata of job {job} cannot be read for the REST log '
+                     f'(job {check.get("name")}): {exc}')
+            return [], exc
+        if (not isinstance(details, dict) or details.get('status') != 'completed'
+                or details.get('conclusion') not in FAILED_CONCLUSIONS):
+            return [], None
+        try:
+            rest_log = self.gh.job_rest_log(job)
+        except GitHubError as exc:
+            self.log(f'  the REST log of job {job} cannot be read (job '
+                     f'{check.get("name")}): {exc}')
+            return [], exc
+        step_log = extract_failed_step_log(rest_log, details)
+        lines = failed_step_lines(self._redact_step_log(step_log))
+        if lines:
+            self.log(f'  the failed step of job {check.get("name")} (job {job}) was read via '
+                     'the REST job log')
+        return lines, None
+
     def _failed_step(self, check, job):
         """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
         last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
-        the details of the host; the run.log has the whole reason."""
+        the details of the host; the run.log has the whole reason. When the primary read
+        (``gh run view --job --log-failed``) fails or returns no lines for a completed failed
+        job, falls back to the single-job REST log endpoint using ``job_details`` (#1109)."""
+        primary_error = None
         try:
             log = self.gh.failed_log(check['run_id'], max_lines=None, job_id=job)
         except GitHubError as exc:
             self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
                      f'{check.get("name")}): {exc}')
-            return {'unreadable': self._public_reason(exc)}
-        return {'lines': failed_step_lines(log)}
+            primary_error = exc
+            lines = []
+        else:
+            lines = failed_step_lines(self._redact_step_log(log))
+        if lines:
+            return {'lines': lines}
+        rest_lines, rest_error = self._failed_step_rest(check, job)
+        if rest_lines:
+            return {'lines': rest_lines}
+        if primary_error is not None and rest_error is not None:
+            return {'unreadable': f'{self._public_reason(primary_error)}; '
+                                  f'{self._public_reason(rest_error)}'}
+        if primary_error is not None:
+            return {'unreadable': self._public_reason(primary_error)}
+        if rest_error is not None:
+            return {'unreadable': self._public_reason(rest_error)}
+        return {'lines': []}
 
     def _cited_logs(self, requests):
         """The section of a requested fix's prompt with the logs of the GitHub Actions runs and

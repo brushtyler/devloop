@@ -348,6 +348,17 @@ class FakeGH:
         self.job_log_reads = getattr(self, 'job_log_reads', []) + [job_id]
         return self.job_logs.get(job_id, f'log of job {job_id}')
 
+    # The plain-text REST logs of single jobs by job id (#1109): empty by default;
+    # ``rest_log_errors`` holds the reason `gh` gives when it cannot be read.
+    rest_logs = {}
+    rest_log_errors = {}
+
+    def job_rest_log(self, job_id):
+        self.rest_log_reads = getattr(self, 'rest_log_reads', []) + [job_id]
+        if job_id in self.rest_log_errors:
+            raise LogUnreadable(self.rest_log_errors[job_id])
+        return self.rest_logs.get(job_id, '')
+
     # The GitHub Actions jobs by job id (#879): a job not listed ran its steps on a runner and
     # failed; a GitHubError, a job that cannot be read.
     jobs = {}

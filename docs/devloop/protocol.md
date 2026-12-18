@@ -342,9 +342,11 @@ same head decides what the approval is worth:
   The intent of the dispatch is a `final_ci` event of the journal of the turns, written before
   the dispatch is sent and never sent again for the same repository, PR, workflow and head.
 - **Log of the failed step not available.** A CI failure becomes a `ci` finding only with the
-  lines of the failed step of each failed GitHub Actions job (#1055,
-  [The CI finding](reference.md#the-ci-finding)): while one of them is empty or cannot be read,
-  as GitHub gives it while the run still has jobs in progress, the finding waits and the
+  lines of the failed step of each failed GitHub Actions job (#1055, #1109,
+  [The CI finding](reference.md#the-ci-finding)): when `gh run view --job --log-failed` is empty
+  or cannot be read for a completed failed job, the dispatcher falls back to the single-job REST
+  log endpoint using the job's step metadata (#1109). While one of the failed jobs still has no
+  lines from either source, the finding waits and the
   dispatcher reads the logs again at each tick, up to `[ci] required_timeout_minutes` from the
   first read without them. That first read is a `ci_log_wait` event of the journal of the turns
   (repository, PR, head, run, `attempt`, `job` and time), written once per repository, PR, head, run

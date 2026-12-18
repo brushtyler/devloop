@@ -14,7 +14,8 @@ from devloop import markdown
 from devloop.context import format_ci_summary
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
-from devloop.localtests import FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines
+from devloop.localtests import (FAILED_STEP_CHARS, FAILED_STEP_LINES, failed_step_lines,
+                                rest_failed_step_lines)
 from devloop.redact import HOST_KEY_FILE, HOST_PATH, Redactor, without_host_details
 from devloop.review import (CI_DETAIL_BUDGET, CI_NAME_CHARS, CI_NAMES_BUDGET, TEXTS,
                             ci_failure_detail)
@@ -57,6 +58,9 @@ class FailedStepLinesTests(unittest.TestCase):
         self.assertEqual(failed_step_lines(log), ['red', 'plain'])
         # A line without the prefix stays as it is.
         self.assertEqual(failed_step_lines('just a line'), ['just a line'])
+        # A REST job log line loses its BOM and UTC timestamp too (#1109).
+        self.assertEqual(failed_step_lines('\ufeff2026-12-11T10:00:01.1234567Z \x1b[31mboom\x1b[0m'),
+                         ['boom'])
         self.assertEqual(failed_step_lines(''), [])
         self.assertEqual(failed_step_lines(None), [])
 
@@ -69,6 +73,198 @@ class FailedStepLinesTests(unittest.TestCase):
         # A single line longer than the limit keeps its end.
         (only,) = failed_step_lines('a' * 10 + 'b' * FAILED_STEP_CHARS)
         self.assertEqual(only, 'b' * FAILED_STEP_CHARS)
+
+
+class RestFailedStepTests(unittest.TestCase):
+    """#1109: extracting the failed step from the single-job REST log using job metadata."""
+
+    def test_same_second_boundaries_drop_neighbour_steps(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Checkout', 'status': 'completed', 'conclusion': 'success', 'number': 1,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:04Z'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:04Z', 'completed_at': '2026-12-11T10:00:04Z'},
+                {'name': 'Post Checkout', 'status': 'completed', 'conclusion': 'success',
+                 'number': 3, 'started_at': '2026-12-11T10:00:04Z',
+                 'completed_at': '2026-12-11T10:00:05Z'},
+            ],
+        }
+        log = '\n'.join((
+            '\ufeff2026-12-11T10:00:04.1000000Z Checkout finished.',
+            '2026-12-11T10:00:04.3000000Z ##[group]Run pytest',
+            '2026-12-11T10:00:04.3100000Z pytest',
+            '2026-12-11T10:00:04.3200000Z ##[endgroup]',
+            '2026-12-11T10:00:04.4000000Z FAILED tests/test_a.py::test_x',
+            '2026-12-11T10:00:04.5000000Z ##[error]Process completed with exit code 1.',
+            '2026-12-11T10:00:04.6000000Z Post job cleanup.',
+            '2026-12-11T10:00:05.1000000Z Cleaning up orphan processes',
+        ))
+        lines = rest_failed_step_lines(log, job)
+        self.assertEqual(lines, [
+            '##[group]Run pytest', 'pytest', '##[endgroup]',
+            'FAILED tests/test_a.py::test_x', '##[error]Process completed with exit code 1.',
+        ])
+
+    def test_group_header_fallback_when_steps_have_no_timestamps(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Set up job', 'status': 'completed', 'conclusion': 'success'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'success'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure'},
+                {'name': 'Upload', 'status': 'completed', 'conclusion': 'success'},
+            ],
+        }
+        log = '\n'.join((
+            '##[group]Run tests',
+            'passed first run',
+            '##[group]Run tests',
+            '##[endgroup]',
+            'AssertionError: expected 1 == 2',
+            '##[error]Process completed with exit code 1.',
+            '##[group]Upload',
+            'uploaded artifacts',
+        ))
+        lines = rest_failed_step_lines(log, job)
+        self.assertEqual(lines, [
+            '##[group]Run tests', '##[endgroup]',
+            'AssertionError: expected 1 == 2', '##[error]Process completed with exit code 1.',
+        ])
+
+    def test_multiple_failed_steps_and_empty_cases(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Step A', 'status': 'completed', 'conclusion': 'failure', 'number': 1,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:02Z'},
+                {'name': 'Step B', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:03Z', 'completed_at': '2026-12-11T10:00:04Z'},
+            ],
+        }
+        log = '\n'.join((
+            '2026-12-11T10:00:01.500Z error A',
+            '2026-12-11T10:00:03.500Z error B',
+        ))
+        self.assertEqual(rest_failed_step_lines(log, job), ['error A', 'error B'])
+        # Non-completed, passing, missing failed step, or no lines for the failed step -> empty.
+        self.assertEqual(rest_failed_step_lines(log, dict(job, status='in_progress')), [])
+        self.assertEqual(rest_failed_step_lines(log, dict(job, conclusion='success')), [])
+        self.assertEqual(rest_failed_step_lines(log, dict(job, steps=[
+            {'name': 'Ok', 'status': 'completed', 'conclusion': 'success'}])), [])
+        self.assertEqual(rest_failed_step_lines('2026-12-11T10:00:00.100Z setup only', job), [])
+
+    def test_ambiguous_shared_second_lines_without_failed_step_evidence_return_empty(self):
+        job = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Set up job', 'status': 'completed', 'conclusion': 'success', 'number': 1,
+                 'started_at': '2026-12-11T10:00:00Z', 'completed_at': '2026-12-11T10:00:01Z'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:05Z'},
+                {'name': 'Post Checkout', 'status': 'completed', 'conclusion': 'success',
+                 'number': 3, 'started_at': '2026-12-11T10:00:05Z',
+                 'completed_at': '2026-12-11T10:00:06Z'},
+            ],
+        }
+        # Only plain output from the previous passing step in the shared start second -> empty.
+        self.assertEqual(rest_failed_step_lines('\n'.join((
+            '2026-12-11T10:00:01.0100000Z setup completed successfully',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        )), job), [])
+        # A non-Run group from Set up job in the shared start second is not a step delimiter.
+        self.assertEqual(rest_failed_step_lines('\n'.join((
+            '2026-12-11T10:00:01.0100000Z ##[group]Complete job name',
+            '2026-12-11T10:00:01.0200000Z Unit Tests (Python 3.12)',
+            '2026-12-11T10:00:01.0300000Z ##[endgroup]',
+        )), job), [])
+        # Only cleanup, next-step group, or ambiguous output in the shared end second -> empty.
+        for end_only in (
+            '2026-12-11T10:00:05.9000000Z Post job cleanup.',
+            '2026-12-11T10:00:05.9000000Z ##[group]Post Checkout\n'
+            '2026-12-11T10:00:05.9500000Z cleaned up',
+            '2026-12-11T10:00:05.9000000Z ##[group]Run rm -rf tmp\n'
+            '2026-12-11T10:00:05.9500000Z cleaned tmp',
+            '2026-12-11T10:00:01.0100000Z setup completed successfully\n'
+            '2026-12-11T10:00:05.9000000Z Post checkout done',
+        ):
+            with self.subTest(end_only=end_only):
+                self.assertEqual(rest_failed_step_lines(end_only, job), [])
+        # A generic `##[group]Run ...` emitted internally by a passing previous step (e.g. a
+        # composite action) started in the previous second and ending in the shared start second
+        # does not match the failed step name and must still return empty without other evidence.
+        prepare_job = {
+            **job,
+            'steps': [dict(job['steps'][0], name='Prepare environment'), *job['steps'][1:]],
+        }
+        composite_prev = '\n'.join((
+            '2026-12-11T10:00:00.1000000Z ##[group]Run org/prepare@v1',
+            '2026-12-11T10:00:01.0100000Z ##[group]Run echo prepare',
+            '2026-12-11T10:00:01.0200000Z ##[endgroup]',
+            '2026-12-11T10:00:01.0300000Z setup completed successfully',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        ))
+        self.assertEqual(rest_failed_step_lines(composite_prev, prepare_job), [])
+        # Generic Run groups in a shared start second without failed-step confirmation (error
+        # marker, exclusive-second line, or matching step name) stay empty even when multiple
+        # groups appear; once confirmed, the earlier neighbour group is trimmed out.
+        same_sec_prev = {
+            'status': 'completed', 'conclusion': 'failure',
+            'steps': [
+                {'name': 'Prepare', 'status': 'completed', 'conclusion': 'success', 'number': 1,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:01Z'},
+                {'name': 'Run tests', 'status': 'completed', 'conclusion': 'failure', 'number': 2,
+                 'started_at': '2026-12-11T10:00:01Z', 'completed_at': '2026-12-11T10:00:05Z'},
+            ],
+        }
+        prev_only = '\n'.join((
+            '2026-12-11T10:00:01.1000000Z ##[group]Run echo prepare',
+            '2026-12-11T10:00:01.1100000Z ##[endgroup]',
+            '2026-12-11T10:00:01.1200000Z prepare',
+        ))
+        self.assertEqual(rest_failed_step_lines(prev_only, same_sec_prev), [])
+        two_generic_runs = prev_only + '\n' + '\n'.join((
+            '2026-12-11T10:00:01.4000000Z ##[group]Run echo step2',
+            '2026-12-11T10:00:01.5000000Z prepare step2',
+        ))
+        self.assertEqual(rest_failed_step_lines(two_generic_runs, same_sec_prev), [])
+        both_runs_confirmed = prev_only + '\n' + '\n'.join((
+            '2026-12-11T10:00:01.4000000Z ##[group]Run pytest',
+            '2026-12-11T10:00:01.5000000Z FAILED test_a.py::test_x',
+            '2026-12-11T10:00:01.6000000Z ##[error]Process completed with exit code 1.',
+        ))
+        self.assertEqual(rest_failed_step_lines(both_runs_confirmed, same_sec_prev), [
+            '##[group]Run pytest', 'FAILED test_a.py::test_x',
+            '##[error]Process completed with exit code 1.',
+        ])
+        matching_name_confirmed = prev_only + '\n' + '\n'.join((
+            '2026-12-11T10:00:01.4000000Z ##[group]Run tests',
+            '2026-12-11T10:00:01.5000000Z FAILED test_a.py::test_x',
+        ))
+        self.assertEqual(rest_failed_step_lines(matching_name_confirmed, same_sec_prev), [
+            '##[group]Run tests', 'FAILED test_a.py::test_x',
+        ])
+        # A Set up job group followed by a Run group in the shared start second drops the setup.
+        with_run = '\n'.join((
+            '2026-12-11T10:00:01.0100000Z ##[group]Complete job name',
+            '2026-12-11T10:00:01.0200000Z Unit Tests (Python 3.12)',
+            '2026-12-11T10:00:01.0300000Z ##[endgroup]',
+            '2026-12-11T10:00:01.2000000Z ##[group]Run pytest',
+            '2026-12-11T10:00:02.0000000Z FAILED test_a.py::test_x',
+        ))
+        self.assertEqual(rest_failed_step_lines(with_run, job), [
+            '##[group]Run pytest', 'FAILED test_a.py::test_x',
+        ])
+        # When exclusive-second lines confirm the failed step ran, keep the window even without
+        # a ##[group] delimiter in the shared start second.
+        confirmed = '\n'.join((
+            '2026-12-11T10:00:01.1000000Z FAIL src/a.test.js',
+            '2026-12-11T10:00:02.0000000Z   expected 1, received 2',
+        ))
+        self.assertEqual(rest_failed_step_lines(confirmed, job), [
+            'FAIL src/a.test.js', '  expected 1, received 2',
+        ])
 
 
 # A failed Jest step (#930): the error blocks of the failed tests come first, then much output,
