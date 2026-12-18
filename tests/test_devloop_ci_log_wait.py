@@ -465,6 +465,29 @@ class WaitTests(Case):
         self.assertIn(f'open {HOST_PATH}: denied', body)
         self.assertNotIn('/home/devloop/secret/tmp', body)
 
+    def test_ambiguous_passing_step_lines_in_shared_second_keep_the_wait(self):
+        # #1109: when the previous passing step ends in the same second the failed step starts
+        # and the REST log only has ambiguous lines in that shared second (no step delimiter and
+        # no lines surely belonging to the failed step), treat it as empty and keep the wait.
+        ambiguous = '\n'.join((
+            '2026-12-11T10:00:01.0100000Z setup completed successfully',
+            '2026-12-11T10:00:06.1000000Z Cleaning up orphan processes',
+        ))
+        d = self.make()
+        self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB)}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: ambiguous}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100), [])
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(len(self.waited()), 1)
+        self.now += TIMEOUT
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        self.assertEqual(self.reviews(), [])
+        self.assertEqual(self.escalations(100)[-1]['cause'], CI_LOG_MISSING)
+        self.assertNotIn('setup completed successfully', self.last_body())
+
     def test_a_job_not_completed_does_not_read_the_rest_log(self):
         d = self.make()
         self.gh.jobs = {**self.gh.jobs, 1: dict(REST_JOB, status='in_progress')}

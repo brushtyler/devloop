@@ -1608,8 +1608,9 @@ the one in the check's link) the dispatcher reads the log of its failed step (`g
 lines for a job that `job_details` reports as completed and failed, the dispatcher falls back to
 the single-job REST log endpoint (`GET /repos/<repo>/actions/jobs/<id>/logs`, #1109), extracts
 the failed step(s) from the job's step metadata (by `started_at`/`completed_at` window with
-same-second boundary trimming, or by `##[group]` header matching the step name when timestamps
-are absent) and applies the same line/character limits, failure-lines-first selection and host
+same-second boundary trimming—treating a window whose lines fall only in seconds shared with a
+non-failing neighbour step without a step delimiter or error marker as empty—or by `##[group]`
+header matching the step name when timestamps are absent) and applies the same line/character limits, failure-lines-first selection and host
 redaction before putting lines into the finding. It quotes under the name of the
 job its last lines, without the job, step and timestamp `gh` or the REST endpoint puts before each one and without
 the colour codes:

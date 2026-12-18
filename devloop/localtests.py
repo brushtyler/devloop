@@ -326,6 +326,43 @@ def _same_second(first, second):
             and first.replace(microsecond=0) == second.replace(microsecond=0))
 
 
+def _boundary_overlaps(earlier, later):
+    """Whether ``earlier`` (the end of one step) and ``later`` (the start of the next) share
+    an ambiguous timestamp boundary: true when both fall in the same second and at least one
+    has only whole-second precision, or ``earlier >= later``."""
+    if not _same_second(earlier, later):
+        return False
+    return earlier.microsecond == 0 or later.microsecond == 0 or earlier >= later
+
+
+def _window_has_confirmed_line(parsed, window, target_name, prev_name, next_name,
+                               prev_passing, start_sec_end, end_overlap, next_is_run_step,
+                               seen_error):
+    """Whether ``window`` contains at least one non-empty line unambiguously belonging to the
+    failed step rather than a non-failing neighbour sharing its boundary second(s)."""
+    unambiguous_start_runs = 0
+    for i in window:
+        _, ts, text = parsed[i]
+        if not text:
+            continue
+        if text.startswith('##[error]'):
+            return True
+        in_start = prev_passing and ts < start_sec_end
+        in_end = end_overlap is not None and ts >= end_overlap
+        if not in_start and not in_end:
+            return True
+        label = _group_label(text)
+        if label is not None:
+            if (_matches_step_group(label, target_name)
+                    and not (in_start and _matches_step_group(label, prev_name))
+                    and not (in_end and _matches_step_group(label, next_name))):
+                return True
+            if (not in_start and label.startswith('Run ')
+                    and not _matches_step_group(label, next_name)):
+                unambiguous_start_runs += 1
+    return unambiguous_start_runs > (1 if next_is_run_step and not seen_error else 0)
+
+
 def _group_label(text):
     return text[len('##[group]'):].strip() if text.startswith('##[group]') else None
 
@@ -361,7 +398,9 @@ def _parse_rest_log(log):
 
 def _step_window_indices(parsed, steps, idx):
     """Indices in ``parsed`` for failed step ``steps[idx]`` by its ``started_at``/``completed_at``
-    window, refined at same-second boundaries with ``##[group]`` and runner cleanup markers."""
+    window, refined at same-second boundaries with ``##[group]`` and runner cleanup markers.
+    Returns empty when every line in the window falls in a second shared with a non-failing
+    neighbour step and no reliable delimiter or failure marker attributes it to the failed step."""
     target = steps[idx]
     target_name = (target.get('name') or '').strip()
     start_dt = _parse_ts(target.get('started_at'))
@@ -387,42 +426,88 @@ def _step_window_indices(parsed, steps, idx):
               and (upper is None or (ts < upper if strict_upper else ts <= upper))]
     if not window:
         return []
-    if prev_ran is not None and _same_second(_parse_ts(prev_ran.get('completed_at')), start_dt):
-        prev_start = _parse_ts(prev_ran.get('started_at'))
-        start_sec_end = start_dt.replace(microsecond=0) + timedelta(seconds=1)
+    start_sec_end = start_dt.replace(microsecond=0) + timedelta(seconds=1)
+    prev_end = (_parse_ts(prev_ran.get('completed_at')) or _parse_ts(prev_ran.get('started_at'))
+                if prev_ran else None)
+    prev_name = (prev_ran.get('name') or '').strip() if prev_ran else ''
+    prev_overlaps = prev_ran is not None and _boundary_overlaps(prev_end, start_dt)
+    prev_passing = prev_overlaps and prev_ran.get('conclusion') not in FAILED_CONCLUSIONS
+    next_name = (next_ran.get('name') or '').strip() if next_ran else ''
+    next_overlaps = next_ran is not None and (end_dt is None
+                                              or _boundary_overlaps(end_dt, next_start))
+    next_passing = next_overlaps and next_ran.get('conclusion') not in FAILED_CONCLUSIONS
+    next_is_run_step = (next_passing and not next_name.startswith('Post ')
+                        and next_name != 'Complete job')
+    start_anchored = False
+    if prev_overlaps:
         first_error = next((pos for pos, i in enumerate(window)
                             if parsed[i][2].startswith('##[error]')), len(window))
         groups = [(pos, label) for pos, i in enumerate(window)
                   if parsed[i][1] < start_sec_end
                   and (label := _group_label(parsed[i][2])) is not None]
-        cut = next((pos for pos, label in groups if _matches_step_group(label, target_name)), None)
+        cut = None
+        matching = [pos for pos, label in groups
+                    if pos < first_error and _matches_step_group(label, target_name)]
+        if matching:
+            same_name_prev = sum(
+                1 for s in steps[:idx]
+                if _same_second(_parse_ts(s.get('started_at')), start_dt)
+                and (s.get('name') or '').strip() == target_name
+            )
+            if len(matching) > same_name_prev:
+                cut, start_anchored = matching[same_name_prev], True
         if cut is None and groups:
-            if prev_start is None or prev_start < start_dt:
-                cut = groups[0][0]
-            else:
-                before_err = [(pos, label) for pos, label in groups if pos < first_error]
-                run_groups = [pos for pos, label in before_err if label.startswith('Run ')]
-                cut = run_groups[-1] if run_groups else (before_err[-1][0] if before_err else None)
+            run_groups = [
+                pos for pos, label in groups
+                if pos < first_error and label.startswith('Run ')
+                and not _matches_step_group(label, prev_name)
+                and not _matches_step_group(label, next_name)
+            ]
+            prev_run_count = sum(
+                1 for s in steps[:idx]
+                if _same_second(_parse_ts(s.get('started_at')), start_dt)
+                and (s.get('name') or '').strip() != 'Set up job'
+            )
+            next_same_sec_run = next_is_run_step and _same_second(next_start, start_dt)
+            min_run_groups = prev_run_count + (
+                1 if next_same_sec_run and first_error == len(window) else 0
+            )
+            if len(run_groups) > min_run_groups:
+                cut, start_anchored = run_groups[prev_run_count], True
+            elif run_groups and (first_error < len(window)
+                                 or any(parsed[i][1] >= start_sec_end for i in window)):
+                cut = run_groups[-1]
         if cut is not None:
             window = window[cut:]
-    if len(window) > 1:
-        next_name = (next_ran.get('name') or '').strip() if next_ran else ''
-        next_overlaps = next_ran is not None and (end_dt is None
-                                                  or _same_second(next_start, end_dt))
-        end_sec_start = end_dt.replace(microsecond=0) if end_dt is not None else None
-        seen_error = parsed[window[0]][2].startswith('##[error]')
-        for pos in range(1, len(window)):
-            _, ts, text = parsed[window[pos]]
-            if end_sec_start is None or ts >= end_sec_start:
-                if _is_cleanup_line(text, target_name):
+    end_sec_start = end_dt.replace(microsecond=0) if end_dt is not None else None
+    seen_error = False
+    for pos, i in enumerate(window):
+        _, ts, text = parsed[i]
+        if end_sec_start is None or ts >= end_sec_start:
+            if _is_cleanup_line(text, target_name):
+                window = window[:pos]
+                break
+            if next_overlaps and (label := _group_label(text)) is not None:
+                is_next_group = (
+                    not _matches_step_group(label, target_name)
+                    and (_matches_step_group(label, next_name)
+                         or (next_name.startswith('Post ') and label.startswith('Post ')
+                             and not target_name.startswith('Post ')))
+                )
+                if is_next_group or (pos > 0 and seen_error):
                     window = window[:pos]
                     break
-                if next_overlaps and (label := _group_label(text)) is not None:
-                    if _matches_step_group(label, next_name) or seen_error:
-                        window = window[:pos]
-                        break
-            if text.startswith('##[error]'):
-                seen_error = True
+        if text.startswith('##[error]'):
+            seen_error = True
+    if not window:
+        return []
+    if not start_anchored and (prev_passing or next_passing):
+        end_overlap = (end_dt or next_start).replace(microsecond=0) if next_passing else None
+        if not _window_has_confirmed_line(
+            parsed, window, target_name, prev_name, next_name,
+            prev_passing, start_sec_end, end_overlap, next_is_run_step, seen_error,
+        ):
+            return []
     return window
 
 
