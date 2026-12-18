@@ -378,9 +378,7 @@ def quota_groups_warning(cfg, state, gh, out=None, language=None, notifier=None)
     path = Path(state) / QUOTA_GROUPS_ALERTED
     if not same:
         try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+            path.unlink(missing_ok=True)
         except OSError as exc:
             out(f'quota_group: {QUOTA_GROUPS_ALERTED} not removed: {exc}')
         return
