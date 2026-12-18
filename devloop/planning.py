@@ -286,6 +286,9 @@ class PullRequest:
     # ``ci``, the link to the CI of that commit once all its checks succeeded, else '' (#497):
     # the PR escalates ``host_tests``.
     base_broken: dict = None
+    # Login of who opened the PR (from ``open_prs``), for checking whether supervisor labels
+    # (``grade:*``, ADR 0010, D-G) count on it.
+    author: str = ''
 
 
 def operator_blocked(labels, lb):

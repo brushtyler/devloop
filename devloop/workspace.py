@@ -378,6 +378,19 @@ CLI_CONFIG_EVIDENCE = 'cli-config'
 KEPT_WORKTREE = '*.kept-*'
 
 
+def parse_numstat(text):
+    """Parse ``git ... --numstat -z`` output into ``[(path, added, removed)]``; ``None`` counts
+    for a binary file (``-``)."""
+    stats = []
+    for entry in text.split('\0'):
+        added, sep1, rest = entry.partition('\t')
+        removed, sep2, name = rest.partition('\t')
+        if sep1 and sep2 and name:
+            stats.append((name, None if added == '-' else int(added),
+                          None if removed == '-' else int(removed)))
+    return stats
+
+
 def _move_entry(source, target):
     """Move ``source``, the entry itself whatever its type, never what a link leads to, to
     ``target``: renamed, or, on another filesystem, copied (links as links) and removed."""
@@ -1159,15 +1172,8 @@ class Workspace:
         """The ``(path, added, removed)`` of each file of ``patch`` (bytes), as ``git apply
         --numstat`` reads it in ``path`` without applying it; ``None`` counts for a binary
         file. A path that is not UTF-8 is shown with replacement characters."""
-        stats = []
         out = self._git('apply', '--numstat', '-z', '-', cwd=path, stdin=patch, binary=True)
-        for entry in out.decode('utf-8', 'replace').split('\0'):
-            added, _, rest = entry.partition('\t')
-            removed, _, file = rest.partition('\t')
-            if file:
-                stats.append((file, None if added == '-' else int(added),
-                              None if removed == '-' else int(removed)))
-        return stats
+        return parse_numstat(out.decode('utf-8', 'replace'))
 
     def take_work(self, name):
         """The patch :meth:`keep_work` saved as ``name`` for the retry of its step (#374), as
@@ -1522,13 +1528,8 @@ class Workspace:
         binary (#627): ``-`` for the lines of ``--numstat``. Deleted files are excluded."""
         out = self._git('diff', '--numstat', '-z', '--no-renames', '--diff-filter=d',
                         f'{since}..{until}', cwd=path)
-        found = []
-        for line in out.split('\0'):
-            added, _, rest = line.partition('\t')
-            deleted, _, name = rest.partition('\t')
-            if name and added == '-' and deleted == '-':
-                found.append(name)
-        return found
+        return [name for name, added, removed in parse_numstat(out)
+                if added is None and removed is None]
 
     def worktree_changes(self, path):
         """Every path in which the content of ``path`` now differs from its merge base with
@@ -1581,6 +1582,14 @@ class Workspace:
                      if mode == '120000' and sha.strip('0')]
             changes += [{'path': p, 'links': links} for p in paths]
         return base, head, changes
+
+    def diff_numstat(self, base, head):
+        """Line statistics of the diff from ``base`` to ``head`` (from their merge base, as
+        ``review_diff``), for PR grading (ADR 0010, section 5.2): ``[(path, added, removed)]``
+        with ``None`` for binary files, without rename detection."""
+        out = self._git('diff', '--numstat', '-z', '--no-renames', '--no-ext-diff',
+                        '--no-textconv', f'{base}...{head}')
+        return parse_numstat(out)
 
     def diff_blocks(self, base, head, prefix):
         """The changes under ``prefix`` of the diff from ``base`` to ``head`` (from their merge

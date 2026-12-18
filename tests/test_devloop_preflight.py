@@ -32,11 +32,14 @@ def gap(kind='operator_decision', default='', repository=False, prerequisite='',
             'prerequisite': prerequisite, 'blocked_by': blocked_by}
 
 
-def checked(ready=True, gaps=(), split='', trust='none', reason='', references=()):
+def checked(ready=True, gaps=(), split='', trust='none', reason='', references=(),
+            grade='normal', grade_reason='', security=False):
     """The structured output of a readiness check, with its declaration on the trust policy
-    (#472) and its references for the implementer (#1068)."""
+    (#472), its references for the implementer (#1068) and its work grade and security
+    indicator (ADR 0010, Q10-5, #1103)."""
     return {'ready': ready, 'gaps': list(gaps), 'split': split, 'trust_policy': trust,
-            'trust_policy_reason': reason, 'references': list(references)}
+            'trust_policy_reason': reason, 'references': list(references),
+            'grade': grade, 'grade_reason': grade_reason, 'security': security}
 
 
 class IssueGH(FakeGH):

@@ -18,6 +18,7 @@ from .context import (APPROVE_COMMAND, _render_issue_comments, _template, _workt
 from .dispatch_actions import Models, ready_approval
 from .dispatch_supervision import TEXTS as SUPERVISION_TEXTS
 from .dispatch_supervision import UntrustedChange
+from .grade import valid_grade
 from .i18n import ENGLISH, Catalog
 from .markdown import (COMMAND_MALFORMED, TEXTS, carries_record, read_marker,
                        render_approve_refused,
@@ -144,8 +145,16 @@ def normalize_preflight(raw, language=ENGLISH):
     # #1068: the references for the implementer (a library the project declares for the area
     # the issue touches, for one) are informative: never a gap, never part of ``ready``.
     references = [' '.join(ref.split()) for ref in raw.get('references') or () if ref.strip()]
+    # ADR 0010, Q10-5 (#1103): work grade, its reason and security indicator, recorded when the
+    # check provides them; legacy records without them stay valid and default to ``normal``.
+    grade_fields = {}
+    if 'grade' in raw and valid_grade(raw['grade']):
+        grade_fields['grade'] = raw['grade']
+        grade_fields['grade_reason'] = (raw.get('grade_reason') or '').strip()
+    if 'security' in raw:
+        grade_fields['security'] = raw['security'] is True
     return {'ready': ready, 'gaps': gaps, 'split': raw['split'], **trust,
-            **({'references': references} if references else {})}
+            **({'references': references} if references else {}), **grade_fields}
 
 
 def criteria_gate(outcome, body, decided=(), language=ENGLISH):
@@ -817,6 +826,7 @@ class PreflightMixin:
             return
         record = view['record']
         outcome = {k: record[k] for k in ('ready', 'gaps', 'split', 'base', 'trust_policy',
-                                          'trust_policy_reason', 'references') if k in record}
+                                          'trust_policy_reason', 'references', 'grade',
+                                          'grade_reason', 'security') if k in record}
         self._publish_preflight(number, outcome, view['hash'], record['agent'],
                                 note=TEXTS.texts(self.cfg.language)('note_reused'))

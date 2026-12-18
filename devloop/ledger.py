@@ -54,6 +54,7 @@ from .agents import TELEMETRY_FIELDS
 from .budget import observed
 from .generated import capped
 from .github import GitHubError
+from .grade import describe_record as describe_grade
 from .i18n import ENGLISH, Catalog
 from .journal import (FAILED, LEGACY, MAX_BYTES, NOT_DISPATCHED, RETURNED, JournalError,
                       TurnJournal)
@@ -314,11 +315,12 @@ class Ledger:
 
     # Writes ----------------------------------------------------------------
     def request(self, number, *, title, body, labeled, comments, story_repo=None,
-                implementer=None):
+                implementer=None, grade=None):
         """The snapshot of the request at the takeover. ``labeled``: ``(login, at)`` of the
         trusted ``labeled`` event of the ready label, or None; ``comments``: the trusted
         comments given to the implementer; ``implementer``: the key of the implementer chosen
-        for the issue at the takeover (ADR 0005, D7, #407), recorded when given.
+        for the issue at the takeover (ADR 0005, D7, #407), recorded when given; ``grade``:
+        the work grade assigned to the implementer (ADR 0010, §5.5, Q10-5), recorded when given.
 
         With ``story_repo`` (#363, ``story_identity``) issue ``number`` of that repository is
         the root of a story: the journal records it first (``TurnJournal.story``: the story
@@ -332,6 +334,8 @@ class Ledger:
             'taken_at': self._now()}
         if implementer is not None:
             record['implementer'] = implementer
+        if grade is not None:
+            record['grade'] = grade
         if story_repo is None:
             return self._post(number, record)
         story = story_marker(self.journal.story(story_repo, number, record['hash']), number)
@@ -405,7 +409,7 @@ class Ledger:
 
     def open_turn(self, number, *, kind, agent, identity, mode, model, effort, fallback_for,
                   label, round_no=None, register=None, issue=None, repo=None, attempt=None,
-                  reserve=None, measure=False, role=None):
+                  reserve=None, measure=False, role=None, grade=None):
         """Write the record of a turn about to start; raises ``GitHubError`` if it cannot, and
         then the turn must not start. Its intent is made durable in the journal first, with
         ``issue``, the issue of its work, and ``repo`` (#362), so that a crash right after
@@ -434,6 +438,8 @@ class Ledger:
             record['attempt'] = attempt
         if role:
             record['role'] = role
+        if grade is not None:
+            record['grade'] = grade
         try:
             if round_no is None and register is None:
                 entry = self._post(number, record)
@@ -638,6 +644,7 @@ TEXTS = Catalog(
         'labeled_at': 'Label added at',
         'comments': 'Trusted comments considered',
         'implementer': 'Implementer chosen',
+        'grade': 'Work grade',
         'taken_at': 'Taken over at',
         'verification': 'local verification',
         'verification_section': 'Local verification',
@@ -741,6 +748,7 @@ TEXTS = Catalog(
         'labeled_at': 'Label messa il',
         'comments': 'Commenti fidati considerati',
         'implementer': 'Implementer scelto',
+        'grade': 'Grado del lavoro',
         'taken_at': 'Presa in carico',
         'verification': 'verifica locale',
         'verification_section': 'Verifica locale',
@@ -861,6 +869,8 @@ def _render_turn(t, r, title=None):
         rows.append((t('role'), 'finding-only'))
     rows += _labelled(t, r, ('model_real', 'started_at', 'ended_at', 'duration_ms', 'outcome'))
     parts.append(_rows(t, rows))
+    if isinstance(r.get('grade'), dict):
+        parts.append(f'- **{t("grade")}:** {describe_grade(r["grade"], t.code)}')
     for key in ('last_command', 'denied_command'):
         if r.get(key):
             command = ' '.join(str(r[key]).split())
@@ -876,7 +886,10 @@ def _render_turn(t, r, title=None):
 def _render_request(t, r):
     keys = ('hash', 'labeled_by', 'labeled_at', 'comments',
             *(('implementer',) if 'implementer' in r else ()), 'taken_at')
-    return [_title(t, 'request'), '', t('request_note'), '', _rows(t, _labelled(t, r, keys))]
+    parts = [_title(t, 'request'), '', t('request_note'), '', _rows(t, _labelled(t, r, keys))]
+    if isinstance(r.get('grade'), dict):
+        parts.append(f'- **{t("grade")}:** {describe_grade(r["grade"], t.code)}')
+    return parts
 
 
 def reused_where(t, ref):
