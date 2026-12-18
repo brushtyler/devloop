@@ -2697,12 +2697,15 @@ resets, sometimes days later. So that each turn does not try it again first, dev
   <time> (<reason>)` or `<agent>: model <model> skipped: unavailable until <time> (<reason>)`),
   the `pr`, `review`, `fix` or `sync` marker of the turn lists it in `skipped_models` with the
   reason and the time (informative only: no receipt, independence check or approval reads it),
-  the comment of a failure lists it among the models tried, and `devloop status` shows each
+  the comment of a failure lists it among the models tried, and `devloop status` (and
+  `devloop status --json`, in `unavailable_models` and `unavailable_quota_groups`) shows each
   remembered model and quota group with its time and reason. When every model of the chain is
   remembered, the turn runs no CLI: it fails as when no model is available, and the comment
   lists each model with its reason and the time it is expected back.
 - **After.** Once that time has passed, the model is tried again. A new failure records it
-  again, with a new time; a turn that succeeds on it forgets the model and its quota group.
+  again, with a new time; a turn that succeeds on it forgets the model and any expired record of
+  its quota group (an unexpired quota-group record written concurrently by another turn is kept
+  until its reset).
 - **Reset.** `devloop fallback reset <agent>` forgets every model remembered for that agent and
   every quota group of its chain; `devloop fallback reset --group <name>` forgets one quota group
   by name without removing per-model records.
@@ -4343,6 +4346,7 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `tracking` | the label of the tracking issues in use (#1005): `label`, `label_exists`, `issues` and `not_configured`, below |
 | `commands` | the test commands the turns of each agent admit (#697, #1012): `test_cmd`, `module_test_cmd` and `turns`, below |
 | `label_transition` | the rename of `agent:needs-operator` from its name before #248 (#1012): `old`, `new`, `old_exists`, `new_exists` and `state`, below |
+| `unavailable_quota_groups` | the quota groups remembered unavailable until their time ([Memory of unavailable models](#memory-of-unavailable-models), #1090): `group`, `since`, `until` and `reason` |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -4501,7 +4505,8 @@ under the same checks. #1012 added `commands` and `label_transition`, the key
 `integrity_findings` of each PR and one code of diagnostic, with only added keys, and
 completed the comparison: in each fixture of the test, every line of the text of `devloop
 status`, those of the sections of v1 too, belongs to a section whose lines are as many as the
-elements of its field in the JSON.
+elements of its field in the JSON. #1090 added `unavailable_quota_groups` to v1, with only added
+keys and leaving `unavailable_models` unchanged, under the same checks.
 
 ### Escalation classes as a contract
 

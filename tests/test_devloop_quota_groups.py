@@ -6,6 +6,7 @@ import dataclasses
 import io
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -388,6 +389,79 @@ class SharedQuotaAndFallbackTests(unittest.TestCase):
         self.assertEqual(cli3.models(), [NEON])
         self.assertEqual(used3.model, NEON)
         self.assertIsNone(self.memory().active('agy', NEON))
+
+    def test_concurrent_success_does_not_clear_active_quota_group_block(self):
+        # Overlapping turns sharing quota group `claude` on a fixed clock:
+        # 1. claude-implementer starts and stays in flight;
+        # 2. claude-reviewer hits quota exhaustion until T0 + 3600;
+        # 3. claude-implementer finishes with success — the active group block must stay;
+        # 4. a third turn on claude-reviewer before reset runs no CLI;
+        # 5. after reset, claude-reviewer runs and clears the expired record.
+        cfg = QUORUM
+        memory = self.memory()
+        invoked = []
+        started = threading.Event()
+        proceed = threading.Event()
+        quota_exc = agents.ModelUnavailable(
+            'claude exited with 1', reason='`429` in "HTTP 429"',
+            resets_at=T0 + 3600, kind=unavailability.QUOTA)
+
+        class OverlappingRunner:
+            def __init__(self, reply):
+                self.reply = reply
+
+            def run(self, agent, *args, **kwargs):
+                invoked.append(agent.key)
+                if agent.key == 'claude-implementer':
+                    started.set()
+                    assert proceed.wait(timeout=5)
+                if isinstance(self.reply, Exception):
+                    raise self.reply
+                return self.reply
+
+        d_impl = Dispatcher(cfg, FakeGH(), FakeWS(), OverlappingRunner({'status': 'ok'}),
+                            log=lambda _: None, memory=memory)
+        d_rev = Dispatcher(cfg, FakeGH(), FakeWS(), OverlappingRunner(quota_exc),
+                           log=lambda _: None, memory=memory)
+        errors = []
+
+        def run_impl():
+            try:
+                d_impl._turn(Models(cfg.agent('claude-implementer')), 'write', 'p', 'implement',
+                             '/wt', 'x')
+            except BaseException as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_impl)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        with self.assertRaises(agents.ModelUnavailable):
+            d_rev._turn(Models(cfg.agent('claude-reviewer')), 'review', 'p', 'review', '/wt', 'x')
+        self.assertEqual(memory.active_group('claude')['until'], unavailability.iso(T0 + 3600))
+        proceed.set()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
+        # The active quota block survives the concurrent success.
+        self.assertEqual(memory.active_group('claude')['until'], unavailability.iso(T0 + 3600))
+        d_third = Dispatcher(cfg, FakeGH(), FakeWS(), OverlappingRunner(raw_review()),
+                             log=lambda _: None, memory=memory)
+        with self.assertRaises(agents.ModelsUnavailable):
+            d_third._turn(Models(cfg.agent('claude-reviewer')), 'review', 'p', 'review', '/wt',
+                          'x')
+        self.assertEqual(invoked, ['claude-implementer', 'claude-reviewer'])
+
+        # Once the reset arrives, the next turn runs and clears the expired record.
+        self.clock.now = T0 + 3600
+        d_after = Dispatcher(cfg, FakeGH(), FakeWS(), OverlappingRunner(raw_review()),
+                             log=lambda _: None, memory=memory)
+        _, used = d_after._turn(Models(cfg.agent('claude-reviewer')), 'review', 'p', 'review',
+                                '/wt', 'x')
+        self.assertEqual(used.model, SONNET)
+        self.assertEqual(invoked, ['claude-implementer', 'claude-reviewer', 'claude-reviewer'])
+        self.assertIsNone(memory.active_group('claude'))
+        self.assertFalse((self.state / unavailability.FILE).exists())
 
 
 class ReviewerSelectionTests(unittest.TestCase):

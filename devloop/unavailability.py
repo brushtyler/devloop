@@ -208,11 +208,18 @@ class Memory:
         entry = self._read()['groups'].get(group)
         return entry if entry and _epoch(entry['until']) > self.now() else None
 
-    def forget_group(self, group):
-        """Remove the record of quota ``group``, if any."""
+    def forget_group(self, group, *, only_expired=False):
+        """Remove the record of quota ``group``, if any. With ``only_expired``, keep an
+        unexpired record under the same lock: a concurrent turn that succeeded after another
+        turn exhausted the shared quota must not clear the active block."""
         if not group or self._read()['groups'].get(group) is None:
             return
         with self._locked() as data:
+            entry = data['groups'].get(group)
+            if entry is None:
+                return
+            if only_expired and _epoch(entry['until']) > self.now():
+                return
             data['groups'].pop(group, None)
 
     def reset_group(self, group):

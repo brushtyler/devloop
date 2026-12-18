@@ -4891,7 +4891,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return f'; skipped until {entry["until"]}'
 
     def _forget(self, agent, candidate):
-        """Forget ``candidate`` and its quota group once it answered: it is available again."""
+        """Forget ``candidate`` and any expired record of its quota group once it answered.
+        An unexpired quota-group record is preserved: a concurrent turn may have exhausted the
+        shared quota while this turn was already running."""
         if self.memory is None:
             return
         if agent.fallback_models:
@@ -4902,7 +4904,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         group = quota_group_of(candidate)
         if group:
             try:
-                self.memory.forget_group(group)
+                self.memory.forget_group(group, only_expired=True)
             except OSError as error:
                 self.log(f'  {candidate.key}: quota group {group} not forgotten: {error}')
 
