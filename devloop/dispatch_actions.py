@@ -2374,7 +2374,7 @@ class ActionsMixin:
             grade=grade_record)
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
-                          merged=merged, conclave=decision, where=where)
+                          merged=merged, conclave=decision, where=where, grade=grade_record)
 
     def _pr_conditional(self, pr, issue, path, step, remove):
         """The selection of the conditional instructions of the turn of ``step`` on ``pr``
@@ -2554,7 +2554,7 @@ class ActionsMixin:
         return head, {'base': target, 'head': head, 'from': previous}
 
     def _publish_fix(self, pr, agent, name, path, turn, since, round_no, remove, extra=None,
-                     merged=None, conclave=None, where=None):
+                     merged=None, conclave=None, where=None, grade=None):
         """Publish the outcome of a fix ``turn`` (``_write_turn``'s result) in worktree
         ``path``: escalate a blocked agent or failing tests (removing ``remove``), otherwise
         commit and push the changes made since commit ``since``, record the fix of round
@@ -2615,7 +2615,7 @@ class ActionsMixin:
 
         def record(commit):
             return self._fix_record(agent, commit, result, used, local, round_no, extra, merged,
-                                    conclave, where, generated, previous)
+                                    conclave, where, generated, previous, grade=grade)
 
         if not (changes or merged):
             head = self.ws.head(path)
@@ -2644,17 +2644,21 @@ class ActionsMixin:
         return self._push_step(candidate, auth=auth)
 
     def _fix_record(self, agent, commit, result, used, local, round_no, extra, merged, conclave,
-                    where, generated, previous=None):
+                    where, generated, previous=None, grade=None):
         """The record of the fix of round ``round_no`` at ``commit``: what
         ``_publish_fix_record`` publishes, all JSON (#645): ``body``, the comment of the record;
         ``merged``, the merge of the base made before the turn, ``register``, the fix
         register of ``where`` (#355) its ``sync`` event goes to, and ``declared``, the
         declarations of the fix for the description of the PR (#875,
         ``_rewrite_declarations``). ``previous``: the declarations that held before the fix
-        (``render_fix``)."""
+        (``render_fix``). ``grade``: the PR work grade decided for the fix (ADR 0010, §5.2,
+        §5.5, #1103), persisted in the ``fix`` marker so monotonic recovery does not depend on
+        the optional ledger."""
         fix = dict(result, head_sha=commit,
                    profile=self._profile(agent.key, 'write', used), local_tests=local,
                    **skipped_models(used), **(extra or {}))
+        if grade is not None:
+            fix['grade'] = grade
         if merged:
             fix['base_merge'] = dict(merged, branch=self.cfg.base_branch)
         if generated:
@@ -2843,7 +2847,7 @@ class ActionsMixin:
                                 **({'visual': visual} if visual else {}), grade=grade_record)
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,
                           remove=remove, extra={'requests': requests, 'from': pr.head_sha},
-                          merged=merged, conclave=decision, where=where)
+                          merged=merged, conclave=decision, where=where, grade=grade_record)
 
     def _sync_rounds_note(self, pr, conflicts, fix):
         """What the comment of a sync of ``pr`` says of the next review (#289): with
@@ -2931,6 +2935,7 @@ class ActionsMixin:
         listed = _format_conflicts((f, self.ws.base_commits(path, f)) for f in files)
         message = f'Merge {base} into {pr.head_ref}'
         tested = None
+        grade_record = None
         if files:
             message += '\n\nConflicts resolved in:\n' + '\n'.join(f'- {f}' for f in files)
 
@@ -3017,14 +3022,14 @@ class ActionsMixin:
         restored = self.ws.restored_files(path, pr.head_sha, head) if files else []
         record = self._sync_record(pr, agent, target, head, files, listed,
                                    (result, used) if files else (None, None), fix_remove,
-                                   restored=restored)
+                                   restored=restored, grade=grade_record)
         return self._push_step(PendingPush('sync', pr.number, {'head': pr.head_sha}, name,
                                            str(path), head, pr.head_ref, agent.key,
                                            {'record': record, 'checked': [target],
                                             'remove': list(remove)}), auth=auth)
 
     def _sync_record(self, pr, agent, target, head, files, listed, turn, fix_remove,
-                     restored=()):
+                     restored=(), grade=None):
         """The record of the sync of ``pr``: the merge of ``target`` into its branch, new head
         ``head``, with the conflicts in ``files`` (``listed``) that the agent's ``turn``
         (``(result, used)``) resolved, and the files the base removed that the resolution keeps
@@ -3052,10 +3057,13 @@ class ActionsMixin:
             # Who resolved the conflicts wrote code on the PR: the marker keeps its profile,
             # so a later change of configuration cannot make it a reviewer of its own code.
             # ``from``: the head it synced, which a fix waiting for it recognizes (#250).
-            record['body'] = publishable(self.runner.header(used) + text, 'sync',
-                                         {'head_sha': head, 'from': pr.head_sha,
-                                          'profile': self._profile(agent.key, 'write', used),
-                                          **skipped_models(used), **generated_record(kept)})
+            # ``grade``: the PR work grade decided for the sync (ADR 0010, §5.2, §5.5, #1103).
+            payload = {'head_sha': head, 'from': pr.head_sha,
+                       'profile': self._profile(agent.key, 'write', used),
+                       **skipped_models(used), **generated_record(kept)}
+            if grade is not None:
+                payload['grade'] = grade
+            record['body'] = publishable(self.runner.header(used) + text, 'sync', payload)
         else:
             # A sync without an agent is an event, not a turn (#133).
             record['event'] = {'base': target, 'head': head, 'previous_head': pr.head_sha}

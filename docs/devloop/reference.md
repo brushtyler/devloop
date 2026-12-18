@@ -2828,8 +2828,10 @@ Q10-5, #1103; `devloop/grade.py`):
   `DELEGATION_PATHS` / `SUPERVISION_PATH` (symlinks included), preflight `trust_policy != "none"`,
   or any reviewer declaring `trust_policy` touched in any round.
 - **Monotonic persistence on PRs:** `grade.recorded_grade` reads the highest grade recorded in
-  the PR's policy receipts (`pr.reviews + pr.policy`), so a PR's grade can rise between heads
-  and never goes down when the diff shrinks or across restarts.
+  the PR's policy receipts and authenticated `fix`/`sync` markers
+  (`pr.reviews + pr.policy + pr.fixes + pr.syncs`), independently of the optional ledger, so a
+  PR's grade can rise between heads (during review, fix or conflict sync) and never goes down
+  when the diff shrinks or across restarts.
 - **Labels and conflicts (D-G):** `devloop setup` (`ensure_labels`) creates `grade:small`,
   `grade:normal` and `grade:large`. A label counts only while present and when its latest
   `labeled` event comes from an admitted login (`label_admitters`: `trusted_users`, plus the
@@ -2838,8 +2840,9 @@ Q10-5, #1103; `devloop/grade.py`):
   `configuration`.
 
 The grade, its source (`label`, `preflight`, `diff`, `default`; `quota` is reserved for Q10-7)
-and its reasons are recorded in the policy receipt's `reasons` (non-binding), in ledger `request`
-and `turn` records, and in the PR marker ([Work grade records](protocol.md#receipts)). Model and
+and its reasons are recorded in the policy receipt's `reasons` (non-binding), in authenticated
+`fix` and `sync` markers, in ledger `request` and `turn` records, and in the PR marker
+([Work grade records](protocol.md#receipts)). Model and
 effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) are not part of Q10-5.
 
 ### Author and reviewer independence

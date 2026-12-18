@@ -5,8 +5,9 @@ A work item is classified into one of three grades — ``small``, ``normal`` or 
 - **Issue** (for the implementer, recorded in the ``request`` snapshot, in the implementer's
   turns and in the PR marker): from the readiness check (``preflight``), or ``normal`` by
   default when no readiness check ran or when a legacy record has no grade.
-- **PR** (for reviewers, fixers and sync turns, recorded in the policy receipt's ``reasons`` and
-  in the PR's turns): from the PR's full diff against the base branch, at each head:
+- **PR** (for reviewers, fixers and sync turns, recorded in the policy receipt's ``reasons``,
+  in authenticated ``fix``/``sync`` markers and in the PR's ledger turns): from the PR's full diff
+  against the base branch, at each head:
   - ``small``: at most ``SMALL_MAX_LINES`` (40) changed lines in at most ``SMALL_MAX_FILES``
     (3) files, no binary file (unknown line count), review level 1, and none of the exceptions
     of section 5.3;
@@ -33,7 +34,8 @@ The exceptions of section 5.3 always enforce at least ``normal``, overriding lab
   reviewer declaring the trust policy touched in any round of the PR.
 
 A PR's grade never goes down between heads: it rises when the diff grows (or a higher label is
-applied) and stays acquired when the diff shrinks, persisted through the PR's policy receipts.
+applied) and stays acquired when the diff shrinks, persisted through the PR's policy receipts
+and authenticated ``fix``/``sync`` records (independently of the optional ledger).
 Model/effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) belong to later
 steps.
 """
@@ -41,6 +43,7 @@ steps.
 from dataclasses import dataclass
 
 from .i18n import ENGLISH, Catalog
+from .planning import label_names
 from .policy import link_target, receipt_of
 from .review import trust_policy as review_trust_policy
 from .supervision import (DELEGATION_PATHS, SUPERVISION_PATH, TRUST_RULE_PATHS, delegation_paths,
@@ -134,10 +137,6 @@ def max_grade(grades):
     return best
 
 
-def _label_names(labels):
-    return {label['name'] if isinstance(label, dict) else label for label in labels}
-
-
 def _latest_labelers(events):
     """Map label name -> login of its latest ``labeled`` event.
 
@@ -168,7 +167,7 @@ def label_grade(labels, events, admitters):
     - one admitted grade label: ``(grade, label_name, login, ())``
     - two or more admitted grade labels: ``(None, '', '', tuple(sorted(valid_names)))``
     """
-    present = _label_names(labels)
+    present = label_names(labels)
     if not (present & set(GRADE_LABELS)):
         return None, '', '', ()
     latest = _latest_labelers(events)
@@ -413,15 +412,20 @@ def receipt_grade(receipt):
 
 
 def recorded_grade(records):
-    """The highest grade recorded in any valid policy receipt among ``records``, or None."""
+    """The highest grade recorded in any valid policy receipt or PR record (``fix``, ``sync``)
+    among ``records``, or None."""
     found = []
     for record in records:
-        rec = receipt_of(record)
-        if rec is None:
+        if not isinstance(record, dict):
             continue
-        entry = receipt_grade(rec)
-        if entry is not None:
-            found.append(entry['grade'])
+        rec = receipt_of(record)
+        if rec is not None:
+            entry = receipt_grade(rec)
+            if entry is not None:
+                found.append(entry['grade'])
+        direct = record.get('grade')
+        if valid_record(direct):
+            found.append(direct['grade'])
     return max_grade(found)
 
 

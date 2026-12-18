@@ -712,17 +712,19 @@ def _valid_review(r):
 def _valid_fix(f):
     """A fix of a round. One asked with ``/devloop fix`` (#195) carries ``requests``, the
     comments that asked for it, and ``from``, the head it ran on; before any review it belongs
-    to round 0."""
+    to round 0. ``grade`` (ADR 0010, Q10-5, #1103) is missing from fixes written before."""
     requests = f.get('requests', [])
     requested = bool(requests)
     return (_is_int(f.get('round'), 0 if requested else 1) and isinstance(f.get('head_sha'), str)
             and _list_of_dicts(f.get('responses')) and _list_of_dicts(requests)
             and all(isinstance(r.get('by'), str) for r in requests)
-            and (not requested or isinstance(f.get('from'), str)))
+            and (not requested or isinstance(f.get('from'), str))
+            and ('grade' not in f or valid_grade_record(f['grade'])))
 
 
 def _valid_sync(s):
-    return isinstance(s.get('head_sha'), str)
+    return (isinstance(s.get('head_sha'), str)
+            and ('grade' not in s or valid_grade_record(s['grade'])))
 
 
 # The fields of the attempt of a PR marker (#384, ``ledger.attempt_marker``).
@@ -1428,6 +1430,9 @@ def render_fix(fix, head, round_no, language=ENGLISH, previous=None):
         # The conclave decision whose resolution the fix had (#142).
         parts += ['', t('fix_conclave', comment=fix['conclave'])]
         payload['conclave'] = fix['conclave']
+    if fix.get('grade') is not None:
+        # Acquired PR work grade (ADR 0010, §5.2, §5.5, Q10-5, #1103).
+        payload['grade'] = fix['grade']
     return publishable(head + '\n' + '\n'.join(parts), 'fix', payload)
 
 

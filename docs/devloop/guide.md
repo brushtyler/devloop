@@ -1343,7 +1343,9 @@ Q10-5, #1103):
   the trust policy touched in any round.
 
 The grade, its source and its reasons are recorded in the `request` snapshot, the PR marker, the
-policy receipt's `reasons` and the ledger turns (`implement`, `review`, `fix`, `sync`). Selecting
+policy receipt's `reasons`, the authenticated `fix` and `sync` markers (so the grade acquired on
+a fix or conflict sync is recovered across restarts even without the optional ledger) and the
+ledger turns (`implement`, `review`, `fix`, `sync`). Selecting
 models and efforts per grade (Q10-6) and shifting grades by remaining quota (Q10-7) belong to
 later steps.
 

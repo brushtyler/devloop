@@ -890,7 +890,7 @@ class MergeMixin:
                   labels=None):
         """Compute the work grade of ``pr`` at ``head`` (ADR 0010, §5.2, §5.3, D-F, D-G)."""
         all_reviews = pr.reviews if reviews is None else reviews
-        records = all_reviews + pr.policy
+        records = all_reviews + pr.policy + pr.fixes + pr.syncs
         present, events, admitters = self._pr_grade_labels(pr, labels)
         return pr_grade(changes=changes, numstat=self._diff_numstat(base, head), level=level,
                         merge_policy=self.cfg.merge,

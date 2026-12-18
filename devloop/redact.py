@@ -120,7 +120,8 @@ _CONTRIBUTION = ('missing', 'reserved_reason', 'operator_question', 'options.*')
 _LEDGER = ('error', 'last_command', 'denied_command', 'command', 'reason',
            'grade.reasons.*.reason')
 # Of the record of a write: the PR, a fix, a sync.
-_WRITE = ('acceptance_map.*.reason', 'host_step', 'operator_step', 'skipped_models.*.reason')
+_WRITE = ('acceptance_map.*.reason', 'host_step', 'operator_step', 'skipped_models.*.reason',
+          'grade.reasons.*.reason')
 TEXT_FIELDS = {
     'review': ('summary', 'human_reason', 'note', 'checks_performed.*',
                *(f'{group}.*.{field}' for group in ('blocking_findings', 'non_blocking_findings')
@@ -128,7 +129,7 @@ TEXT_FIELDS = {
                'previous_findings.*.note', 'skipped_models.*.reason'),
     'fix': ('responses.*.note', 'requests.*.request', 'summary', 'merge_risk', 'title',
             *_WRITE),
-    'pr': (*_WRITE, 'grade.reasons.*.reason'),
+    'pr': _WRITE,
     'sync': _WRITE,
     'preflight': ('split', 'trust_policy_reason', 'references.*', 'grade_reason',
                   *(f'gaps.*.{field}' for field in _GAP)),
