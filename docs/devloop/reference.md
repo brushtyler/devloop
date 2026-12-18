@@ -1604,8 +1604,15 @@ operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).
 A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose
 detail says why the CI failed (#873). For each failed GitHub Actions job of the head (the job is
 the one in the check's link) the dispatcher reads the log of its failed step (`gh run view --job
-<id> --log-failed`), whatever the project's `ci_log_format`, and quotes under the name of the
-job its last lines, without the job, step and timestamp `gh` puts before each one and without
+<id> --log-failed`), whatever the project's `ci_log_format`. When that read fails or returns no
+lines for a job that `job_details` reports as completed and failed, the dispatcher falls back to
+the single-job REST log endpoint (`GET /repos/<repo>/actions/jobs/<id>/logs`, #1109), extracts
+the failed step(s) from the job's step metadata (by `started_at`/`completed_at` window with
+same-second boundary trimming—treating a window whose lines fall only in seconds shared with a
+non-failing neighbour step without a matching step-name delimiter or error marker as empty—or by `##[group]`
+header matching the step name when timestamps are absent) and applies the same line/character limits, failure-lines-first selection and host
+redaction before putting lines into the finding. It quotes under the name of the
+job its last lines, without the job, step and timestamp `gh` or the REST endpoint puts before each one and without
 the colour codes:
 
 - **Limit per job:** the last 40 lines, and 3000 characters in all; the oldest go first.
@@ -1632,9 +1639,11 @@ the colour codes:
   that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
   budget cut by the rest of the record, are the last ones just named, in at most 1000
   characters and a quarter of the budget. The comment stays within the size GitHub accepts.
-- **Log not available (#1055).** GitHub gives the log of a failed job reliably only once its
-  run is complete: read while other jobs of the run are in progress, it comes back empty, or
-  `gh` cannot read it. The finding never goes out without the lines of every failed job: the
+- **Log not available (#1055, #1109).** GitHub gives the run archive that `gh run view --job
+  --log-failed` reads only once the whole run is complete (and even then it can return no lines):
+  for a completed failed job the dispatcher tries the single-job REST log endpoint first (#1109).
+  When neither source yields lines for the failed step of every failed job, the finding never
+  goes out without them: the
   `ci_failed` action ends without a finding, a round or a label changed, and the next tick reads
   the logs again, without holding the dispatcher. The wait lasts `[ci]
   required_timeout_minutes` (default 30) from the first read without the log of a failed job of

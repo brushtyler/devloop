@@ -44,6 +44,9 @@ import json
 import re
 import shlex
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from .github import FAILED_CONCLUSIONS
 
 MODES = ('full', 'changed', 'none')
 # The selection strategies of the installation (ADR 0006, R5): ``python-unittest-modules`` is the
@@ -170,9 +173,14 @@ def suite_summary(log):
 # FAILED_STEP_LINES and FAILED_STEP_CHARS characters in all, line breaks included.
 FAILED_STEP_LINES = 40
 FAILED_STEP_CHARS = 3000
-# What `gh run view --log-failed` puts before each line (job, step, timestamp), and the colour
-# codes of a terminal.
-_GH_LOG_PREFIX = re.compile(r'^[^\t\n]*\t[^\t\n]*\t﻿?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?')
+# What `gh run view --log-failed` puts before each line (job, step, timestamp), or the leading
+# UTC timestamp of the REST job log endpoint (#1109), and the colour codes of a terminal.
+_GH_LOG_PREFIX = re.compile(
+    r'^(?:[^\t\n]*\t[^\t\n]*\t\ufeff?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?'
+    r'|\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?)'
+)
+_REST_LINE_TS = re.compile(r'^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?')
+_ISO_TS = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$')
 _ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 
@@ -294,6 +302,294 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
         return head
     gap = [FAILURES_GAP] if start > 0 and start - 1 not in picked else []
     return head + gap + lines[start:]
+
+
+def _parse_ts(value):
+    """Parse an ISO 8601 timestamp into UTC ``datetime``, truncating fractional seconds to
+    microseconds (Python 3.11+ safe); None when missing or malformed."""
+    if not isinstance(value, str):
+        return None
+    match = _ISO_TS.fullmatch(value.strip())
+    if not match:
+        return None
+    base, frac, tz = match.groups()
+    frac = '.' + frac[1:7].ljust(6, '0') if frac else ''
+    tz = '+00:00' if tz == 'Z' else tz
+    try:
+        return datetime.fromisoformat(f'{base}{frac}{tz}').astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _same_second(first, second):
+    return (first is not None and second is not None
+            and first.replace(microsecond=0) == second.replace(microsecond=0))
+
+
+def _boundary_overlaps(earlier, later):
+    """Whether ``earlier`` (the end of one step) and ``later`` (the start of the next) share
+    an ambiguous timestamp boundary: true when both fall in the same second and at least one
+    has only whole-second precision, or ``earlier >= later``."""
+    if not _same_second(earlier, later):
+        return False
+    return earlier.microsecond == 0 or later.microsecond == 0 or earlier >= later
+
+
+def _window_has_confirmed_line(parsed, window, target_name, prev_passing_names,
+                               next_passing_names, prev_passing, start_sec_end, end_overlap):
+    """Whether ``window`` contains at least one non-empty line unambiguously belonging to the
+    failed step rather than a non-failing neighbour sharing its boundary second(s)."""
+    for i in window:
+        _, ts, text = parsed[i]
+        if not text:
+            continue
+        if text.startswith('##[error]'):
+            return True
+        in_start = prev_passing and ts < start_sec_end
+        in_end = end_overlap is not None and ts >= end_overlap
+        if not in_start and not in_end:
+            return True
+        label = _group_label(text)
+        if (label is not None and _matches_step_group(label, target_name)
+                and not (in_start and any(_matches_step_group(label, name)
+                                          for name in prev_passing_names))
+                and not (in_end and any(_matches_step_group(label, name)
+                                        for name in next_passing_names))):
+            return True
+    return False
+
+
+def _group_label(text):
+    return text[len('##[group]'):].strip() if text.startswith('##[group]') else None
+
+
+def _matches_step_group(label, step_name):
+    if not label or not step_name:
+        return False
+    return label == step_name or label == f'Run {step_name}' or step_name == f'Run {label}'
+
+
+def _is_cleanup_line(text, step_name):
+    return ((text == 'Post job cleanup.' and not step_name.startswith('Post '))
+            or (text == 'Cleaning up orphan processes' and step_name != 'Complete job'))
+
+
+def _parse_rest_log(log):
+    """Parse ``log`` (a plain-text GitHub Actions job log) into ``(raw, ts, text)`` triples,
+    carrying the previous timestamp across continuation lines when timestamps are present."""
+    parsed, last_ts = [], None
+    for raw in (log or '').splitlines():
+        match = _REST_LINE_TS.match(raw)
+        if match:
+            ts = _parse_ts(match.group(1))
+            if ts is not None:
+                last_ts = ts
+            text = _ANSI.sub('', raw[match.end():]).rstrip()
+        else:
+            ts = last_ts
+            text = _ANSI.sub('', raw.lstrip('\ufeff')).rstrip()
+        parsed.append((raw, ts, text))
+    return parsed
+
+
+def _step_window_indices(parsed, steps, idx):
+    """Indices in ``parsed`` for failed step ``steps[idx]`` by its ``started_at``/``completed_at``
+    window, refined at same-second boundaries with ``##[group]`` and runner cleanup markers.
+    Returns empty when every line in the window falls in a second shared with a non-failing
+    neighbour step and no matching step-name delimiter or failure marker attributes it to the
+    failed step."""
+    target = steps[idx]
+    target_name = (target.get('name') or '').strip()
+    start_dt = _parse_ts(target.get('started_at'))
+    if start_dt is None or not any(ts is not None for _, ts, _ in parsed):
+        return []
+    end_dt = _parse_ts(target.get('completed_at'))
+    prev_ran = next((s for s in reversed(steps[:idx])
+                     if _parse_ts(s.get('completed_at')) or _parse_ts(s.get('started_at'))),
+                    None)
+    next_ran = next((s for s in steps[idx + 1:] if _parse_ts(s.get('started_at'))), None)
+    next_start = _parse_ts(next_ran.get('started_at')) if next_ran else None
+    if end_dt is not None:
+        if end_dt.microsecond == 0:
+            upper, strict_upper = end_dt + timedelta(seconds=1), True
+        else:
+            upper, strict_upper = end_dt, False
+    elif next_start is not None:
+        upper, strict_upper = next_start + timedelta(seconds=1), True
+    else:
+        upper, strict_upper = None, False
+    window = [i for i, (_, ts, _) in enumerate(parsed)
+              if ts is not None and ts >= start_dt
+              and (upper is None or (ts < upper if strict_upper else ts <= upper))]
+    if not window:
+        return []
+    start_sec_end = start_dt.replace(microsecond=0) + timedelta(seconds=1)
+    prev_end = (_parse_ts(prev_ran.get('completed_at')) or _parse_ts(prev_ran.get('started_at'))
+                if prev_ran else None)
+    prev_name = (prev_ran.get('name') or '').strip() if prev_ran else ''
+    prev_overlaps = prev_ran is not None and _boundary_overlaps(prev_end, start_dt)
+    prev_passing_names = [
+        (s.get('name') or '').strip() for s in steps[:idx]
+        if s.get('conclusion') not in FAILED_CONCLUSIONS
+        and _boundary_overlaps(_parse_ts(s.get('completed_at')) or _parse_ts(s.get('started_at')),
+                               start_dt)
+    ]
+    prev_passing = bool(prev_passing_names)
+    next_name = (next_ran.get('name') or '').strip() if next_ran else ''
+    next_overlaps = next_ran is not None and (end_dt is None
+                                              or _boundary_overlaps(end_dt, next_start))
+    next_passing_names = [
+        (s.get('name') or '').strip() for s in steps[idx + 1:]
+        if s.get('conclusion') not in FAILED_CONCLUSIONS
+        and (ns := _parse_ts(s.get('started_at'))) is not None
+        and _boundary_overlaps(next_start if end_dt is None else end_dt, ns)
+    ] if next_overlaps else []
+    next_passing = bool(next_passing_names)
+    start_anchored = False
+    if prev_overlaps:
+        first_error = next((pos for pos, i in enumerate(window)
+                            if parsed[i][2].startswith('##[error]')), len(window))
+        groups = [(pos, label) for pos, i in enumerate(window)
+                  if parsed[i][1] < start_sec_end
+                  and (label := _group_label(parsed[i][2])) is not None]
+        cut = None
+        matching = [pos for pos, label in groups
+                    if pos < first_error and _matches_step_group(label, target_name)]
+        if matching:
+            same_name_prev = sum(
+                1 for s in steps[:idx]
+                if _same_second(_parse_ts(s.get('started_at')), start_dt)
+                and _matches_step_group((s.get('name') or '').strip(), target_name)
+            )
+            same_name_next = (
+                sum(1 for s in steps[idx + 1:]
+                    if s.get('conclusion') not in FAILED_CONCLUSIONS
+                    and _same_second(_parse_ts(s.get('started_at')), start_dt)
+                    and _matches_step_group((s.get('name') or '').strip(), target_name))
+                if next_passing and first_error == len(window) else 0
+            )
+            if len(matching) > same_name_prev + same_name_next:
+                cut, start_anchored = matching[same_name_prev], True
+        if cut is None and groups:
+            run_groups = [
+                pos for pos, label in groups
+                if pos < first_error and label.startswith('Run ')
+                and not _matches_step_group(label, prev_name)
+                and not any(_matches_step_group(label, name) for name in prev_passing_names)
+                and not _matches_step_group(label, next_name)
+                and not any(_matches_step_group(label, name) for name in next_passing_names)
+            ]
+            if run_groups and (first_error < len(window)
+                               or any(parsed[i][1] >= start_sec_end for i in window)):
+                cut = run_groups[-1]
+        if cut is not None:
+            window = window[cut:]
+    end_sec_start = end_dt.replace(microsecond=0) if end_dt is not None else None
+    seen_error = False
+    for pos, i in enumerate(window):
+        _, ts, text = parsed[i]
+        if end_sec_start is None or ts >= end_sec_start:
+            if _is_cleanup_line(text, target_name):
+                window = window[:pos]
+                break
+            if next_overlaps and (label := _group_label(text)) is not None:
+                is_next_group = (
+                    not _matches_step_group(label, target_name)
+                    and (_matches_step_group(label, next_name)
+                         or (next_name.startswith('Post ') and label.startswith('Post ')
+                             and not target_name.startswith('Post ')))
+                )
+                if is_next_group or (pos > 0 and seen_error):
+                    window = window[:pos]
+                    break
+        if text.startswith('##[error]'):
+            seen_error = True
+    if not window:
+        return []
+    if not start_anchored and (prev_passing or next_passing):
+        end_overlap = (end_dt or next_start).replace(microsecond=0) if next_passing else None
+        if not _window_has_confirmed_line(
+            parsed, window, target_name, prev_passing_names, next_passing_names,
+            prev_passing, start_sec_end, end_overlap,
+        ):
+            return []
+    return window
+
+
+def _step_group_indices(parsed, steps, idx):
+    """Fallback for ``_step_window_indices`` when timestamps are absent: find the
+    ``##[group]`` header matching ``steps[idx]['name']`` up to the next step or cleanup marker."""
+    target_name = (steps[idx].get('name') or '').strip()
+    if not target_name:
+        return []
+    skip = sum(1 for s in steps[:idx] if (s.get('name') or '').strip() == target_name)
+    start_i = None
+    for i, (_, _, text) in enumerate(parsed):
+        if _matches_step_group(_group_label(text), target_name):
+            if skip == 0:
+                start_i = i
+                break
+            skip -= 1
+    if start_i is None:
+        return []
+    later_names = [(s.get('name') or '').strip() for s in steps[idx + 1:]
+                   if (s.get('name') or '').strip()]
+    seen_error = False
+    end_i = len(parsed)
+    for i in range(start_i + 1, len(parsed)):
+        text = parsed[i][2]
+        if _is_cleanup_line(text, target_name):
+            end_i = i
+            break
+        if (label := _group_label(text)) is not None:
+            if (any(_matches_step_group(label, name) for name in later_names)
+                    or (seen_error and label.startswith('Run '))):
+                end_i = i
+                break
+        if text.startswith('##[error]'):
+            seen_error = True
+    return list(range(start_i, end_i))
+
+
+def extract_failed_step_log(log, job):
+    """The slice of ``log`` (a single GitHub Actions job's plain-text REST log) that belongs to
+    the failed step(s) of ``job`` (``CI.job_details``), in order (#1109). Empty when ``job`` is
+    not a completed failed job, has no failed step in its metadata, or none of its failed steps
+    has lines in ``log``."""
+    if not log or not isinstance(job, dict):
+        return ''
+    if job.get('status') != 'completed' or job.get('conclusion') not in FAILED_CONCLUSIONS:
+        return ''
+    steps = [s for s in (job.get('steps') or ()) if isinstance(s, dict)]
+    steps = [s for _, s in sorted(
+        enumerate(steps),
+        key=lambda item: (item[1]['number'] if isinstance(item[1].get('number'), int) else item[0],
+                          item[0]),
+    )]
+    failed_indices = [i for i, s in enumerate(steps) if s.get('conclusion') in FAILED_CONCLUSIONS]
+    if not failed_indices:
+        return ''
+    parsed = _parse_rest_log(log)
+    has_ts = any(ts is not None for _, ts, _ in parsed)
+    chosen, seen = [], set()
+    for idx in failed_indices:
+        if has_ts and _parse_ts(steps[idx].get('started_at')) is not None:
+            indices = _step_window_indices(parsed, steps, idx)
+        else:
+            indices = _step_group_indices(parsed, steps, idx)
+        for i in indices:
+            if i not in seen:
+                seen.add(i)
+                chosen.append(i)
+    chosen.sort()
+    return '\n'.join(parsed[i][0] for i in chosen)
+
+
+def rest_failed_step_lines(log, job, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CHARS):
+    """The failed step lines extracted from the REST job log ``log`` using ``job`` metadata
+    (#1109), passed through ``failed_step_lines`` with the same selection and limits."""
+    return failed_step_lines(extract_failed_step_log(log, job),
+                             max_lines=max_lines, max_chars=max_chars)
 
 
 def _last_lines(lines, max_lines, max_chars):

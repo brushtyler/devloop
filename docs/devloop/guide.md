@@ -2469,11 +2469,12 @@ be read it says so. The escalation records the head and the label the PR resumes
 
 #### CI failures without the log of the failed step
 
-A job can fail while other jobs of its run are still in progress: GitHub gives the log of the
-failed job reliably only once the run is complete, and read before it comes back empty, or `gh`
-cannot read it (#1055). A `ci` finding without those lines leaves the implementer nothing to
-diagnose, so the dispatcher never sends one: while the log of the failed step of a failed job
-is empty or cannot be read, the finding waits, and each tick reads the logs again, without
+A job can fail while other jobs of its run are still in progress, or `gh run view --job
+--log-failed` can return no lines even after the run completes: for a completed failed job the
+dispatcher falls back to the single-job REST log endpoint and extracts the failed step using the
+job's metadata (#1109). A `ci` finding without those lines leaves the implementer nothing to
+diagnose, so the dispatcher never sends one (#1055): while the log of the failed step of a failed job
+is empty or cannot be read from either source, the finding waits, and each tick reads the logs again, without
 holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from the first read
 without them for that head and that attempt of the run (the `run_attempt` GitHub gives the
 failed job), also when another job of the same attempt fails later without its log; a re-run
