@@ -39,7 +39,9 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       format_preflight_references, format_previous_rounds,
                       format_readiness_decisions, format_round_grants, format_supervisor_notes, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
-from .github import GitHubError, GitHubUncertain, LogUnreadable, infrastructure_reason, job_id
+from .github import (FAILED_CONCLUSIONS, GitHubError, GitHubUncertain, LogUnreadable,
+                     infrastructure_reason, job_id)
+from .grade import conflict_text, receipt_grade
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .journal import JournalError, pick_ci_log_wait
 from .hoststep import format_step, render_step
@@ -48,8 +50,8 @@ from .operatorstep import format_step as format_operator_step
 from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
-from .localtests import (RUN_TESTS_LOG, failed_modules, failed_step_lines, select_modules,
-                         suite_summary)
+from .localtests import (RUN_TESTS_LOG, extract_failed_step_log, failed_modules,
+                         failed_step_lines, select_modules, suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
@@ -861,11 +863,20 @@ class ActionsMixin:
         agent = cfg.agent(key)
         if why != 'default':
             self.log(f'  implementer {key} ({why})')
+        # ADR 0010, Q10-5 (#1103): work grade of the issue at takeover (label, preflight or
+        # default, with section 5.3 exceptions). Incompatible grade labels escalate as
+        # ``configuration`` before taking over.
+        grade_decision = self._issue_grade(issue, readiness)
+        if grade_decision.conflict:
+            return self._escalate(
+                number, conflict_text(grade_decision.conflict, pr=False, language=cfg.language),
+                remove=[lb.ready], cls='configuration')
+        grade_record = grade_decision.to_record()
         if self.ledger is not None:
             # The request as the implementer gets it, at the takeover (#133): not necessarily
             # the text at the time of the label.
             self.ledger.request(number, title=issue['title'], body=issue.get('body') or '',
-                                implementer=key,
+                                implementer=key, grade=grade_record,
                                 labeled=ready_approval(issue['labeled'], lb.ready,
                                                        issue['admitters']),
                                 comments=_trusted_comments(issue.get('comments') or [],
@@ -950,7 +961,7 @@ class ActionsMixin:
             result, failure, used, tested, local = self._write_turn(
                 agent, prompt, 'implement', path, f'issue-{number}-implement',
                 where=(number, 'implement'), base_check=True,
-                **({'visual': visual} if visual else {}))
+                **({'visual': visual} if visual else {}), grade=grade_record)
         except (AgentError, BudgetRefused) as exc:
             # A turn the budget refused (#411) keeps its input too: the escalation that the
             # supervisor may answer with an extension is bound to it, as a retry is.
@@ -1001,7 +1012,7 @@ class ActionsMixin:
             {'conclave': decision, 'checked': [branch_base],
              'operator_step': result.get('operator_step') or '',
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
-                                    generated, chosen_from, visual=recorded)},
+                                    generated, chosen_from, visual=recorded, grade=grade_record)},
             replace=True)
         # Nothing produced with a vetoed resolution is published (#142): checked again before
         # a second attempt of the push, and before the push a retry repeats (#645).
@@ -1041,7 +1052,7 @@ class ActionsMixin:
         return True, ''
 
     def _pr_request(self, number, agent, used, result, local, decision, attempt, generated,
-                    chosen_from='', visual=None):
+                    chosen_from='', visual=None, grade=None):
         """The PR of the implementation of issue ``number``, with the marker and the body of its
         turn: ``{title, body, attempt}`` (``attempt``: the id of the attempt to bind the PR to,
         or None), all JSON, for ``_publish_pr`` after the push. ``chosen_from``: the source of
@@ -1070,6 +1081,9 @@ class ActionsMixin:
         if chosen_from:
             # Informative only (ADR 0012, P12-1): no receipt nor approval depends on it.
             meta[CHOICE_FIELD] = choice_record(chosen_from)
+        if grade is not None:
+            # ADR 0010, §5.5 (Q10-5, #1103): grade assigned to the implementer at takeover.
+            meta['grade'] = grade
         # The set of reviewers chosen on the issue passes to the PR when it opens (ADR 0012,
         # P12-3): its rounds choose their reviewers among it, until a choice on the PR.
         reviewers = self._issue_reviewer_set(number)
@@ -1138,6 +1152,8 @@ class ActionsMixin:
         return receipt, paths
 
     def _do_ci_failed(self, pr):
+        if self._pr_grade_conflict(pr, [self.cfg.labels.review]):
+            return
         receipt, paths = self._current_receipt(pr)
         if receipt is None:
             return
@@ -1525,17 +1541,70 @@ class ActionsMixin:
         of the host, the names of the parameters in place of those the redactor knows (#583)."""
         return without_host_details(str(exc), getattr(self.identities, 'redactor', None))
 
+    def _redact_step_log(self, log):
+        """Redact known host details from a CI step log when a redactor is configured (#583,
+        #1109), before ``failed_step_lines`` enforces its character limit."""
+        redactor = getattr(self.identities, 'redactor', None)
+        if redactor is None or not log:
+            return log
+        return redactor.redact_text(log)
+
+    def _failed_step_rest(self, check, job):
+        """Fallback for ``_failed_step`` (#1109): when ``job`` is a completed failed job, read
+        its plain-text log via REST and extract the failed step using ``job_details``. Returns
+        ``(lines, error)``: ``lines`` is the list of lines extracted (possibly empty), ``error``
+        is the ``GitHubError`` if reading metadata or the REST log failed (None otherwise)."""
+        try:
+            details = self.gh.job_details(job)
+        except GitHubError as exc:
+            self.log(f'  the metadata of job {job} cannot be read for the REST log '
+                     f'(job {check.get("name")}): {exc}')
+            return [], exc
+        if (not isinstance(details, dict) or details.get('status') != 'completed'
+                or details.get('conclusion') not in FAILED_CONCLUSIONS):
+            return [], None
+        try:
+            rest_log = self.gh.job_rest_log(job)
+        except GitHubError as exc:
+            self.log(f'  the REST log of job {job} cannot be read (job '
+                     f'{check.get("name")}): {exc}')
+            return [], exc
+        step_log = extract_failed_step_log(rest_log, details)
+        lines = failed_step_lines(self._redact_step_log(step_log))
+        if lines:
+            self.log(f'  the failed step of job {check.get("name")} (job {job}) was read via '
+                     'the REST job log')
+        return lines, None
+
     def _failed_step(self, check, job):
         """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
         last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
-        the details of the host; the run.log has the whole reason."""
+        the details of the host; the run.log has the whole reason. When the primary read
+        (``gh run view --job --log-failed``) fails or returns no lines for a completed failed
+        job, falls back to the single-job REST log endpoint using ``job_details`` (#1109)."""
+        primary_error = None
         try:
             log = self.gh.failed_log(check['run_id'], max_lines=None, job_id=job)
         except GitHubError as exc:
             self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
                      f'{check.get("name")}): {exc}')
-            return {'unreadable': self._public_reason(exc)}
-        return {'lines': failed_step_lines(log)}
+            primary_error = exc
+            lines = []
+        else:
+            lines = failed_step_lines(self._redact_step_log(log))
+        if lines:
+            return {'lines': lines}
+        rest_lines, rest_error = self._failed_step_rest(check, job)
+        if rest_lines:
+            return {'lines': rest_lines}
+        if primary_error is not None and rest_error is not None:
+            return {'unreadable': f'{self._public_reason(primary_error)}; '
+                                  f'{self._public_reason(rest_error)}'}
+        if primary_error is not None:
+            return {'unreadable': self._public_reason(primary_error)}
+        if rest_error is not None:
+            return {'unreadable': self._public_reason(rest_error)}
+        return {'lines': []}
 
     def _cited_logs(self, requests):
         """The section of a requested fix's prompt with the logs of the GitHub Actions runs and
@@ -1726,6 +1795,8 @@ class ActionsMixin:
         of these only because the base advanced records ``resync`` again (#458,
         ``carried_resync``), so that it does not count under the same condition."""
         cfg = self.cfg
+        if self._pr_grade_conflict(pr, [cfg.labels.review]):
+            return
         receipt, paths = self._current_receipt(pr)
         if receipt is None:
             return
@@ -2026,7 +2097,8 @@ class ActionsMixin:
                         return self._turn(Models(cfg.agent(key)), 'review', text, 'review',
                                           copy, label, admitted(key),
                                           where=(pr.number, 'review', round_no),
-                                          instructions=BaseInstructions(), **extra, **visual_)
+                                          instructions=BaseInstructions(),
+                                          grade=receipt_grade(receipt), **extra, **visual_)
 
                     label = f'pr-{pr.number}-review'
                     if comparison is None:
@@ -2300,6 +2372,8 @@ class ActionsMixin:
                 remove=[lb.changes], cls='configuration')
         if self._changed_implementer_refused(pr, key, [lb.changes]):
             return
+        if self._pr_grade_conflict(pr, [lb.changes]):
+            return
         agent = cfg.agent(key)
         issue, _ = self._issue_context(pr.issue)
         try:
@@ -2348,13 +2422,15 @@ class ActionsMixin:
                              conclave=resolution, **self._fix_operator_values(issue, pr))
         # One register for the fix's turns, local tests and sync (#355).
         where = self._fix_where(pr.number, latest['round'])
+        grade_record = self._pr_grade_record(pr, issue_comments=issue['thread'])
         # The instruction files of the base, not those of the PR (#759).
         result, failure, used, tested, local = self._write_turn(
             agent, prompt, 'fix', path, f'pr-{pr.number}-fix-r{latest["round"]}', where=where,
-            base_check=True, instructions=True, **({'visual': visual} if visual else {}))
+            base_check=True, instructions=True, **({'visual': visual} if visual else {}),
+            grade=grade_record)
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
-                          merged=merged, conclave=decision, where=where)
+                          merged=merged, conclave=decision, where=where, grade=grade_record)
 
     def _pr_conditional(self, pr, issue, path, step, remove):
         """The selection of the conditional instructions of the turn of ``step`` on ``pr``
@@ -2534,7 +2610,7 @@ class ActionsMixin:
         return head, {'base': target, 'head': head, 'from': previous}
 
     def _publish_fix(self, pr, agent, name, path, turn, since, round_no, remove, extra=None,
-                     merged=None, conclave=None, where=None):
+                     merged=None, conclave=None, where=None, grade=None):
         """Publish the outcome of a fix ``turn`` (``_write_turn``'s result) in worktree
         ``path``: escalate a blocked agent or failing tests (removing ``remove``), otherwise
         commit and push the changes made since commit ``since``, record the fix of round
@@ -2595,7 +2671,7 @@ class ActionsMixin:
 
         def record(commit):
             return self._fix_record(agent, commit, result, used, local, round_no, extra, merged,
-                                    conclave, where, generated, previous)
+                                    conclave, where, generated, previous, grade=grade)
 
         if not (changes or merged):
             head = self.ws.head(path)
@@ -2624,17 +2700,21 @@ class ActionsMixin:
         return self._push_step(candidate, auth=auth)
 
     def _fix_record(self, agent, commit, result, used, local, round_no, extra, merged, conclave,
-                    where, generated, previous=None):
+                    where, generated, previous=None, grade=None):
         """The record of the fix of round ``round_no`` at ``commit``: what
         ``_publish_fix_record`` publishes, all JSON (#645): ``body``, the comment of the record;
         ``merged``, the merge of the base made before the turn, ``register``, the fix
         register of ``where`` (#355) its ``sync`` event goes to, and ``declared``, the
         declarations of the fix for the description of the PR (#875,
         ``_rewrite_declarations``). ``previous``: the declarations that held before the fix
-        (``render_fix``)."""
+        (``render_fix``). ``grade``: the PR work grade decided for the fix (ADR 0010, §5.2,
+        §5.5, #1103), persisted in the ``fix`` marker so monotonic recovery does not depend on
+        the optional ledger."""
         fix = dict(result, head_sha=commit,
                    profile=self._profile(agent.key, 'write', used), local_tests=local,
                    **skipped_models(used), **(extra or {}))
+        if grade is not None:
+            fix['grade'] = grade
         if merged:
             fix['base_merge'] = dict(merged, branch=self.cfg.base_branch)
         if generated:
@@ -2764,6 +2844,8 @@ class ActionsMixin:
                 remove=remove, cls='configuration')
         if self._changed_implementer_refused(pr, key, remove):
             return
+        if self._pr_grade_conflict(pr, remove):
+            return
         agent = cfg.agent(key)
         requests = pr.fix_requests
         findings = (open_findings(pr.reviews, pr.closures) if lb.changes in pr.labels else [])
@@ -2815,12 +2897,13 @@ class ActionsMixin:
                              **self._fix_operator_values(issue, pr, requests,
                                                          pr.answered_requests))
         where = self._fix_where(pr.number, round_no)
+        grade_record = self._pr_grade_record(pr, issue_comments=issue['thread'])
         turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
                                 where=where, base_check=True, instructions=True,
-                                **({'visual': visual} if visual else {}))
+                                **({'visual': visual} if visual else {}), grade=grade_record)
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,
                           remove=remove, extra={'requests': requests, 'from': pr.head_sha},
-                          merged=merged, conclave=decision, where=where)
+                          merged=merged, conclave=decision, where=where, grade=grade_record)
 
     def _sync_rounds_note(self, pr, conflicts, fix):
         """What the comment of a sync of ``pr`` says of the next review (#289): with
@@ -2883,6 +2966,8 @@ class ActionsMixin:
                 remove=remove, cls='configuration')
         if self._changed_implementer_refused(pr, key, remove):
             return
+        if self._pr_grade_conflict(pr, remove):
+            return
         agent = cfg.agent(key)
         issue, _ = self._issue_context(pr.issue)
         name = f'pr-{pr.number}'
@@ -2906,6 +2991,7 @@ class ActionsMixin:
         listed = _format_conflicts((f, self.ws.base_commits(path, f)) for f in files)
         message = f'Merge {base} into {pr.head_ref}'
         tested = None
+        grade_record = None
         if files:
             message += '\n\nConflicts resolved in:\n' + '\n'.join(f'- {f}' for f in files)
 
@@ -2941,11 +3027,12 @@ class ActionsMixin:
                                issue_title=issue['title'], issue_body=issue.get('body') or '',
                                base_branch=cfg.base_branch, conflicts=listed,
                                test_cmd=cfg.test_cmd, language=cfg.language)
+            grade_record = self._pr_grade_record(pr, issue_comments=issue['thread'])
             try:
                 # The instruction files of the base, not those of the PR (#759).
                 result, failure, used, tested, _ = self._write_turn(
                     agent, prompt, 'sync', path, f'pr-{pr.number}-sync',
-                    where=(pr.number, 'sync'), instructions=True)
+                    where=(pr.number, 'sync'), instructions=True, grade=grade_record)
             except AgentError as exc:
                 # An agent that could not start, even after its retry (#218), is a failure of
                 # the tool, not a conflict to resolve: ``tool_failure`` prevails.
@@ -2991,14 +3078,14 @@ class ActionsMixin:
         restored = self.ws.restored_files(path, pr.head_sha, head) if files else []
         record = self._sync_record(pr, agent, target, head, files, listed,
                                    (result, used) if files else (None, None), fix_remove,
-                                   restored=restored)
+                                   restored=restored, grade=grade_record)
         return self._push_step(PendingPush('sync', pr.number, {'head': pr.head_sha}, name,
                                            str(path), head, pr.head_ref, agent.key,
                                            {'record': record, 'checked': [target],
                                             'remove': list(remove)}), auth=auth)
 
     def _sync_record(self, pr, agent, target, head, files, listed, turn, fix_remove,
-                     restored=()):
+                     restored=(), grade=None):
         """The record of the sync of ``pr``: the merge of ``target`` into its branch, new head
         ``head``, with the conflicts in ``files`` (``listed``) that the agent's ``turn``
         (``(result, used)``) resolved, and the files the base removed that the resolution keeps
@@ -3026,10 +3113,13 @@ class ActionsMixin:
             # Who resolved the conflicts wrote code on the PR: the marker keeps its profile,
             # so a later change of configuration cannot make it a reviewer of its own code.
             # ``from``: the head it synced, which a fix waiting for it recognizes (#250).
-            record['body'] = publishable(self.runner.header(used) + text, 'sync',
-                                         {'head_sha': head, 'from': pr.head_sha,
-                                          'profile': self._profile(agent.key, 'write', used),
-                                          **skipped_models(used), **generated_record(kept)})
+            # ``grade``: the PR work grade decided for the sync (ADR 0010, §5.2, §5.5, #1103).
+            payload = {'head_sha': head, 'from': pr.head_sha,
+                       'profile': self._profile(agent.key, 'write', used),
+                       **skipped_models(used), **generated_record(kept)}
+            if grade is not None:
+                payload['grade'] = grade
+            record['body'] = publishable(self.runner.header(used) + text, 'sync', payload)
         else:
             # A sync without an agent is an event, not a turn (#133).
             record['event'] = {'base': target, 'head': head, 'previous_head': pr.head_sha}

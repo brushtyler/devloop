@@ -953,6 +953,25 @@ already does what the issue asks, when you find one. The references are informat
 never a gap and do not change `ready`. Use `[]` when there is none.
 
 """
+_GRADE_PREFLIGHT = """\
+## Work grade and security
+
+Classify the work the issue asks for in `grade` (ADR 0010, section 5.2), explain why in
+`grade_reason`, and declare in `security` whether the issue has security implications:
+
+- `small`: small, localized, straightforward change (comparable to at most ~40 changed lines
+  across at most 3 files), with no security implications, no trust-policy impact, and no
+  sensitive or operator-only paths;
+- `normal`: ordinary feature, bugfix or change (use `normal` when in doubt);
+- `large`: broad, complex, cross-cutting or high-risk work (comparable to more than ~400
+  changed lines or more than 15 files, or significant architectural or concurrency complexity).
+
+Set `security: true` when the issue has security implications (authentication, authorization,
+permissions, credentials, tokens, sandboxing, untrusted input handling, access control,
+cryptography, secrets or vulnerabilities); otherwise `false`. When `security` is `true` or
+`trust_policy` is other than `none`, devloop enforces at least `normal` regardless of `grade`.
+
+"""
 
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
@@ -1221,6 +1240,16 @@ SINCE_R4 = {
                  '$language.\n',
                  'Write `description`, `proposed_default`, `split`, `trust_policy_reason` and '
                  '`references` in\n$language.\n'),
+        # #1103 (ADR 0010, Q10-5): work grade, grade_reason and security indicator.
+        ('Use `[]` when there is none.\n\n', _GRADE_PREFLIGHT),
+        ('- `references`: the references for the implementer, as above, or `[]`.\n',
+         '- `grade`: `small`, `normal` or `large`, as above.\n'
+         '- `grade_reason`: concise reason for the chosen `grade`.\n'
+         '- `security`: `true` if the issue has security implications, otherwise `false`.\n'),
+        Replaced('Write `description`, `proposed_default`, `split`, `trust_policy_reason` and '
+                 '`references` in\n$language.\n',
+                 'Write `description`, `proposed_default`, `split`, `trust_policy_reason`, '
+                 '`references` and\n`grade_reason` in $language.\n'),
     ),
     'sync': (
         # #759

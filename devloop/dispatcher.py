@@ -269,6 +269,7 @@ from .waits import Episodes, WaitsMixin
 from .generated import changed_by_tests, generated_files
 from .github import (GitHubError, GitHubNotFound, GitHubDuplicate, GitHubUncertain, author_login,
                      dropped_block)
+from .grade import GRADE_LABEL_COLORS
 from .i18n import ENGLISH, Catalog
 from .journal import TEXTS as JOURNAL_TEXTS
 from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlocked, blocked_text,
@@ -361,6 +362,10 @@ TEXTS = Catalog(
         'label_priority_high': 'devloop: high priority, starts before the other ready issues',
         'label_priority_normal': 'devloop: normal priority (implicit)',
         'label_priority_low': 'devloop: low priority, starts after the other ready issues',
+        'label_grade_small': ('devloop: small work grade (overrides preflight and diff, subject '
+                              'to §5.3 exceptions)'),
+        'label_grade_normal': 'devloop: normal work grade (overrides preflight and diff)',
+        'label_grade_large': 'devloop: large work grade (overrides preflight and diff)',
         'field_pr': 'PR',
         'field_base': 'base commit',
         'field_head': 'head',
@@ -637,6 +642,10 @@ TEXTS = Catalog(
         'label_priority_high': 'devloop: priorità alta, parte prima delle altre issue pronte',
         'label_priority_normal': 'devloop: priorità normale (implicita)',
         'label_priority_low': 'devloop: priorità bassa, parte dopo le altre issue pronte',
+        'label_grade_small': ('devloop: grado piccolo (prevale su preflight e diff, salve le '
+                              'eccezioni §5.3)'),
+        'label_grade_normal': 'devloop: grado normale (prevale su preflight e diff)',
+        'label_grade_large': 'devloop: grado grande (prevale su preflight e diff)',
         'field_pr': 'PR',
         'field_base': 'commit di base',
         'field_head': 'head',
@@ -2197,7 +2206,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                            title=raw['title'], body=raw.get('body', ''),
                            labels=label_names(raw['labels']), meta=meta or {},
                            merge_state=self.gh.merge_state(raw),
-                           mergeable=raw.get('mergeable'), merge_status=raw.get('mergeStateStatus'))
+                           mergeable=raw.get('mergeable'), merge_status=raw.get('mergeStateStatus'),
+                           author=author or '')
 
     def choice_lines(self, snap, reviews):
         """The lines of ``status`` with the implementer and the reviewers in effect of each
@@ -3940,7 +3950,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Whether ``login`` signs as the dispatcher, as its other records do."""
         return self._wrote(login, DISPATCHER)
 
-    def _open_turn(self, where, candidate, mode, label, role=None):
+    def _open_turn(self, where, candidate, mode, label, role=None, grade=None):
         """The ledger record of a turn about to start, or None without a ledger. A failed write
         raises ``GitHubError``: the turn does not start. ``where``: ``(number, kind)``, with the
         round of a review turn (#325) or the ``FixRegister`` of a fix turn (#355) after them.
@@ -3979,7 +3989,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 fallback_for=model_name(candidate.kind, candidate.fallback_for), label=label,
                 round_no=place[0] if place and fix is None else None, register=fix,
                 issue=issue, repo=self.cfg.repo, attempt=self._turn_attempt(number, issue, kind),
-                reserve=reserve, measure=budget.enabled, **({'role': role} if role else {}))
+                reserve=reserve, measure=budget.enabled, **({'role': role} if role else {}),
+                **({'grade': grade} if grade is not None else {}))
         except BudgetRefused as exc:
             self.log(f'  turn refused on #{number}: not covered by the budget envelope '
                      f'({exc.category})')
@@ -4909,7 +4920,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 self.log(f'  {candidate.key}: quota group {group} not forgotten: {error}')
 
     def _turn(self, models, mode, prompt, schema, path, label, allowed=None, where=None,
-              note=None, role=None, attempt=1, instructions=None, visual=None):
+              note=None, role=None, attempt=1, instructions=None, visual=None, grade=None):
         """Run one agent turn on the first of ``models`` (``Models``) that is available, and
         return its output and the agent configuration it ran with.
 
@@ -5019,7 +5030,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             # changed one of ``[prepare] inputs``.
             with keep_refusal():
                 self._prepare(path, where, attempt)
-                entry = self._open_turn(where, candidate, mode, label + suffix, role)
+                entry = self._open_turn(where, candidate, mode, label + suffix, role, grade=grade)
             try:
                 with keep_refusal(), self._base_instructions(path, instructions), \
                         self._visual_images(path, visual, candidate) as (section, images):
@@ -5212,7 +5223,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return missing
 
     def _write_turn(self, agent, prompt, schema, path, label, where=None, base_check=False,
-                    instructions=False, visual=None):
+                    instructions=False, visual=None, grade=None):
         """Run a writing agent, then the local tests (``_verify``); retry with the failures.
         With ``base_check`` (an implementation or a fix, #459) a failure whose failed tests all
         fail on the base commit of the branch too is not retried: the reason to escalate is then
@@ -5262,7 +5273,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 result, used = self._turn(models, 'write', text, schema, path,
                                           f'{label}-{attempt + 1}', where=where,
                                           attempt=attempt + 1, instructions=own,
-                                          **({'visual': visual} if visual else {}))
+                                          **({'visual': visual} if visual else {}),
+                                          grade=grade)
             except AgentError as exc:
                 if keep and exc.timed_out:
                     self._keep_timed_out(exc, path, start, label)
@@ -5873,6 +5885,8 @@ def ensure_labels(gh: Tracker, labels, review_policy=None, language=ENGLISH, cfg
         if review_policy.zero_enabled():
             gh.ensure_label(review_policy.zero_label, ZERO_LABEL_COLOR, t('label_zero'))
     for name, color in PRIORITY_LABEL_COLORS.items():
+        gh.ensure_label(name, color, t('label_' + name.replace(':', '_')))
+    for name, color in GRADE_LABEL_COLORS.items():
         gh.ensure_label(name, color, t('label_' + name.replace(':', '_')))
     if cfg is not None:
         stale = agentlabels.ensure(gh, cfg, language)

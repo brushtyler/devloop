@@ -26,6 +26,8 @@ from .context import _describe_bases, _open_findings_reason
 from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merge_command
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
+from .grade import (GRADE_LABELS, conflict_text, grade_reason, issue_grade, label_grade,
+                    pr_grade, recorded_grade)
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -835,6 +837,87 @@ class MergeMixin:
                  names=', '.join(f'`{item}`' for item in items),
                  sha=items[0][:12] if items else '')
 
+    # Work grade (ADR 0010, Q10-5, #1103) ------------------------------------
+    def _issue_preflight(self, number, comments=None):
+        """The latest valid readiness check record on issue ``number``, or None."""
+        if not number:
+            return None
+        listed = self.gh.issue_comments(number) if comments is None else comments
+        records = self._preflight_records(listed)
+        return records[-1][1] if records else None
+
+    def _issue_grade(self, issue, readiness=None):
+        """Work grade of ``issue`` at takeover (ADR 0010, §5.2, §5.3, D-G)."""
+        preflight = readiness['record'] if readiness is not None else None
+        return issue_grade(preflight=preflight, labels=issue.get('labels') or [],
+                           labeled_events=issue.get('labeled') or (),
+                           admitters=issue.get('admitters') or self.cfg.trusted_users,
+                           default_level=self.cfg.review_policy.default_level)
+
+    def _pr_admitters(self, pr):
+        """Logins whose ``grade:*`` labels count on ``pr`` (ADR 0010, D-G): trusted users, and
+        the supervisor when the PR's author is a trusted user or a devloop app."""
+        return self._admitters(pr.author) if pr.author else set(self.cfg.trusted_users)
+
+    def _pr_grade_labels(self, pr, labels=None):
+        """``(present, events, admitters)`` for reading ``grade:*`` labels on ``pr``:
+        ``labeled_events`` is read from GitHub only when at least one ``grade:*`` label is
+        present."""
+        present = label_names(pr.labels if labels is None else labels)
+        events = self.gh.labeled_events(pr.number) if present & set(GRADE_LABELS) else ()
+        return present, events, self._pr_admitters(pr)
+
+    def _pr_grade_conflict(self, pr, remove, labels=None):
+        """Whether ``pr`` has incompatible admitted ``grade:*`` labels (ADR 0010, §5.2): if so,
+        escalate as ``configuration``, removing ``remove``, and return True."""
+        present = label_names(pr.labels if labels is None else labels)
+        if len(present & set(GRADE_LABELS)) < 2:
+            return False
+        _, _, _, conflict = label_grade(present, self.gh.labeled_events(pr.number),
+                                        self._pr_admitters(pr))
+        if not conflict:
+            return False
+        self._escalate(pr.number, conflict_text(conflict, pr=True, language=self.cfg.language),
+                       remove=remove, cls='configuration')
+        return True
+
+    def _diff_numstat(self, base, head):
+        """Line statistics of ``base...head`` from the workspace, or None if unavailable."""
+        fn = getattr(self.ws, 'diff_numstat', None)
+        return fn(base, head) if fn is not None else None
+
+    def _pr_grade(self, pr, *, base, head, changes, level, reviews=None, issue_comments=None,
+                  labels=None):
+        """Compute the work grade of ``pr`` at ``head`` (ADR 0010, §5.2, §5.3, D-F, D-G)."""
+        all_reviews = pr.reviews if reviews is None else reviews
+        records = all_reviews + pr.policy + pr.fixes + pr.syncs
+        present, events, admitters = self._pr_grade_labels(pr, labels)
+        return pr_grade(changes=changes, numstat=self._diff_numstat(base, head), level=level,
+                        merge_policy=self.cfg.merge,
+                        extra_trust_paths=self.cfg.delegations.merge_trust_paths,
+                        reviews=all_reviews,
+                        preflight=self._issue_preflight(pr.issue, issue_comments),
+                        labels=present, labeled_events=events, admitters=admitters,
+                        previous_grade=recorded_grade(records))
+
+    def _pr_grade_record(self, pr, *, issue_comments=None):
+        """Grade record of ``pr`` for a fix or sync turn (ADR 0010, §5.5), computed from its
+        current diff, review level, §5.3 exceptions and acquired grade."""
+        policy = self.cfg.review_policy
+        base, head, changes = self.ws.review_diff(pr.head_ref)
+        records = pr.reviews + pr.policy
+        zero = (self.gh.label_events(pr.number, policy.zero_label) if policy.zero_enabled()
+                else [])
+        rec = evaluate(policy, pr=pr.number, base=base, head=head, changes=changes,
+                       labelers=self.gh.labelers(pr.number, policy.label),
+                       trusted_users=self.cfg.trusted_users,
+                       previous_level=recorded_level(records),
+                       select=lambda level: [], zero_events=zero,
+                       refused=zero_refused(records))
+        decision = self._pr_grade(pr, base=base, head=head, changes=changes, level=rec['level'],
+                                  issue_comments=issue_comments)
+        return None if decision.conflict else decision.to_record()
+
     # Review policy -----------------------------------------------------------
     def _receipt(self, pr):
         """The policy receipt of the PR's pushed head, computed now from the running
@@ -842,7 +925,7 @@ class MergeMixin:
         event of the level label on the PR, and the highest level already recorded on it."""
         return self._receipt_and_paths(pr)[0]
 
-    def _receipt_and_paths(self, pr, reviews=None):
+    def _receipt_and_paths(self, pr, reviews=None, issue_comments=None):
         """``_receipt`` and every path of the diff it was computed on. ``reviews``: every review
         of the PR up to the round being promoted, which the snapshot may not have yet
         (``_promote``): the reviewers that round chose are read from them (#409)."""
@@ -859,6 +942,13 @@ class MergeMixin:
                            select=lambda level: self._select(pr, level, reviews=reviews)[0],
                            profile=lambda key: self._profile(key, 'review'),
                            zero_events=zero, refused=zero_refused(records))
+        # ADR 0010, §5.5 (Q10-5, #1103): record the PR's work grade and its source in
+        # ``receipt['reasons']`` (excluded from binding comparisons).
+        decision = self._pr_grade(pr, base=base, head=head, changes=changes,
+                                  level=receipt['level'], reviews=reviews,
+                                  issue_comments=issue_comments)
+        if not decision.conflict:
+            receipt['reasons'].append(grade_reason(decision))
         # The set of reviewers chosen for the PR the selection used (ADR 0012, P12-3): not a
         # binding field, it tells the rounds after which set this one used.
         choice = self._round_choice(pr, reviews)
@@ -1265,6 +1355,8 @@ class MergeMixin:
         and leave the PR in review for a new review of the same head. ``reviews``: every review
         of the PR up to the round included, for its receipt (#135); the snapshot's by default."""
         lb = self.cfg.labels
+        if self._pr_grade_conflict(pr, [lb.review, lb.changes, lb.ready_to_merge]):
+            return None
         current, paths = self._receipt_and_paths(pr, reviews)
         if current['level'] == ZERO_LEVEL:
             return self._promote_zero(pr, current)
@@ -1645,6 +1737,8 @@ class MergeMixin:
                                   cls='open_findings')
         if pr.zero_head is None and self._acceptance_problems(pr):
             return skip('the acceptance map does not hold')
+        if self._pr_grade_conflict(pr, [lb.ready_to_merge], labels=labels):
+            return None
         current, paths = self._receipt_and_paths(pr)
         if current['head'] != head:
             return skip(f'the pushed head is {current["head"][:12]}')

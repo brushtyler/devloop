@@ -281,7 +281,7 @@ def zero_refused(records):
 
 
 def evaluate(policy, *, pr, base, head, changes, labelers, trusted_users, previous_level,
-             select, profile=lambda key: None, zero_events=(), refused=None):
+             select, profile=lambda key: None, zero_events=(), refused=None, grade=None):
     """The receipt of head ``head`` of PR ``pr`` against base commit ``base``.
 
     ``labelers`` are the logins of every ``labeled`` event of ``policy.label`` on the PR,
@@ -318,6 +318,8 @@ def evaluate(policy, *, pr, base, head, changes, labelers, trusted_users, previo
                         'outside': outside[:MAX_LISTED_PATHS], 'count': len(outside)})
         if not why:
             level = ZERO_LEVEL
+    if grade is not None:
+        reasons.append(grade)
     reviewers = list(select(level)) if level else []
     receipt = {'pr': pr, 'base': base, 'head': head, 'policy': policy.version(), 'level': level,
                'reasons': reasons, 'reviewers': reviewers,
@@ -550,6 +552,9 @@ def describe(receipt, language=ENGLISH):
             lines.append(t('previous', level=reason.get('level')))
         elif kind == 'zero':
             lines.append(_describe_zero(t, reason))
+        elif kind == 'grade':
+            from .grade import describe_receipt_grade
+            lines.append(describe_receipt_grade(reason, language))
     reviewers = (', '.join(f'`{r}`' for r in receipt['reviewers'])
                  or (t('none_zero') if receipt['level'] == ZERO_LEVEL
                      else t('none_independent')))

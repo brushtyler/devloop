@@ -60,8 +60,9 @@ _ISSUE_DEPENDENCIES = (
     'pageInfo{hasPreviousPage startCursor} nodes{__typename '
     '... on BlockedByAddedEvent{createdAt actor{__typename login} '
     'blockingIssue{number repository{nameWithOwner}}}}}}}}')
-_FAILED_CONCLUSIONS = {'failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure',
-                       'stale'}
+FAILED_CONCLUSIONS = frozenset({'failure', 'timed_out', 'cancelled', 'action_required',
+                                'startup_failure', 'stale'})
+_FAILED_CONCLUSIONS = FAILED_CONCLUSIONS
 _FAILED_STATUSES = {'failure', 'error'}
 # What `gh` reports for an issue or PR that does not exist (deleted, transferred): GraphQL for
 # `gh pr view` and `gh issue view`, the HTTP status for `gh api`.
@@ -184,6 +185,12 @@ def _read_only(args):
 def _attempts(attempts):
     """The note of the attempts a read made before its error (#1081), empty for one."""
     return f' ({attempts} attempts)' if attempts > 1 else ''
+
+
+def _log_unreadable(call, done):
+    """``LogUnreadable`` for a failed log read ``call`` whose `gh` exited with ``done``."""
+    reason = ' '.join((done.stderr or '').split())[:300] or f'exit {done.returncode}'
+    return LogUnreadable(f'{call}: {reason}{_attempts(getattr(done, "attempts", 1))}')
 
 
 def _log_stderr(line):
@@ -869,9 +876,7 @@ class GitHub:
         target = ('--job', str(int(job_id))) if job_id is not None else (str(run_id),)
         done = self._gh('run', 'view', *target, '-R', self.repo, '--log-failed', check=False)
         if done.returncode != 0:
-            reason = ' '.join((done.stderr or '').split())[:300] or f'exit {done.returncode}'
-            raise LogUnreadable(f'gh run view {" ".join(target)}: {reason}'
-                                f'{_attempts(getattr(done, "attempts", 1))}')
+            raise _log_unreadable(f'gh run view {" ".join(target)}', done)
         lines = done.stdout.splitlines()
         return '\n'.join(lines if max_lines is None else lines[-max_lines:])
 
@@ -881,6 +886,16 @@ class GitHub:
         done = self._gh('run', 'view', '--job', str(int(job_id)), '-R', self.repo, '--log',
                         check=False)
         return done.stdout if done.returncode == 0 else None
+
+    def job_rest_log(self, job_id):
+        """The plain-text log of GitHub Actions job ``job_id`` from the REST endpoint
+        ``GET /repos/<repo>/actions/jobs/<id>/logs`` (#1109). Raises ``LogUnreadable`` with its
+        stderr when `gh` cannot read it."""
+        endpoint = f'repos/{self.repo}/actions/jobs/{int(job_id)}/logs'
+        done = self._gh('api', endpoint, check=False)
+        if done.returncode != 0:
+            raise _log_unreadable(f'gh api {endpoint}', done)
+        return done.stdout
 
     def job_details(self, job_id):
         """GitHub Actions job ``job_id`` as the API reports it (#879): ``{id, status,

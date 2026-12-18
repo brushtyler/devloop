@@ -36,7 +36,10 @@ Where a method went, when it was not obvious:
   a token limited to ``actions: write``, on the head that meets the conditions of its promotion,
   and reads the runs of that workflow on the head.
 - ``job_log`` (#300) is in ``CI``: the review and fix prompts summarize the CI of the head, with
-  the final lines of ``scripts/run-tests.py`` read from the log of each job.
+  the final lines of ``scripts/run-tests.py`` read from the log of each job. ``job_rest_log``
+  (#1109) is there too: when ``failed_log`` is empty or unreadable for a completed failed job,
+  the dispatcher reads its plain-text log via REST and extracts the failed step from
+  ``job_details``.
 - ``job_details`` and ``check_annotations`` (#879) are in ``CI``: a CI failure whose every
   failed job never started or ran no step is a ``ci_infrastructure`` escalation instead of a
   round, with the annotations of those jobs. The ``ci`` finding that waits for the log of a
@@ -284,6 +287,10 @@ class CI(Protocol):
 
     def job_log(self, job_id):
         """The whole log of GitHub Actions job ``job_id`` (#300), or None when unreadable."""
+
+    def job_rest_log(self, job_id):
+        """The plain-text log of GitHub Actions job ``job_id`` from the REST endpoint (#1109);
+        raises ``LogUnreadable`` with the reason when the log cannot be read."""
 
     def job_details(self, job_id):
         """GitHub Actions job ``job_id`` as ``{id, status, conclusion, runner_id, runner_name,

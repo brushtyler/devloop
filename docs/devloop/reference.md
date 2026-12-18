@@ -1604,8 +1604,15 @@ operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).
 A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose
 detail says why the CI failed (#873). For each failed GitHub Actions job of the head (the job is
 the one in the check's link) the dispatcher reads the log of its failed step (`gh run view --job
-<id> --log-failed`), whatever the project's `ci_log_format`, and quotes under the name of the
-job its last lines, without the job, step and timestamp `gh` puts before each one and without
+<id> --log-failed`), whatever the project's `ci_log_format`. When that read fails or returns no
+lines for a job that `job_details` reports as completed and failed, the dispatcher falls back to
+the single-job REST log endpoint (`GET /repos/<repo>/actions/jobs/<id>/logs`, #1109), extracts
+the failed step(s) from the job's step metadata (by `started_at`/`completed_at` window with
+same-second boundary trimming—treating a window whose lines fall only in seconds shared with a
+non-failing neighbour step without a matching step-name delimiter or error marker as empty—or by `##[group]`
+header matching the step name when timestamps are absent) and applies the same line/character limits, failure-lines-first selection and host
+redaction before putting lines into the finding. It quotes under the name of the
+job its last lines, without the job, step and timestamp `gh` or the REST endpoint puts before each one and without
 the colour codes:
 
 - **Limit per job:** the last 40 lines, and 3000 characters in all; the oldest go first.
@@ -1632,9 +1639,11 @@ the colour codes:
   that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
   budget cut by the rest of the record, are the last ones just named, in at most 1000
   characters and a quarter of the budget. The comment stays within the size GitHub accepts.
-- **Log not available (#1055).** GitHub gives the log of a failed job reliably only once its
-  run is complete: read while other jobs of the run are in progress, it comes back empty, or
-  `gh` cannot read it. The finding never goes out without the lines of every failed job: the
+- **Log not available (#1055, #1109).** GitHub gives the run archive that `gh run view --job
+  --log-failed` reads only once the whole run is complete (and even then it can return no lines):
+  for a completed failed job the dispatcher tries the single-job REST log endpoint first (#1109).
+  When neither source yields lines for the failed step of every failed job, the finding never
+  goes out without them: the
   `ci_failed` action ends without a finding, a round or a label changed, and the next tick reads
   the logs again, without holding the dispatcher. The wait lasts `[ci]
   required_timeout_minutes` (default 30) from the first read without the log of a failed job of
@@ -2839,6 +2848,48 @@ When the pool has not enough of them, the PR is neither reviewed nor promoted: i
 who added it, or the sensitive paths) and why the pool falls short. Since the level does not go
 down, putting the PR back into `agent:review` escalates it again until the configuration
 changes: until then a person reviews the PR and decides on the merge.
+
+### Work grade
+
+Alongside the review level, devloop computes and records the **work grade** (`small`, `normal`
+or `large`) of every issue at takeover and of every PR head (ADR 0010, sections 5.2, 5.3, 5.5,
+Q10-5, #1103; `devloop/grade.py`):
+
+- **Issue grade** (for the implementer): taken from an admitted `grade:*` label if present, else
+  from the readiness check's `grade` (`devloop/schemas/preflight.json`), else `normal`
+  (`default`). Exceptions available on the issue (`default_level >= 2`, preflight `security: true`,
+  preflight `trust_policy != "none"`) enforce minimum `normal`, overriding labels too.
+- **PR grade** (for reviewers, fixers and sync turns): taken from an admitted `grade:*` label on
+  the PR if present, else from the full diff against the base (`Workspace.review_diff` and
+  `Workspace.diff_numstat`, without rename detection):
+  - `small`: `<= 40` changed lines (`SMALL_MAX_LINES`) in `<= 3` files (`SMALL_MAX_FILES`), no
+    binary file, review level 1 and none of the section 5.3 exceptions;
+  - `large`: `> 400` changed lines (`LARGE_MIN_LINES`) or `> 15` files (`LARGE_MIN_FILES`);
+  - `normal`: everything else (including binary files or unavailable line counts with `<= 15`
+    files).
+- **Section 5.3 exceptions** (minimum `normal`, prevailing over diff and `grade:*` labels):
+  review level 2; any finding with `security: true` in any round of the PR or preflight
+  `security: true`; `MergePolicy.operator_only` paths (including CLI instruction files, CLI
+  configuration and symlinks); `supervision.TRUST_RULE_PATHS` (with `merge_trust_paths`),
+  `DELEGATION_PATHS` / `SUPERVISION_PATH` (symlinks included), preflight `trust_policy != "none"`,
+  or any reviewer declaring `trust_policy` touched in any round.
+- **Monotonic persistence on PRs:** `grade.recorded_grade` reads the highest grade recorded in
+  the PR's policy receipts and authenticated `fix`/`sync` markers
+  (`pr.reviews + pr.policy + pr.fixes + pr.syncs`), independently of the optional ledger, so a
+  PR's grade can rise between heads (during review, fix or conflict sync) and never goes down
+  when the diff shrinks or across restarts.
+- **Labels and conflicts (D-G):** `devloop setup` (`ensure_labels`) creates `grade:small`,
+  `grade:normal` and `grade:large`. A label counts only while present and when its latest
+  `labeled` event comes from an admitted login (`label_admitters`: `trusted_users`, plus the
+  supervisor on issues and PRs of trusted users or devloop apps; the retired coordinator is
+  ignored). Two or more admitted `grade:*` labels on the same issue or PR escalate as
+  `configuration`.
+
+The grade, its source (`label`, `preflight`, `diff`, `default`; `quota` is reserved for Q10-7)
+and its reasons are recorded in the policy receipt's `reasons` (non-binding), in authenticated
+`fix` and `sync` markers, in ledger `request` and `turn` records, and in the PR marker
+([Work grade records](protocol.md#receipts)). Model and
+effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) are not part of Q10-5.
 
 ### Author and reviewer independence
 

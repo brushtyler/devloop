@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from devloop import agents, apps, config, integrity, markdown, policy, review, schema, workspace
+from devloop import (agents, apps, config, grade, integrity, markdown, policy, review, schema,
+                     workspace)
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, untrusted_change
 from devloop.github import GitHub, GitHubError, author_login, normalize_checks, summarize_checks
@@ -39,6 +40,10 @@ IMPL, REV = CFG.implementer, CFG.reviewer
 # The source and the scope of the choice of a default implementer, in a new PR's marker (ADR 0012,
 # P12-1): informative only.
 DEFAULT_CHOICE = {'source': 'default', 'scope': 'project'}
+# The default work grade recorded in a new PR's marker without preflight or grade label (ADR 0010,
+# Q10-5, #1103).
+DEFAULT_GRADE = {'grade': 'normal', 'source': 'default',
+                 'reasons': [{'kind': 'default', 'grade': 'normal'}]}
 IMPL_NAME, REV_NAME = CFG.agent(IMPL).display_name, CFG.agent(REV).display_name
 
 
@@ -63,13 +68,19 @@ def receipt(head=SHA1, base=BASE, files=('x.py',), labelers=(), previous=0, pr_n
             cfg=CFG):
     """The receipt the dispatcher computes for PR #100 with FakeWS and FakeGH defaults: without
     GitHub Apps every agent shares the ambient identity, so level 2 has no independent pair."""
-    return policy.evaluate(cfg.review_policy, pr=pr_number, base=base, head=head,
-                           changes=[{'path': f, 'links': []} for f in files],
-                           labelers=list(labelers), trusted_users=cfg.trusted_users,
-                           previous_level=previous,
-                           select=lambda level: [cfg.reviewer] if level == 1 else [],
-                           profile=lambda key: policy.agent_profile(cfg.agent(key), None,
-                                                                    'review'))
+    changes = [{'path': f, 'links': []} for f in files]
+    rec = policy.evaluate(cfg.review_policy, pr=pr_number, base=base, head=head,
+                          changes=changes,
+                          labelers=list(labelers), trusted_users=cfg.trusted_users,
+                          previous_level=previous,
+                          select=lambda level: [cfg.reviewer] if level == 1 else [],
+                          profile=lambda key: policy.agent_profile(cfg.agent(key), None,
+                                                                   'review'))
+    decision = grade.pr_grade(changes=changes, numstat=[(f, 1, 0) for f in files],
+                              level=rec['level'], merge_policy=cfg.merge,
+                              extra_trust_paths=cfg.delegations.merge_trust_paths)
+    rec['reasons'].append(grade.grade_reason(decision))
+    return rec
 
 
 def norm(raw, previous_open=(), round_no=1, head=SHA1, bound=True):
@@ -2193,9 +2204,15 @@ class FakeWS:
         self.touched = False  # a reviewer wrote to the PR worktree
         self.base = BASE
         self.diff = [{'path': 'x.py', 'links': []}]  # the PR's full diff, for the policy
+        self.numstat = None  # optional [(path, added, removed)] override for diff_numstat
 
     def review_diff(self, branch):
         return self.base, self._head, list(self.diff)
+
+    def diff_numstat(self, base, head):
+        if self.numstat is not None:
+            return list(self.numstat)
+        return [(c['path'], c.get('added', 1), c.get('deleted', 0)) for c in self.diff]
 
     # What the base branch changed between two bases (#160): by default the PR's own files,
     # so that an advanced base voids a receipt as before #160; a list of paths, or an
@@ -2493,7 +2510,7 @@ class DispatcherTests(unittest.TestCase):
             'args': list(impl.write_args)}, acceptance_map=[],
             local_tests={'mode': 'changed', 'modules': ['test_x.py']},
             # Informative (ADR 0012, P12-1): the source and the scope of the choice.
-            implementer_choice=DEFAULT_CHOICE))
+            implementer_choice=DEFAULT_CHOICE, grade=DEFAULT_GRADE))
         self.assertEqual(self.ws.pushes, [('agent/issue-7', True)])
         self.assertIn('Refs #7', self.ws.commits[0])
         prompt = runner.calls[0][3]
@@ -2732,7 +2749,7 @@ class DispatcherTests(unittest.TestCase):
         meta = markdown.read_marker(self.gh.created[0]['body'], 'pr')
         self.assertEqual({k: v for k, v in meta.items()
                           if k not in ('profile', 'acceptance_map', 'local_tests')},
-                         dict(META, implementer_choice=DEFAULT_CHOICE))
+                         dict(META, implementer_choice=DEFAULT_CHOICE, grade=DEFAULT_GRADE))
         self.assertEqual(self.gh.created[0]['body'].count('<!--'), 1)
 
     def test_reviewer_is_never_the_implementer_after_a_config_change(self):
