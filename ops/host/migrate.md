@@ -4758,7 +4758,11 @@ Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS
 `host/check-host.sh`). Nessuna unità systemd, utente, sudoers, ACL o chiave di configurazione
 nuova. Il codice di devloop non cambia: devloop mergia la PR come le altre, ma ferma il pin
 automatico finché non si completa il passo e il pin a mano ([Ogni cambio con un passo
-sull'host](#ogni-cambio-con-un-passo-sullhost)).
+sull'host](#ogni-cambio-con-un-passo-sullhost)). Per i progetti fissati a un tag con
+`SOURCE_REF=v0.8.0` (come Sicurgest e FormaGest), la preparazione del tag candidato,
+l'aggiornamento del singolo progetto, il collaudo della consegna e della scadenza del periodo a
+casella vuota e il rollback sono in [Distribuzione del risveglio dei supervisori Codex ai progetti
+su v0.8.0 (#1114)](#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114).
 
 ### Comandi
 
@@ -4910,6 +4914,315 @@ all'operatore: l'agent dell'host esegue solo `--dry-run`, `role status` e `--che
 e `setup-supervisor.sh --params <parametri>`, poi il pin della versione di prima. Eventuali file
 `<COORDINATION_DIR>/rest/supervisor.switch` o `<COORDINATION_DIR>/heartbeat/supervisor.session` non
 sono letti dalla versione di prima e si possono togliere come root.
+
+## Distribuzione del risveglio dei supervisori Codex ai progetti su v0.8.0 (#1114)
+
+Procedura operativa a richiesta per distribuire la correzione del risveglio post-turno dei
+supervisori Codex ([Risveglio del supervisore Codex dopo la fine del turno
+(#1101)](#risveglio-del-supervisore-codex-dopo-la-fine-del-turno-1101), PR #1102) ai progetti
+fissati a un tag con `SOURCE_REF=v0.8.0` — in particolare **Sicurgest** e **FormaGest** —
+coordinando [Un progetto con la sorgente a un tag nuovo
+(#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) e [Ripristino del supervisore se il
+cambio di profilo fallisce (#1098)](#ripristino-del-supervisore-se-il-cambio-di-profilo-fallisce-1098)
+(PR #1113). Come procedura a richiesta, se questo titolo compare nell'elenco stampato prima del
+passo 1 di `#666`, non ripete le singole sezioni già eseguite lì.
+
+Si applica **un progetto alla volta** (per esempio prima Sicurgest, dove il supervisore Codex ha
+già riprodotto la perdita dell'attesa e la scadenza del periodo a casella vuota, poi FormaGest
+solo dopo il collaudo completo del primo), usando i soli nomi dei parametri (`<progetto>`,
+`<parametri>`, `<checkout>`, `<checkout del tag>`, `<tag nuovo>`, `<SERVICE_NAME>`,
+`<COORDINATION_DIR>`, `<STATE_DIR>`, `SUPERVISOR_OPS_DIR`, `WATCHDOG_OPS_DIR`, `SUPERVISOR_USER`,
+`DEVLOOP_COMMAND`), senza mai riportare valori reali dell'host nei testi pubblici.
+
+### 1. Preparazione: commit candidato, prerequisiti e tag
+
+Prima di creare il tag, verificare i prerequisiti sul `<commit candidato>` effettivamente scelto
+(su `main` al 2026-12-19 il riferimento è `54833b8b6f12b6a2bd2895bd757bbdadd95677e7`; se viene
+scelto un commit successivo, ripetere tutti i controlli qui sotto su quel commit) dal checkout
+dell'operatore `<checkout>` aggiornato (`git -C <checkout> fetch origin --tags`):
+
+```bash
+git -C <checkout> merge-base --is-ancestor afeab6525fb11a5aece91c74b1df1b2d8040bec8 <commit candidato>
+git -C <checkout> merge-base --is-ancestor 54833b8b6f12b6a2bd2895bd757bbdadd95677e7 <commit candidato>
+git -C <checkout> show '<commit candidato>:ops/host/devloop-command' | grep -m 1 '^# devloop-shared-version: '
+git -C <checkout> merge-base --is-ancestor 1598432fb7eab024c154bb615464ece1587dd292 <commit candidato>
+```
+
+- **Inclusione di #1102**: il primo comando deve uscire con codice 0, confermando che il candidato
+  contiene `afeab6525fb11a5aece91c74b1df1b2d8040bec8` (PR #1102 / issue #1101).
+- **Compatibilità con #1113, versione condivisa 6 e copie di root**: il secondo comando (codice 0
+  se il candidato include PR #1113 / issue #1098) e il terzo (`# devloop-shared-version: 6` con
+  #1113) verificano l'allineamento fra comando condiviso `devloop`, script del checkout e copie di
+  root. Poiché sia #1102 sia #1113 modificano `ops/lib.sh`, `ops/host/role-wait.sh` e
+  `ops/host/start-role.sh`, tutte le copie di root del progetto (`SUPERVISOR_OPS_DIR`: `lib.sh`,
+  `host/role-wait.sh`, `roles/supervisor.md`; `WATCHDOG_OPS_DIR`: `lib.sh`,
+  `host/role-watchdog.sh`) e gli script lanciati dal checkout (`host/start-role.sh`,
+  `host/check-host.sh`) devono provenire dallo stesso `<checkout del tag>` (#687), mai da
+  `<checkout>` su `main`. Per i file condivisi dell'host (`DEVLOOP_COMMAND`,
+  `devloop-maintenance@.service` e `.timer`), `put_shared_template` in `ops/lib.sh` (#916)
+  confronta `# devloop-shared-version: N` ed evita downgrade silenziosi se un altro progetto
+  sull'host monta una versione più recente; se invece l'host ha ancora i file condivisi di `v0.8.0`
+  (senza riga di versione), la sezione [Le versioni dei file condivisi dell'host
+  (#916)](#le-versioni-dei-file-condivisi-dellhost-916) al passo 3 li aggiorna esplicitamente con
+  `--replace-newer` una sola volta, dopo `--dry-run`.
+- **Condizione #1112 se il candidato include #1110 (ADR 0010, Q10-5)**: il quarto comando esce con
+  codice 0 se il candidato contiene il merge `1598432fb7eab024c154bb615464ece1587dd292` della PR
+  #1110, che applica Q10-5 dell'[ADR
+  0010](../../docs/adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md#7-piano-delle-issue) e
+  modifica `devloop/prompts/preflight.md` (il cui merge era riservato all'operatore). L'issue
+  #1112 traccia l'incidente e la scelta riservata all'operatore fra **ratificare** il commit
+  integrato o **ripristinare** il comportamento precedente. Finché #1112 resta aperta, non si
+  rilascia un tag che porta `1598432fb7eab024c154bb615464ece1587dd292`: serve la ratifica
+  esplicita dell'operatore su #1112; se l'operatore dispone il ripristino di #1110, scegliere il
+  nuovo commit candidato dopo il ripristino e ripetere tutti i controlli sopra prima di creare il
+  tag.
+
+Quando il candidato soddisfa tutti i prerequisiti e l'installazione di devloop sul commit scelto
+gira sana da almeno un'ora ([Releases of devloop](../../docs/devloop/guide.md#releases-of-devloop)),
+l'operatore crea e pubblica il tag annotato `<tag nuovo>` con `git tag -a '<tag nuovo>' <commit
+candidato> --cleanup=verbatim -F <message file>` e `git push origin '<tag nuovo>'`. Poi si prepara
+il worktree fermo sul tag nuovo e si elencano le sezioni di `ops/host/migrate.md` introdotte tra
+`v0.8.0` e `<tag nuovo>` prima di fermare il servizio (#666, #730):
+
+```bash
+git -C <checkout> fetch origin --tags
+git -C <checkout> worktree add --detach <checkout del tag> '<tag nuovo>'   # la prima volta
+git -C <checkout del tag> checkout --detach '<tag nuovo>'                  # le volte successive
+git -C <checkout del tag> describe --tags --exact-match HEAD
+git -C <checkout del tag> status --porcelain
+git -C <checkout> show '<tag nuovo>:ops/host/migrate.md' | grep '^## ' \
+    | grep -vxF -f <(git -C <checkout> show 'v0.8.0:ops/host/migrate.md' | grep '^## ') \
+    | grep -vxF '## Un progetto con la sorgente a un tag nuovo (#666)'
+```
+
+`v0.8.0` contiene già [La manutenzione dell'host (#705)](#la-manutenzione-dellhost-705), quindi
+l'intero aggiornamento del progetto si svolge in un'unica manutenzione aperta al passo 1 e chiusa
+al passo 6 (#731). Se i titoli stampati concatenati su una riga superano il limite di 300
+caratteri di `maintenance start "<sezioni>"`, fermarsi e concordare con l'operatore una dicitura
+sintetica entro 300 caratteri (con il passaggio `v0.8.0 -> <tag nuovo>` e le sezioni interessate)
+prima di aprire la manutenzione.
+
+### 2. Aggiornamento del singolo progetto (Sicurgest, poi FormaGest)
+
+Come root, per un solo progetto alla volta (prima Sicurgest, poi FormaGest solo dopo l'esito
+positivo del collaudo della sezione 3 sul primo), seguendo [Un progetto con la sorgente a un tag
+nuovo (#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666):
+
+1. **Aprire la manutenzione** (ferma il dispatcher del solo `<progetto>`):
+
+   ```bash
+   devloop --project <progetto> maintenance start "<sezioni>"
+   ```
+
+   Se non esce con codice 0, fermarsi e chiedere all'operatore. Le sessioni dei ruoli restano
+   aperte fino al collaudo.
+
+2. **Aggiornare `SOURCE_REF`** in `<parametri>`: sostituire `SOURCE_REF=v0.8.0` con
+   `SOURCE_REF=<tag nuovo>`.
+
+3. **Applicare le sezioni introdotte tra `v0.8.0` e `<tag nuovo>` dal solo `<checkout del tag>`**,
+   nell'ordine del file, con `--params <parametri>`, senza aprire né chiudere una seconda
+   manutenzione e senza pin o avvio del servizio dentro le singole sezioni (#731):
+
+   - eseguire sempre prima `--dry-run` e verificare che ogni percorso, utente e servizio appartenga
+     al solo `<parametri>` (un'azione inattesa ferma il passo per chiedere all'operatore);
+   - per il comando condiviso `devloop` (`setup-devloop.sh`, #916, #1098): verificare che passi a
+     `devloop-shared-version: 6` (o resti com'è con `ATTENZIONE` se sull'host è già installata una
+     versione più recente; usare `--replace-newer` solo se sull'host i tre file condivisi sono
+     ancora quelli di `v0.8.0` senza `# devloop-shared-version: N`, come in `#916`);
+   - per le copie di root di supervisore e watchdog (`setup-supervisor.sh`, #1101, #1098):
+     verificare in `--dry-run` l'aggiornamento di `SUPERVISOR_OPS_DIR/lib.sh`,
+     `SUPERVISOR_OPS_DIR/host/role-wait.sh`, `SUPERVISOR_OPS_DIR/roles/supervisor.md`,
+     `WATCHDOG_OPS_DIR/lib.sh` e `WATCHDOG_OPS_DIR/host/role-watchdog.sh`, poi applicare;
+   - riallineare i clone della sorgente dei ruoli e il launcher con `setup-project.sh`:
+
+     ```bash
+     sudo bash <checkout del tag>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+     sudo bash <checkout del tag>/ops/host/setup-devloop.sh --params <parametri>
+     sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+     sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri>
+     sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dry-run
+     sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri>
+     ```
+
+   - se il progetto aveva ancora tracce del coordinatore in `<parametri>` o nell'overlay
+     (`[roles.coordinator]`, `[apps.coordinator]`), eseguire le relative sezioni dell'elenco
+     (#938, #994) prima del pin; annotare eventuali chiavi nuove dell'overlay per aggiungerle solo
+     al passo 6, dopo il pin.
+
+4. **Verificare l'installazione e gli helper** dal `<checkout del tag>`:
+
+   ```bash
+   sudo bash <checkout del tag>/ops/host/check-host.sh --params <parametri>
+   sudo bash <checkout del tag>/ops/host/start-role.sh --params <parametri> --check-helpers supervisor
+   ```
+
+   Nessun `ERRORE`: `check-host.sh` conferma `ok: il checkout di questo script è al tag <tag
+   nuovo> fissato`, le copie di root in `SUPERVISOR_OPS_DIR` e `WATCHDOG_OPS_DIR` allineate e il
+   comando condiviso `devloop-command` allineato (o più recente, con il solo avviso atteso);
+   `--check-helpers` conferma l'accesso dell'utente del supervisore agli helper (#1113).
+
+5. **Fissare il tag nuovo**:
+
+   ```bash
+   devloop --project <progetto> pin <tag nuovo>
+   ```
+
+   Se il pin fallisce con `devloop: invalid config: …`, risolvere la chiave segnalata (per esempio
+   una chiave ritirata del coordinatore) prima di proseguire.
+
+6. **Chiudere la manutenzione e verificare la ripartenza del dispatcher**: applicare come
+   operatore eventuali chiavi nuove dell'overlay annotate al passo 3, poi chiudere la manutenzione
+   e verificare che il dispatcher riparta e faccia tick senza errori:
+
+   ```bash
+   devloop --project <progetto> maintenance end
+   systemctl is-active <SERVICE_NAME>
+   devloop --project <progetto> status
+   devloop --project <progetto> role status
+   ```
+
+   `systemctl is-active <SERVICE_NAME>` deve stampare `active`, senza `Traceback` né `ALERT:` in
+   `run.log`.
+
+### 3. Verifica e collaudo del risveglio Codex sul progetto aggiornato
+
+Per ciascun progetto con `[roles.supervisor]` impostato su `kind = "codex"` (Sicurgest,
+FormaGest), dopo la ripartenza del dispatcher eseguire dal solo `<checkout del tag>`:
+
+1. **Riavvio con `--verify-delivery`**:
+
+   ```bash
+   git -C <checkout del tag> describe --tags --exact-match HEAD
+   devloop --project <progetto> role stop supervisor --reason "Verifica risveglio Codex su <tag nuovo> (#1114)"
+   rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+   sudo bash <checkout del tag>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor
+   devloop --project <progetto> measure close role-stop:supervisor
+   ```
+
+   Il comando `start-role.sh --verify-delivery` deve uscire con codice 0 e stampare `Sessione
+   avviata: sessione <sessione> aperta, attesa viva, consegna riuscita.`, conservando `--sandbox
+   workspace-write --ask-for-approval on-request`. Se esce con 1, lasciare aperta la sessione per
+   la diagnosi, non scrivere nella sessione del ruolo e riportare all'operatore l'esito e le righe
+   del pannello.
+
+2. **Presa in carico, rinnovo del battito e riarmo dell'attesa**: verificare sullo stato del
+   progetto (senza pubblicare percorsi reali dell'host):
+
+   - **presa in carico**: il messaggio di sonda `*-startup-probe-*.txt` non è più in
+     `<COORDINATION_DIR>/to-supervisor/` ma è archiviato in
+     `<COORDINATION_DIR>/to-supervisor/done/`, e
+     `<COORDINATION_DIR>/heartbeat/supervisor.delivery-ok` registra `tmux probe=<nome-sonda>`;
+   - **rinnovo del battito**: `<COORDINATION_DIR>/heartbeat/supervisor` riporta un timestamp
+     successivo alla consegna, e `<COORDINATION_DIR>/heartbeat/supervisor.session` (#1113)
+     attribuisce il battito alla nuova sessione (`<sessione>` e `DEVLOOP_ROLE_START_ID` non `-`);
+   - **riarmo dell'attesa**: `<COORDINATION_DIR>/heartbeat/supervisor.delivered` è stato rimosso al
+     riarmo, `<COORDINATION_DIR>/heartbeat/supervisor.delivery-failed` è assente,
+     `<COORDINATION_DIR>/heartbeat/supervisor.wait` dichiara `tmux` e il lock
+     `<COORDINATION_DIR>/heartbeat/supervisor.lock` è tenuto (oppure `rest/supervisor` con
+     `rest/supervisor.lock` se il turno è entrato in riposo `--rest`).
+
+3. **Scadenza del periodo a casella vuota ([agenda #704](https://github.com/brushtyler/devloop-agenda/issues/704))**:
+   prima di #1102, a casella vuota e senza eventi, l'helper terminava normalmente allo scadere di
+   `ROLE_WAIT_PERIOD` (per esempio 14400 s su Sicurgest) con codice 0 e Codex lasciava il turno
+   fermo fino all'intervento del watchdog dopo due periodi. Con `--deliver tmux`, allo scadere del
+   periodo a casella vuota l'attesa staccata consegna alla sessione tmux la riga `periodo:
+   <PERIOD>s senza eventi del supervisore: il controllo periodico`, salva il dettaglio in
+   `~/.local/state/devloop-supervisor-wait/<progetto>/last-wake.txt`, registra
+   `heartbeat/supervisor.delivery-ok` (modalità `tmux`) e `heartbeat/supervisor.delivered` e
+   rilascia il lock; Codex riprende il turno, rinnova `heartbeat/supervisor` e riarma l'attesa (o
+   entra in `--rest`). Verificare sul progetto aggiornato — alla prima scadenza periodica reale a
+   casella vuota, oppure con una prova controllata a periodo breve in finestra concordata con
+   l'operatore — che:
+
+   - `last-wake.txt` riporti `periodo: … senza eventi del supervisore: il controllo periodico` a
+     casella vuota;
+   - `heartbeat/supervisor.delivery-ok` sia aggiornato con `tmux` e
+     `heartbeat/supervisor.delivery-failed` resti assente;
+   - entro `WAKE_ANSWER_TIMEOUT` (900 s) il supervisore rinnovi `heartbeat/supervisor`, rimuova
+     `heartbeat/supervisor.delivered` e riarmi il lock (`heartbeat/supervisor.lock` o
+     `rest/supervisor.lock`).
+
+4. **Verifica del watchdog e del dispatcher**:
+
+   ```bash
+   systemctl start devloop-role-watchdog@<progetto>.service
+   journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+   sudo bash <checkout del tag>/ops/host/check-host.sh --params <parametri> --no-apps
+   systemctl is-active <SERVICE_NAME>
+   ```
+
+   Il watchdog deve riportare `supervisore ok` o `a riposo` senza anomalie di attesa persa o
+   consegna fallita, `check-host.sh` deve chiudere senza `ERRORE` (mostrando `attesa viva (tmux)`
+   e `ultima consegna riuscita` fuori dal riposo) e `<SERVICE_NAME>` deve restare `active`. Solo
+   dopo questo esito positivo sul primo progetto (Sicurgest) si passa al successivo (FormaGest).
+
+### 4. Ripristino (rollback) del singolo progetto a `v0.8.0`
+
+Se l'aggiornamento o il collaudo fallisce sul singolo progetto, ripristinare a `v0.8.0` seguendo il
+rollback di `#666`, nella manutenzione già aperta (oppure riaprendola con `devloop --project
+<progetto> maintenance start "<sezioni>"` se è già stata chiusa):
+
+1. Riportare il worktree `<checkout del tag>` su `v0.8.0` e verificarlo:
+
+   ```bash
+   git -C <checkout del tag> checkout --detach 'v0.8.0'
+   git -C <checkout del tag> describe --tags --exact-match HEAD
+   ```
+
+2. Eseguire il rollback delle sezioni applicate al passo 3, dall'ultima alla prima (togliendo
+   prima del pin eventuali chiavi nuove dell'overlay aggiunte al passo 6), e rimettere
+   `SOURCE_REF=v0.8.0` in `<parametri>`.
+
+3. Ripristinare le copie di root di `ops/` (`SUPERVISOR_OPS_DIR`, `WATCHDOG_OPS_DIR`), i clone dei
+   ruoli e il launcher dal worktree su `v0.8.0`:
+
+   ```bash
+   sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dry-run
+   sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri>
+   ```
+
+   **File condivisi dell'host (`#916`, `devloop-shared-version: 6`)**: `v0.8.0` è precedente a #916
+   e i suoi script non hanno `put_shared_template`, quindi riscrivono `DEVLOOP_COMMAND` e le unità
+   della manutenzione senza la riga `# devloop-shared-version: N`. Se sull'host altri progetti
+   girano su un checkout più nuovo (per esempio `devloop` su `main` con versione 6 o un altro
+   progetto già su `<tag nuovo>`), subito dopo il setup da `v0.8.0` ripristinare i tre file
+   condivisi dal checkout più nuovo dell'host con `--replace-newer` ([Le versioni dei file
+   condivisi dell'host (#916)](#le-versioni-dei-file-condivisi-dellhost-916)):
+
+   ```bash
+   sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri del progetto più nuovo> --dry-run
+   sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri del progetto più nuovo> --replace-newer --dry-run
+   sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri del progetto più nuovo> --replace-newer
+   sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri del progetto più nuovo> --dry-run
+   ```
+
+   Solo se si intende riportare l'intero host a una versione precedente del comando condiviso (da
+   un checkout con #916) si usa `--replace-newer` da quel checkout, sapendo che vale per tutti i
+   progetti dell'host.
+
+4. Rimuovere come root i file ausiliari introdotti da #1101 e #1098 che `v0.8.0` non legge
+   (`<COORDINATION_DIR>/heartbeat/supervisor.wait`, `<COORDINATION_DIR>/heartbeat/supervisor.lock`,
+   `<COORDINATION_DIR>/heartbeat/supervisor.delivery-ok`,
+   `<COORDINATION_DIR>/heartbeat/supervisor.delivery-failed`,
+   `<COORDINATION_DIR>/heartbeat/supervisor.session`, `<COORDINATION_DIR>/rest/supervisor.switch`).
+
+5. Verificare con `check-host.sh` da `<checkout del tag>` su `v0.8.0`, fissare nuovamente `v0.8.0`,
+   chiudere la manutenzione, confermare la ripartenza del dispatcher e riavviare la sessione del
+   supervisore da `<checkout del tag>` su `v0.8.0`:
+
+   ```bash
+   sudo bash <checkout del tag>/ops/host/check-host.sh --params <parametri> --no-apps
+   devloop --project <progetto> pin v0.8.0
+   devloop --project <progetto> maintenance end
+   systemctl is-active <SERVICE_NAME>
+   devloop --project <progetto> role stop supervisor --reason "Rollback a v0.8.0 (#1114)"
+   rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+   sudo bash <checkout del tag>/ops/host/start-role.sh --params <parametri> supervisor
+   devloop --project <progetto> measure close role-stop:supervisor
+   ```
 
 ## Configurazione di ssdlc nel suo file di progetto
 
