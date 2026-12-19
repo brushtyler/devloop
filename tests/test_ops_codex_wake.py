@@ -782,6 +782,76 @@ esac''')
         self.assertIn('issue #333 labels +agent:needs-supervisor', done.stdout)
         self.assertFalse(failed_marker.exists())
 
+    def test_empty_mailbox_period_expiry_delivers_tmux_wake_and_rearms(self):
+        """Reproduces #1114 / agenda #704: with an empty mailbox and no stream events, period
+        expiry in ``--deliver tmux`` delivers a ``periodo:`` wake to tmux instead of leaving
+        Codex idle, then re-arming renews the heartbeat and satisfies the watchdog."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        beat = proj['coord'] / 'heartbeat/supervisor'
+        beat_session = proj['coord'] / 'heartbeat/supervisor.session'
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        beat_wait = proj['coord'] / 'heartbeat/supervisor.wait'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        cursor_path = proj['mine'] / 'events.cursor'
+
+        self.assertEqual([p for p in (proj['coord'] / 'to-supervisor').iterdir() if p.is_file()],
+                         [])
+        before_cursor = cursor_path.read_text()
+
+        # Arm wait with a short period on an empty mailbox and quiet stream.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '2',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'attesa: armata per la sessione {session}', done.stdout)
+        self.assertTrue(_lock_held(beat_lock))
+        self.assertTrue(beat_wait.exists())
+        self.assertFalse(delivered.exists())
+        self.assertEqual(self.sent_keys(session), [])
+        first_beat_ts, first_beat_period = (int(x) for x in beat.read_text().split())
+        self.assertEqual(first_beat_period, 2)
+
+        # Period expires with empty mailbox and no events -> delivered via tmux.
+        self.wait_delivered(proj, 'empty-mailbox period expiry delivered to tmux')
+        keys = self.sent_keys(session)
+        self.assertEqual(len(keys), 2, keys)
+        self.assertTrue(keys[0].startswith('LITERAL:[devloop-wake progetto=alpha]'), keys)
+        self.assertIn('periodo: 2s senza eventi del supervisore: il controllo periodico', keys[0])
+        self.assertEqual(keys[1], 'KEY:Enter')
+        self.assertIn('periodo: 2s senza eventi del supervisore: il controllo periodico',
+                      (proj['mine'] / 'last-wake.txt').read_text())
+        self.assertEqual([p for p in (proj['coord'] / 'to-supervisor').iterdir() if p.is_file()],
+                         [])
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        self.until(lambda: delivered.exists() and not beat_wait.exists(),
+                   'delivered recorded on period expiry')
+        self.assertTrue(delivery_ok.exists())
+        self.assertIn(' tmux', delivery_ok.read_text())
+        self.assertFalse(failed_marker.exists())
+        self.assertFalse(_lock_held(beat_lock))
+
+        # Supervisor handles the periodic wake, renews heartbeat and re-arms the wait.
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '3600',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(delivered.exists())
+        self.assertTrue(beat_wait.exists())
+        self.assertTrue(_lock_held(beat_lock))
+        second_beat_ts, second_beat_period = (int(x) for x in beat.read_text().split())
+        self.assertGreater(second_beat_ts, first_beat_ts)
+        self.assertEqual(second_beat_period, 3600)
+        self.assertTrue(beat_session.exists())
+        self.assertIn(session, beat_session.read_text())
+
+        # Watchdog sees healthy supervisor with live wait and no anomaly.
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn('supervisore ok', wd.stdout)
+        self.assertNotIn("avviso all'operatore:", wd.stdout)
+
 
 class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
     """``check-host.sh`` and ``start-role.sh --verify-delivery`` distinguish open session, live
@@ -1117,6 +1187,23 @@ class CodexWakeDocsTests(unittest.TestCase):
     """The migration guide (#1101) and supervisor runbook document the Codex wake delivery and
     the post-merge real-Codex host verification step."""
 
+    _V080_HEADING = (
+        '## Distribuzione del risveglio dei supervisori Codex ai progetti su v0.8.0 (#1114)'
+    )
+    _ISSUE_1112_COND_START = (
+        '- **Condizione #1112 se il candidato include #1110 (ADR 0010, Q10-5)**:'
+    )
+    _ISSUE_1112_RATIFICATION_CLAUSE = (
+        'Finché #1112 resta aperta, non si rilascia un tag che porta '
+        "`1598432fb7eab024c154bb615464ece1587dd292`: serve la ratifica esplicita dell'operatore "
+        'su #1112;'
+    )
+    _ISSUE_1112_RECHECK_CLAUSE = (
+        "se l'operatore dispone il ripristino di #1110, scegliere il nuovo commit candidato "
+        'dopo il ripristino e ripetere tutti i controlli sopra prima di creare il tag.'
+    )
+    _TAG_CREATE_CMD = "git tag -a '<tag nuovo>'"
+
     def test_migration_guide_and_runbook_cover_codex_wake_and_host_step(self):
         step = ROOT_STEPS.section('## Risveglio del supervisore Codex dopo la fine del turno (#1101)')
         commands = ROOT_STEPS.commands(step, inline=False)
@@ -1137,6 +1224,143 @@ class CodexWakeDocsTests(unittest.TestCase):
         for phrase in ('--deliver tmux', 'last-wake.txt', 'delivery-failed', 'heartbeat/supervisor.lock'):
             with self.subTest(runbook_phrase=phrase):
                 self.assertIn(phrase, runbook)
+
+    def test_migration_guide_covers_v080_tag_rollout_and_empty_mailbox_expiry(self):
+        codex_step = ROOT_STEPS.section(
+            '## Risveglio del supervisore Codex dopo la fine del turno (#1101)')
+        self.assertIn(
+            '(#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114)',
+            codex_step)
+
+        step = ROOT_STEPS.section(self._V080_HEADING)
+        commands = ROOT_STEPS.commands(step, inline=False)
+        for cmd in (
+            'git -C <checkout> merge-base --is-ancestor afeab6525fb11a5aece91c74b1df1b2d8040bec8 <commit candidato>',
+            'git -C <checkout> merge-base --is-ancestor 54833b8b6f12b6a2bd2895bd757bbdadd95677e7 <commit candidato>',
+            'git -C <checkout> merge-base --is-ancestor 1598432fb7eab024c154bb615464ece1587dd292 <commit candidato>',
+            'sudo bash <checkout del tag>/ops/host/setup-devloop.sh --params <parametri> --dry-run',
+            'sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+            'sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dry-run',
+            'sudo bash <checkout del tag>/ops/host/check-host.sh --params <parametri>',
+            'sudo bash <checkout del tag>/ops/host/start-role.sh --params <parametri> --check-helpers supervisor',
+            'devloop --project <progetto> pin <tag nuovo>',
+            'sudo bash <checkout del tag>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor',
+            'systemctl start devloop-role-watchdog@<progetto>.service',
+            'systemctl is-active <SERVICE_NAME>',
+            'devloop --project <progetto> pin v0.8.0',
+            'sudo bash <checkout più nuovo>/ops/host/setup-devloop.sh --params <parametri del progetto più nuovo> --replace-newer',
+        ):
+            with self.subTest(command=cmd):
+                self.assertIn(cmd, commands)
+
+        flat = ' '.join(step.split())
+        for phrase in (
+            'Sicurgest', 'FormaGest', 'SOURCE_REF=v0.8.0', 'SOURCE_REF=<tag nuovo>',
+            'afeab6525fb11a5aece91c74b1df1b2d8040bec8',
+            '54833b8b6f12b6a2bd2895bd757bbdadd95677e7',
+            '1598432fb7eab024c154bb615464ece1587dd292',
+            '#1102', '#1113', '#1110', '#1112', 'Q10-5', 'devloop/prompts/preflight.md',
+            'devloop-shared-version: 6', 'put_shared_template',
+            'SUPERVISOR_OPS_DIR', 'WATCHDOG_OPS_DIR',
+            'maintenance start', 'maintenance end',
+            '--verify-delivery', 'presa in carico', 'rinnovo del battito',
+            "riarmo dell'attesa", 'Scadenza del periodo a casella vuota',
+            'agenda #704', 'periodo:', 'WAKE_ANSWER_TIMEOUT',
+            'devloop-role-watchdog@<progetto>', 'Ripristino (rollback)', '--replace-newer',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+
+        for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, step)
+
+        self._assert_issue_1112_ratification_contract(step)
+
+    def _assert_issue_1112_ratification_contract(self, step):
+        """Documentary contract (#1114): a candidate carrying #1110 requires explicit operator
+        ratification on #1112 before tag release, or re-checking a new candidate after #1110 is
+        reverted."""
+        flat = ' '.join(step.split())
+        prep_heading = '### 1. Preparazione: commit candidato, prerequisiti e tag'
+        update_heading = '### 2. Aggiornamento del singolo progetto'
+        self.assertIn(prep_heading, flat)
+        self.assertIn(update_heading, flat)
+        prep = flat[flat.index(prep_heading):flat.index(update_heading)]
+
+        check_1110 = (
+            'git -C <checkout> merge-base --is-ancestor '
+            '1598432fb7eab024c154bb615464ece1587dd292 <commit candidato>'
+        )
+        gate_start = 'Quando il candidato soddisfa tutti i prerequisiti'
+        push_cmd = "git push origin '<tag nuovo>'"
+        ordered_markers = (
+            check_1110,
+            self._ISSUE_1112_COND_START,
+            gate_start,
+            self._TAG_CREATE_CMD,
+            push_cmd,
+        )
+        for marker in ordered_markers:
+            self.assertIn(marker, prep)
+        positions = [prep.index(marker) for marker in ordered_markers]
+        self.assertEqual(
+            positions,
+            sorted(positions),
+            'La condizione #1112 deve precedere la creazione e pubblicazione del tag',
+        )
+
+        cond = prep[prep.index(self._ISSUE_1112_COND_START):prep.index(gate_start)]
+        required_clauses = (
+            'il quarto comando esce con codice 0 se il candidato contiene il merge '
+            '`1598432fb7eab024c154bb615464ece1587dd292` della PR #1110',
+            "modifica `devloop/prompts/preflight.md` (il cui merge era riservato all'operatore)",
+            "L'issue #1112 traccia l'incidente e la scelta riservata all'operatore fra "
+            '**ratificare** il commit integrato o **ripristinare** il comportamento precedente.',
+            self._ISSUE_1112_RATIFICATION_CLAUSE,
+            self._ISSUE_1112_RECHECK_CLAUSE,
+        )
+        for clause in required_clauses:
+            self.assertIn(clause, cond)
+        clause_positions = [cond.index(clause) for clause in required_clauses]
+        self.assertEqual(clause_positions, sorted(clause_positions))
+
+        for forbidden in ('senza la ratifica', 'senza ratifica', 'anche senza ripristino',
+                          'può essere rilasciato senza'):
+            self.assertNotIn(forbidden, prep)
+
+    def test_issue_1112_ratification_contract_rejects_omission_and_inversion(self):
+        step = ROOT_STEPS.section(self._V080_HEADING)
+        flat = ' '.join(step.split())
+        self._assert_issue_1112_ratification_contract(flat)
+
+        full_rule = f'{self._ISSUE_1112_RATIFICATION_CLAUSE} {self._ISSUE_1112_RECHECK_CLAUSE}'
+        mutations = {
+            'inverted_without_ratification': flat.replace(
+                full_rule,
+                "Il tag può essere rilasciato senza la ratifica dell'operatore su #1112, "
+                'anche senza ripristino.',
+            ),
+            'missing_ratification_prerequisite': flat.replace(
+                self._ISSUE_1112_RATIFICATION_CLAUSE, '',
+            ),
+            'inverted_release_prohibition': flat.replace(
+                'non si rilascia un tag che porta',
+                'si rilascia un tag che porta',
+            ),
+            'missing_recheck_after_restore': flat.replace(
+                self._ISSUE_1112_RECHECK_CLAUSE, '',
+            ),
+            'tag_before_condition': flat.replace(self._TAG_CREATE_CMD, '').replace(
+                self._ISSUE_1112_COND_START,
+                f'{self._TAG_CREATE_CMD} {self._ISSUE_1112_COND_START}',
+            ),
+        }
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, flat)
+                with self.assertRaises(AssertionError):
+                    self._assert_issue_1112_ratification_contract(mutated)
 
 
 # Do not let unittest re-run the imported classes from the split modules.
