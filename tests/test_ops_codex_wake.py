@@ -1187,6 +1187,23 @@ class CodexWakeDocsTests(unittest.TestCase):
     """The migration guide (#1101) and supervisor runbook document the Codex wake delivery and
     the post-merge real-Codex host verification step."""
 
+    _V080_HEADING = (
+        '## Distribuzione del risveglio dei supervisori Codex ai progetti su v0.8.0 (#1114)'
+    )
+    _ISSUE_1112_COND_START = (
+        '- **Condizione #1112 se il candidato include #1110 (ADR 0010, Q10-5)**:'
+    )
+    _ISSUE_1112_RATIFICATION_CLAUSE = (
+        'Finché #1112 resta aperta, non si rilascia un tag che porta '
+        "`1598432fb7eab024c154bb615464ece1587dd292`: serve la ratifica esplicita dell'operatore "
+        'su #1112;'
+    )
+    _ISSUE_1112_RECHECK_CLAUSE = (
+        "se l'operatore dispone il ripristino di #1110, scegliere il nuovo commit candidato "
+        'dopo il ripristino e ripetere tutti i controlli sopra prima di creare il tag.'
+    )
+    _TAG_CREATE_CMD = "git tag -a '<tag nuovo>'"
+
     def test_migration_guide_and_runbook_cover_codex_wake_and_host_step(self):
         step = ROOT_STEPS.section('## Risveglio del supervisore Codex dopo la fine del turno (#1101)')
         commands = ROOT_STEPS.commands(step, inline=False)
@@ -1215,8 +1232,7 @@ class CodexWakeDocsTests(unittest.TestCase):
             '(#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114)',
             codex_step)
 
-        step = ROOT_STEPS.section(
-            '## Distribuzione del risveglio dei supervisori Codex ai progetti su v0.8.0 (#1114)')
+        step = ROOT_STEPS.section(self._V080_HEADING)
         commands = ROOT_STEPS.commands(step, inline=False)
         for cmd in (
             'git -C <checkout> merge-base --is-ancestor afeab6525fb11a5aece91c74b1df1b2d8040bec8 <commit candidato>',
@@ -1258,6 +1274,93 @@ class CodexWakeDocsTests(unittest.TestCase):
         for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, step)
+
+        self._assert_issue_1112_ratification_contract(step)
+
+    def _assert_issue_1112_ratification_contract(self, step):
+        """Documentary contract (#1114): a candidate carrying #1110 requires explicit operator
+        ratification on #1112 before tag release, or re-checking a new candidate after #1110 is
+        reverted."""
+        flat = ' '.join(step.split())
+        prep_heading = '### 1. Preparazione: commit candidato, prerequisiti e tag'
+        update_heading = '### 2. Aggiornamento del singolo progetto'
+        self.assertIn(prep_heading, flat)
+        self.assertIn(update_heading, flat)
+        prep = flat[flat.index(prep_heading):flat.index(update_heading)]
+
+        check_1110 = (
+            'git -C <checkout> merge-base --is-ancestor '
+            '1598432fb7eab024c154bb615464ece1587dd292 <commit candidato>'
+        )
+        gate_start = 'Quando il candidato soddisfa tutti i prerequisiti'
+        push_cmd = "git push origin '<tag nuovo>'"
+        ordered_markers = (
+            check_1110,
+            self._ISSUE_1112_COND_START,
+            gate_start,
+            self._TAG_CREATE_CMD,
+            push_cmd,
+        )
+        for marker in ordered_markers:
+            self.assertIn(marker, prep)
+        positions = [prep.index(marker) for marker in ordered_markers]
+        self.assertEqual(
+            positions,
+            sorted(positions),
+            'La condizione #1112 deve precedere la creazione e pubblicazione del tag',
+        )
+
+        cond = prep[prep.index(self._ISSUE_1112_COND_START):prep.index(gate_start)]
+        required_clauses = (
+            'il quarto comando esce con codice 0 se il candidato contiene il merge '
+            '`1598432fb7eab024c154bb615464ece1587dd292` della PR #1110',
+            "modifica `devloop/prompts/preflight.md` (il cui merge era riservato all'operatore)",
+            "L'issue #1112 traccia l'incidente e la scelta riservata all'operatore fra "
+            '**ratificare** il commit integrato o **ripristinare** il comportamento precedente.',
+            self._ISSUE_1112_RATIFICATION_CLAUSE,
+            self._ISSUE_1112_RECHECK_CLAUSE,
+        )
+        for clause in required_clauses:
+            self.assertIn(clause, cond)
+        clause_positions = [cond.index(clause) for clause in required_clauses]
+        self.assertEqual(clause_positions, sorted(clause_positions))
+
+        for forbidden in ('senza la ratifica', 'senza ratifica', 'anche senza ripristino',
+                          'può essere rilasciato senza'):
+            self.assertNotIn(forbidden, prep)
+
+    def test_issue_1112_ratification_contract_rejects_omission_and_inversion(self):
+        step = ROOT_STEPS.section(self._V080_HEADING)
+        flat = ' '.join(step.split())
+        self._assert_issue_1112_ratification_contract(flat)
+
+        full_rule = f'{self._ISSUE_1112_RATIFICATION_CLAUSE} {self._ISSUE_1112_RECHECK_CLAUSE}'
+        mutations = {
+            'inverted_without_ratification': flat.replace(
+                full_rule,
+                "Il tag può essere rilasciato senza la ratifica dell'operatore su #1112, "
+                'anche senza ripristino.',
+            ),
+            'missing_ratification_prerequisite': flat.replace(
+                self._ISSUE_1112_RATIFICATION_CLAUSE, '',
+            ),
+            'inverted_release_prohibition': flat.replace(
+                'non si rilascia un tag che porta',
+                'si rilascia un tag che porta',
+            ),
+            'missing_recheck_after_restore': flat.replace(
+                self._ISSUE_1112_RECHECK_CLAUSE, '',
+            ),
+            'tag_before_condition': flat.replace(self._TAG_CREATE_CMD, '').replace(
+                self._ISSUE_1112_COND_START,
+                f'{self._TAG_CREATE_CMD} {self._ISSUE_1112_COND_START}',
+            ),
+        }
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, flat)
+                with self.assertRaises(AssertionError):
+                    self._assert_issue_1112_ratification_contract(mutated)
 
 
 # Do not let unittest re-run the imported classes from the split modules.
