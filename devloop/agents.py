@@ -1170,6 +1170,32 @@ class ToolChanged(StartFailure):
     for the turns after it. A failure of the tool, as ``StartFailure``: a ``tool_failure``."""
 
 
+# The longest single argument Linux passes to a program, its final NUL included
+# (``MAX_ARG_STRLEN``, 32 pages): a longer one fails the ``exec`` with ``E2BIG``.
+MAX_ARG_STRLEN = 32 * os.sysconf('SC_PAGE_SIZE')
+
+
+class PromptTooLarge(StartFailure):
+    """A turn refused before it started (#1122): its CLI takes the prompt as one argument (agy,
+    ``build_command``), and the prompt is longer than ``MAX_ARG_STRLEN`` allows, so the
+    ``exec`` would fail with ``Argument list too long``, again at each retry. A failure of the
+    tool, as ``StartFailure``: a ``tool_failure``, whose reason says so."""
+
+
+def prompt_too_large(agent, prompt, stdin):
+    """The reason a turn of ``agent`` cannot start with ``prompt`` (#1122), or None: a CLI that
+    does not read it from standard input (``stdin`` None, agy) gets it as one argument, which
+    the kernel refuses over ``MAX_ARG_STRLEN`` bytes, its final NUL included."""
+    if stdin is not None:
+        return None
+    size = len(prompt.encode('utf-8'))
+    if size < MAX_ARG_STRLEN:
+        return None
+    return (f'{agent.key} not started: its prompt is {size} bytes, and {agent.kind} takes it as '
+            f'one argument, which the kernel accepts up to {MAX_ARG_STRLEN - 1} bytes '
+            '(MAX_ARG_STRLEN); a retry with the same prompt fails the same way')
+
+
 # A CLI that could not start for a missing or non-executable binary is started once more, after
 # this pause, in the same turn (#218): an update that replaces the binary lasts a few seconds.
 START_RETRY_SECONDS = 30
@@ -1606,9 +1632,13 @@ class AgentRunner:
             argv = self.agent_user.command(argv)
         prompt_file = stem.with_suffix('.prompt.md')
         prompt_file.write_text(prompt, encoding='utf-8')
+        log = stem.with_suffix('.log')
+        too_large = prompt_too_large(agent, prompt, stdin)
+        if too_large:  # never started (#1122): the exec would fail with E2BIG
+            log.write_text(f'$ {cli} ({mode})\n{too_large}\n', encoding='utf-8')
+            raise PromptTooLarge(too_large, log)
         if self._on_turn:
             self._on_turn(agent, prompt_file)
-        log = stem.with_suffix('.log')
         # The limits of this turn, to its end (#978, #980): those of now, or those its action
         # holds.
         limit, stall, env = self._limits()
