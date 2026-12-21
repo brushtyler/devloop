@@ -49,6 +49,24 @@ def _lock_held(path):
     return False
 
 
+def _kill_waiters(role_home):
+    """Terminate any detached ``role-wait.sh`` processes recorded under ``role_home``."""
+    root = role_home / '.local/state/devloop-supervisor-wait'
+    if not root.exists():
+        return
+    for meta in root.rglob('wait.meta'):
+        try:
+            parts = meta.read_text().split()
+        except FileNotFoundError:
+            continue
+        if not parts or not parts[0].isdigit():
+            continue
+        try:
+            os.kill(int(parts[0]), signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+
+
 def _install_fake_tmux(bin_dir, state_dir):
     """A fake ``tmux`` backed by files under ``state_dir``:
     - ``<session>.meta``: ``<dead> <session_id> <created>`` (present iff session is open);
@@ -241,20 +259,7 @@ esac''')
         self.addCleanup(self._kill_all_waiters)
 
     def _kill_all_waiters(self):
-        root = self.role_home / '.local/state/devloop-supervisor-wait'
-        if not root.exists():
-            return
-        for meta in root.rglob('wait.meta'):
-            try:
-                parts = meta.read_text().split()
-            except FileNotFoundError:
-                continue
-            if not parts or not parts[0].isdigit():
-                continue
-            try:
-                os.kill(int(parts[0]), signal.SIGKILL)
-            except ProcessLookupError:
-                continue
+        _kill_waiters(self.role_home)
 
     def make_project(self, name):
         state = self.tmp / f'state-{name}'
@@ -1698,14 +1703,7 @@ exit 95
             self.assertEqual(sess, 'devloop-supervisor')
             self.assertNotEqual(start_id, '-')
         finally:
-            meta = role_home / '.local/state/devloop-supervisor-wait/_default/wait.meta'
-            if meta.exists():
-                parts = meta.read_text().split()
-                if parts and parts[0].isdigit():
-                    try:
-                        os.kill(int(parts[0]), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+            _kill_waiters(role_home)
 
 
 class CodexWakeDocsTests(unittest.TestCase):
