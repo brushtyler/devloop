@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 6
+# devloop-shared-version: 7
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -146,21 +146,22 @@ Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è 
 (ADR 0013, passo 5) e un nome di ruolo coordinator è rifiutato:
 
   devloop [--project NOME] role status
-                                   lo stato del supervisore: la CLI e il modello di
-                                   [roles.supervisor], la sessione, lo stop e un eventuale
-                                   cambio di profilo interrotto (#1098)
+                                   lo stato del supervisore: profilo richiesto, profilo
+                                   effettivo e origine della configurazione, la sessione, lo
+                                   stop e un eventuale cambio di profilo interrotto (#1098, #1117)
   devloop [--project NOME] role start|stop supervisor [--dry-run]
           [--reason "<motivo>"] [--until "<fine>"] (solo stop)
                                    avvia la sessione (e aspetta il primo battito) o la chiude,
                                    senza toccare la configurazione: il ruolo fermo resta
                                    un'anomalia, «fermato dall'operatore»
-  devloop [--project NOME] role switch supervisor --cli claude|codex
-          --model MODELLO [--provider FORNITORE] [--dry-run]
-                                   sposta il supervisore su un'altra CLI: controlla i
-                                   prerequisiti, salva una copia dell'overlay, cambia
-                                   [roles.supervisor], riavvia il servizio, chiude la sessione
-                                   e i processi residui della CLI di prima, avvia la sessione
-                                   nuova
+  devloop [--project NOME] role switch supervisor [--cli claude|codex]
+          [--model MODELLO] [--effort EFFORT] [--provider FORNITORE] [--dry-run]
+                                   cambia CLI, modello o effort del supervisore in
+                                   [roles.supervisor] per questo progetto (#753, #1117):
+                                   controlla compatibilità e prerequisiti, salva una copia
+                                   dell'overlay, cambia [roles.supervisor], riavvia il
+                                   servizio, chiude la sessione e i processi residui del
+                                   progetto, avvia la sessione nuova
   devloop [--project NOME] role retry supervisor [--clear-stop] [--dry-run]
                                    un solo retry esplicito di un cambio di profilo interrotto
                                    o fallito (#1098), riprendendo dalla fase raggiunta
@@ -172,7 +173,8 @@ Il ruolo esterno al servizio e la sua CLI (#753), come root; il coordinatore è 
                                    della salute (#1098; --clear-stop revoca un eventuale role
                                    stop e chiude la misura role-stop:supervisor)
   devloop [--project NOME] role switch host --cli claude|codex|agy --model MODELLO
-          [--dry-run]                sostituisce la sola sessione dell'agent dell'host
+          [--effort EFFORT] [--dry-run]
+                                   sostituisce la sola sessione dell'agent dell'host
   devloop [--project NOME] role boot [--operator-uid UID]
                                    la sessione del supervisore acceso all'avvio dell'host
                                    (#926): la esegue l'unità devloop-role-boot@<progetto>
@@ -1288,9 +1290,10 @@ rdie() {
 
 # overlay_tool OPERAZIONE FILE RUOLO [ARGOMENTI...]: [roles.RUOLO] di FILE, un overlay o una sua
 # copia, letto come check-host.sh, con tomllib, senza eseguirne nulla.
-# - get: stampa "kind model provider name"; esce con 4 senza la tabella.
+# - get: stampa "kind model provider name effort" ("-" se effort manca); esce con 4 senza la
+#   tabella.
 # - set NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella cambiate,
-#   sul posto (i commenti e le altre chiavi restano).
+#   sul posto (i commenti e le altre chiavi restano); un valore vuoto (CHIAVE=) toglie la chiave.
 # Ogni scrittura si verifica rileggendo NUOVO: la tabella è quella voluta e il resto è identico;
 # altrimenti esce con 6 e il motivo. Esce con 3 su un file che non si legge, con 5 su roles.RUOLO
 # che non è una tabella; il motivo su stdout.
@@ -1395,7 +1398,13 @@ if op == 'get':
                for f in fields):
         fail(6, f'{path}: [roles.{role}] non ha kind, model, provider e name come il comando li '
                 'scrive: correggerla a mano')
-    print(*fields)
+    effort = '-'
+    if 'effort' in current:
+        raw_effort = current.get('effort')
+        if not isinstance(raw_effort, str) or not re.fullmatch(r'[a-z]{1,16}', raw_effort):
+            fail(6, f'{path}: [roles.{role}] ha effort non valido ({raw_effort!r}): correggerla a mano')
+        effort = raw_effort
+    print(*fields, effort)
     sys.exit(0)
 dest, *items = rest
 lines = text.splitlines(keepends=True)
@@ -1408,9 +1417,19 @@ if op == 'set':
     start, end = where
     expected = dict(current)
     for key, value in pairs(items).items():
+        key_line = re.compile(r'[ \t]*' + re.escape(key) + r'[ \t]*=')
+        if value == '':
+            expected.pop(key, None)
+            i = start + 1
+            while i < end:
+                if key_line.match(lines[i]):
+                    del lines[i]
+                    end -= 1
+                else:
+                    i += 1
+            continue
         expected[key] = value
         line = f'{key} = {toml(value)}\n'
-        key_line = re.compile(r'[ \t]*' + re.escape(key) + r'[ \t]*=')
         for i in range(start + 1, end):
             if key_line.match(lines[i]):
                 lines[i] = line
@@ -1421,6 +1440,503 @@ if op == 'set':
     write(''.join(lines), expected, data, dest)
 else:
     fail(2, f'operazione sconosciuta: {op}')
+EOF
+}
+
+# validate_profile CLI MODELLO EFFORT FORNITORE [CHI] (#1117): controlla compatibilità di CLI,
+# modello, effort e fornitore prima di cambiare stato (le stesse regole di devloop/config.py e
+# ops/lib.sh). Torna 0 se compatibile, 1 con il motivo su stdout se no.
+validate_profile() {
+    python3 -I -B - "$@" <<'EOF'
+import re, sys
+cli, model, effort, provider = sys.argv[1:5]
+who = sys.argv[5] if len(sys.argv) > 5 else 'role'
+CLI_EFFORTS = {
+    'claude': ('low', 'medium', 'high', 'max'),
+    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+    'agy': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+}
+CLI_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai'}
+MODEL_PROVIDERS = (('claude-', 'anthropic'), ('gpt-', 'openai'), ('gemini-', 'google'))
+KNOWN_PROVIDERS = frozenset(p for _, p in MODEL_PROVIDERS)
+
+
+def prefix_provider(name):
+    low = name.lower()
+    for pref, prov in MODEL_PROVIDERS:
+        if low.startswith(pref):
+            return prov
+    return ''
+
+
+def agy_suffix(name):
+    for level in CLI_EFFORTS['agy']:
+        if name.endswith('-' + level) and len(name) > len(level) + 1:
+            return level
+    return ''
+
+
+if cli not in CLI_EFFORTS:
+    print(f"CLI sconosciuta: '{cli}' (claude, codex o agy)")
+    sys.exit(1)
+if cli == 'agy' and who == 'role':
+    print("agy non è ammessa per il supervisor finché non è provata (ADR 0002, decisioni "
+          "riservate all'operatore, modificata il 2026-12-01 da #753): scegliere claude o codex")
+    sys.exit(1)
+if not model or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}', model):
+    print(f"modello non valido: '{model}'")
+    sys.exit(1)
+norm_provider = provider.strip().lower() if provider else ''
+if provider and not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', norm_provider):
+    print(f"fornitore non valido: '{provider}'")
+    sys.exit(1)
+cli_prov = CLI_PROVIDERS.get(cli, '')
+known = prefix_provider(model)
+if cli_prov and known and known != cli_prov:
+    print(f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
+          f"non compatibile con la CLI '{cli}'")
+    sys.exit(1)
+if norm_provider and known and known != norm_provider:
+    print(f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
+          f"non a '{norm_provider}'")
+    sys.exit(1)
+if cli_prov and norm_provider in KNOWN_PROVIDERS and norm_provider != cli_prov:
+    print(f"profilo non supportato: il fornitore '{norm_provider}' non è compatibile con la CLI "
+          f"'{cli}' (atteso '{cli_prov}')")
+    sys.exit(1)
+if effort:
+    allowed = CLI_EFFORTS[cli]
+    if effort not in allowed:
+        print(f"profilo non supportato: effort '{effort}' non supportato da {cli} "
+              f"(ammessi: {', '.join(allowed)})")
+        sys.exit(1)
+    if cli == 'agy':
+        suffix = agy_suffix(model)
+        if suffix and suffix != effort:
+            print(f"profilo non supportato: effort '{effort}' contraddice il suffisso '{suffix}' "
+                  f"del modello '{model}'")
+            sys.exit(1)
+EOF
+}
+
+# role_profile_report MODO RUOLO CLI MODELLO FORNITORE EFFORT SESSION_OPEN [ORIGINE] (#1117):
+# stampa in `role status` (MODO=status) e `role switch --dry-run` (MODO=dry-run) il profilo
+# richiesto, il profilo effettivo e l'origine della configurazione, indicando l'effort effettivo
+# come "sconosciuto" quando la CLI non lo attesta. Legge solo file locali (params.env, file di
+# configurazione della CLI, trascrizioni di sessione, e gli argomenti dei processi della sessione
+# passati su stdin), senza avviare la CLI né leggere credenziali.
+role_profile_report() {
+    local mode=$1 role=$2 r_cli=$3 r_model=$4 r_prov=$5 r_effort=$6 sess_open=$7 req_origin=${8:-overlay [roles.$2]}
+    local user session spids='' proc_lines='' sess_start='' beat_sess='' bs_at='' bs_sess=''
+    user=$(role_user "$role")
+    session=$(role_session "$role")
+    if [ "$sess_open" = 1 ]; then
+        spids=$(session_pids "$user" "$session")
+        if [ -n "$spids" ]; then
+            proc_lines=$({ ps -u "$user" -o pid=,args= 2>/dev/null || true; } \
+                | awk -v want=" $spids " '{ pid = $1 } index(want, " " pid " ") { print }')
+        fi
+        beat_sess=$COORDINATION_DIR/heartbeat/$role.session
+        if [ -f "$beat_sess" ] && ! [ -L "$beat_sess" ] \
+            && read -r bs_at bs_sess _ <"$beat_sess" 2>/dev/null \
+            && [[ $bs_at =~ ^[0-9]{1,12}$ ]] && [ "$bs_sess" = "$session" ]; then
+            sess_start=$bs_at
+        fi
+    fi
+    local pfile=${params:-${WATCHDOG_OPS_DIR:+$WATCHDOG_OPS_DIR/params.env}}
+    python3 -I -B - \
+        "$mode" "$role" "$r_cli" "$r_model" "$r_prov" "$r_effort" "$sess_open" \
+        "$req_origin" "$user" "$pfile" "$sess_start" "$proc_lines" <<'EOF'
+import json, os, pwd, re, shlex, sys, tomllib
+from datetime import datetime, timezone
+
+(mode, role, req_cli, req_model, req_prov, req_effort, sess_open,
+ req_origin, user, params_file, sess_start, raw_procs) = sys.argv[1:13]
+proc_lines = [line for line in raw_procs.splitlines() if line.strip()]
+LIMIT = 1 << 20
+
+
+def load_file(path, kind):
+    if not path:
+        return None
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except OSError:
+        return None
+    if len(raw) > LIMIT:
+        return None
+    try:
+        text = raw.decode('utf-8')
+        data = json.loads(text) if kind == 'json' else tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_params(path):
+    vals = {}
+    if not path or not os.path.isfile(path) or os.path.islink(path):
+        return vals
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                s = line.strip()
+                if not s or s.startswith('#') or '=' not in s:
+                    continue
+                k, _, v = s.partition('=')
+                k = k.strip()
+                if not re.fullmatch(r'[A-Z0-9_]+', k):
+                    continue
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                    v = v[1:-1]
+                vals[k] = v
+    except OSError:
+        pass
+    return vals
+
+
+pvals = read_params(params_file)
+home = pvals.get('SUPERVISOR_HOME', '')
+if not home:
+    try:
+        home = pwd.getpwnam(user).pw_dir
+    except KeyError:
+        home = ''
+workdir = pvals.get('SUPERVISOR_CLONE', '')
+if not workdir and home and pvals.get('REPO'):
+    repo_name = pvals['REPO'].rstrip('/').split('/')[-1]
+    if repo_name:
+        workdir = os.path.join(home, repo_name)
+
+
+def short(path):
+    if home and (path == home or path.startswith(home + '/')):
+        return '~' + path[len(home):]
+    return path
+
+
+def cli_config_effort(cli):
+    if cli == 'claude':
+        effort, src = '', ''
+        paths = []
+        if home:
+            paths.append(os.path.join(home, '.claude/settings.json'))
+        if workdir:
+            paths.append(os.path.join(workdir, '.claude/settings.json'))
+            paths.append(os.path.join(workdir, '.claude/settings.local.json'))
+        for path in paths:
+            data = load_file(path, 'json')
+            if not isinstance(data, dict):
+                continue
+            val = data.get('effortLevel')
+            if isinstance(val, str) and val.strip():
+                effort, src = val.strip(), f'{short(path)} (effortLevel)'
+            env = data.get('env')
+            if isinstance(env, dict):
+                ev = env.get('CLAUDE_CODE_EFFORT_LEVEL')
+                if isinstance(ev, str) and ev.strip():
+                    effort, src = ev.strip(), f'{short(path)} (env.CLAUDE_CODE_EFFORT_LEVEL)'
+        return effort, src
+    if cli == 'codex':
+        config = load_file(os.path.join(home, '.codex/config.toml'), 'toml') if home else None
+        config = config if isinstance(config, dict) else {}
+        origin = {}
+
+        def merge(base, over, label):
+            for key, value in over.items():
+                if isinstance(value, dict) and isinstance(base.get(key), dict):
+                    base[key] = merge(dict(base[key]), value, None)
+                else:
+                    base[key] = value
+                if label:
+                    origin[key] = label
+            return base
+
+        effective = merge({}, config, '~/.codex/config.toml') if config else {}
+        markers = config.get('project_root_markers', ['.git'])
+        if workdir and isinstance(markers, list) and all(
+                isinstance(m, str) and m and not m.startswith('/') for m in markers):
+            real_workdir = os.path.realpath(workdir)
+            chain, directory = [], real_workdir
+            while True:
+                chain.append(directory)
+                if not markers or any(os.path.lexists(os.path.join(directory, m)) for m in markers):
+                    break
+                parent = os.path.dirname(directory)
+                if parent == directory:
+                    chain = [real_workdir]
+                    break
+                directory = parent
+            real_home = os.path.realpath(home) if home else ''
+            for directory in reversed(chain):
+                if real_home and directory == real_home:
+                    continue
+                path = os.path.join(directory, '.codex/config.toml')
+                layer = load_file(path, 'toml')
+                if not isinstance(layer, dict):
+                    continue
+                label = short(os.path.join(workdir, os.path.relpath(path, real_workdir))) \
+                    if directory == real_workdir else short(path)
+                merge(effective, layer, label)
+        profile = effective.get('profile')
+        profiles = effective.get('profiles')
+        if isinstance(profile, str) and isinstance(profiles, dict) \
+                and isinstance(profiles.get(profile), dict):
+            merge(effective, profiles[profile],
+                  f'profilo {profile} di {origin.get("profiles", "~/.codex/config.toml")}')
+        val = effective.get('model_reasoning_effort')
+        if isinstance(val, str) and val.strip():
+            src = origin.get('model_reasoning_effort', '~/.codex/config.toml')
+            return val.strip(), f'{src} (model_reasoning_effort)'
+        return '', ''
+    return '', ''
+
+
+def parse_running_cli(lines):
+    """Extract (cli, model, effort) from the running CLI process in session_pids, if any."""
+    for line in lines:
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        cmd = parts[1]
+        try:
+            tokens = shlex.split(cmd)
+        except ValueError:
+            tokens = cmd.split()
+        cli_idx, found_cli = None, ''
+        for idx, tok in enumerate(tokens[:3]):
+            base = os.path.basename(tok)
+            if base in ('claude', 'codex', 'agy'):
+                cli_idx, found_cli = idx, base
+                break
+        if not found_cli:
+            continue
+        model, effort = '', ''
+        i = cli_idx + 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ('--model', '-m') and i + 1 < len(tokens):
+                model = tokens[i + 1]
+                i += 2
+            elif tok.startswith('--model='):
+                model = tok.split('=', 1)[1]
+                i += 1
+            elif found_cli == 'claude' and tok == '--effort' and i + 1 < len(tokens):
+                effort = tokens[i + 1]
+                i += 2
+            elif found_cli == 'claude' and tok.startswith('--effort='):
+                effort = tok.split('=', 1)[1]
+                i += 1
+            elif found_cli == 'codex' and tok in ('-c', '--config') and i + 1 < len(tokens):
+                m = re.match(r'^model_reasoning_effort\s*=\s*"?([a-z]+)"?$', tokens[i + 1].strip())
+                if m:
+                    effort = m.group(1)
+                i += 2
+            elif found_cli == 'codex' and tok.startswith('-c'):
+                m = re.match(r'^-cmodel_reasoning_effort\s*=\s*"?([a-z]+)"?$', tok.strip())
+                if m:
+                    effort = m.group(1)
+                i += 1
+            else:
+                i += 1
+        return found_cli, model, effort
+    return '', '', ''
+
+
+def parse_iso_epoch(ts):
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+
+
+def cli_runtime_attestation(cli):
+    """Read (model, effort, seen_transcript) attested by the CLI's newest session transcript for
+    workdir since sess_start, if present locally."""
+    if not home or not workdir:
+        return '', '', False
+    real_wd = os.path.realpath(workdir)
+    min_ts = int(sess_start) if sess_start.isdigit() else 0
+    if cli == 'codex':
+        root = os.path.join(home, '.codex/sessions')
+        if not os.path.isdir(root):
+            return '', '', False
+        files = []
+        for dirpath, _, names in os.walk(root):
+            for name in names:
+                if name.endswith('.jsonl'):
+                    p = os.path.join(dirpath, name)
+                    try:
+                        st = os.stat(p)
+                    except OSError:
+                        continue
+                    if min_ts and st.st_mtime < min_ts - 2:
+                        continue
+                    files.append((st.st_mtime, p))
+        files.sort(reverse=True)
+        for _, path in files[:40]:
+            try:
+                with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                    lines = fh.readlines()
+            except OSError:
+                continue
+            matched = False
+            model, effort = '', ''
+            for raw in lines:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                rtype = rec.get('type')
+                payload = rec.get('payload') if isinstance(rec.get('payload'), dict) else {}
+                if rtype == 'session_meta':
+                    cwd = payload.get('cwd')
+                    if isinstance(cwd, str) and os.path.realpath(cwd) == real_wd:
+                        ts = parse_iso_epoch(payload.get('timestamp') or rec.get('timestamp'))
+                        if min_ts and ts is not None and ts < min_ts - 2:
+                            matched = False
+                            break
+                        matched = True
+                elif matched and rtype == 'turn_context':
+                    m = payload.get('model')
+                    if isinstance(m, str) and m.strip():
+                        model = m.strip()
+                    e = payload.get('effort') or payload.get('reasoning_effort')
+                    if isinstance(e, str) and e.strip():
+                        effort = e.strip()
+            if matched:
+                return model, effort, True
+        return '', '', False
+    if cli == 'claude':
+        root = os.path.join(home, '.claude/projects')
+        if not os.path.isdir(root):
+            return '', '', False
+        files = []
+        for dirpath, _, names in os.walk(root):
+            for name in names:
+                if name.endswith('.jsonl'):
+                    p = os.path.join(dirpath, name)
+                    try:
+                        st = os.stat(p)
+                    except OSError:
+                        continue
+                    if min_ts and st.st_mtime < min_ts - 2:
+                        continue
+                    files.append((st.st_mtime, p))
+        files.sort(reverse=True)
+        for _, path in files[:40]:
+            try:
+                with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                    lines = fh.readlines()
+            except OSError:
+                continue
+            matched = False
+            model, effort = '', ''
+            for raw in lines:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                cwd = rec.get('cwd')
+                if isinstance(cwd, str) and os.path.realpath(cwd) == real_wd:
+                    matched = True
+                msg = rec.get('message') if isinstance(rec.get('message'), dict) else {}
+                m = msg.get('model') or rec.get('model')
+                if isinstance(m, str) and m.strip():
+                    model = m.strip()
+                e = rec.get('effort') or rec.get('effortLevel') or msg.get('effort')
+                if isinstance(e, str) and e.strip():
+                    effort = e.strip()
+            if matched:
+                return model, effort, True
+        return '', '', False
+    return '', '', False
+
+
+req_effort_txt = req_effort or 'non impostato'
+req_desc = (f'CLI {req_cli}, modello {req_model}, effort {req_effort_txt}, '
+            f'fornitore {req_prov} (origine: {req_origin})')
+
+cfg_effort, cfg_src = cli_config_effort(req_cli)
+
+if mode == 'dry-run':
+    if req_effort:
+        eff_effort = req_effort
+        eff_origin = f'{req_origin} (opzione CLI all\'avvio)'
+        if cfg_effort:
+            eff_origin += f'; prevale su {cfg_src}'
+    elif cfg_effort:
+        eff_effort = cfg_effort
+        eff_origin = f'modello da {req_origin}; effort da {cfg_src}'
+    else:
+        eff_effort = 'sconosciuto'
+        eff_origin = f'modello da {req_origin}; effort non attestato dalla CLI'
+    print(f'devloop: [dry-run] profilo richiesto: {req_desc}')
+    print(f'devloop: [dry-run] profilo effettivo previsto: CLI {req_cli}, modello {req_model}, '
+          f'effort {eff_effort} (origine: {eff_origin})')
+    sys.exit(0)
+
+if sess_open != '1':
+    if req_effort:
+        next_effort = req_effort
+        next_origin = f'{req_origin} (opzione CLI all\'avvio)'
+        if cfg_effort:
+            next_origin += f'; prevale su {cfg_src}'
+    elif cfg_effort:
+        next_effort = cfg_effort
+        next_origin = f'modello da {req_origin}; effort da {cfg_src}'
+    else:
+        next_effort = 'sconosciuto'
+        next_origin = f'modello da {req_origin}; effort non attestato dalla CLI'
+    print(f'devloop: {role}: profilo richiesto: {req_desc}; '
+          f'profilo effettivo: nessuna sessione attiva '
+          f'(al prossimo avvio: CLI {req_cli}, modello {req_model}, effort {next_effort}; '
+          f'origine: {next_origin})')
+    sys.exit(0)
+
+run_cli, run_model, run_effort = parse_running_cli(proc_lines)
+eff_cli = run_cli or req_cli
+att_model, att_effort, has_att = cli_runtime_attestation(eff_cli)
+if eff_cli != req_cli:
+    cfg_effort, cfg_src = cli_config_effort(eff_cli)
+
+if att_model:
+    eff_model = att_model
+elif run_model:
+    eff_model = run_model
+else:
+    eff_model = 'sconosciuto'
+
+if att_effort:
+    eff_effort = att_effort
+    eff_origin = f'attestato dalla CLI ({eff_cli})'
+    if run_effort:
+        eff_origin += '; opzione CLI della sessione da overlay [roles.supervisor]'
+    elif cfg_src:
+        eff_origin += f'; configurazione: {cfg_src}'
+elif run_effort:
+    eff_effort = run_effort
+    eff_origin = 'opzione CLI della sessione (da overlay [roles.supervisor])'
+elif run_cli and cfg_effort:
+    eff_effort = cfg_effort
+    eff_origin = cfg_src
+else:
+    eff_effort = 'sconosciuto'
+    eff_origin = 'non attestato dalla CLI'
+    if has_att:
+        eff_origin = 'non attestato dalla CLI (sessione senza effort dichiarato)'
+
+print(f'devloop: {role}: profilo richiesto: {req_desc}; '
+      f'profilo effettivo: CLI {eff_cli}, modello {eff_model}, effort {eff_effort} '
+      f'(origine: {eff_origin})')
 EOF
 }
 
@@ -1737,12 +2253,21 @@ switch_state_file() {
     printf '%s/%s.switch' "$rest" "$1"
 }
 
+# fmt_profile CLI MODELLO [EFFORT]: forma compatta del profilo per log e diagnosi (#1117).
+fmt_profile() {
+    if [ -n "${3:-}" ]; then
+        printf '%s/%s (effort %s)' "$1" "$2" "$3"
+    else
+        printf '%s/%s' "$1" "$2"
+    fi
+}
+
 # switch_state_reset: azzera le variabili dello stato del cambio di profilo.
 switch_state_reset() {
     sw_state='' sw_phase='' sw_started='' sw_updated='' sw_author=''
     sw_attempts=0 sw_retries=0 sw_max_retries=$ROLE_SWITCH_MAX_RETRIES
-    sw_backup='' sw_old_kind='' sw_old_model='' sw_old_provider='' sw_old_name=''
-    sw_new_kind='' sw_new_model='' sw_new_provider='' sw_new_name=''
+    sw_backup='' sw_old_kind='' sw_old_model='' sw_old_provider='' sw_old_name='' sw_old_effort=''
+    sw_new_kind='' sw_new_model='' sw_new_provider='' sw_new_name='' sw_new_effort=''
     sw_steps='' sw_last_error='' sw_target_error='' sw_rollback_error=''
 }
 
@@ -1761,7 +2286,7 @@ backup_path_valid() {
 }
 
 # switch_state_valid RUOLO [MINE]: legge e valida lo stato durevole del cambio di profilo di
-# RUOLO (#1098), file regolare di root, non un link; torna 0 se presente e valido.
+# RUOLO (#1098, effort #1117), file regolare di root, non un link; torna 0 se presente e valido.
 switch_state_valid() {
     local file line key val
     switch_state_reset
@@ -1787,10 +2312,12 @@ switch_state_valid() {
             old_model) sw_old_model=$val ;;
             old_provider) sw_old_provider=$val ;;
             old_name) sw_old_name=$val ;;
+            old_effort) sw_old_effort=$val ;;
             new_kind) sw_new_kind=$val ;;
             new_model) sw_new_model=$val ;;
             new_provider) sw_new_provider=$val ;;
             new_name) sw_new_name=$val ;;
+            new_effort) sw_new_effort=$val ;;
             steps) sw_steps=$val ;;
             last_error) sw_last_error=$val ;;
             target_error) sw_target_error=$val ;;
@@ -1810,6 +2337,8 @@ switch_state_valid() {
         && [[ $sw_new_provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || return 1
     [[ $sw_old_name =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] \
         && [[ $sw_new_name =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
+    [ -z "$sw_old_effort" ] || [[ $sw_old_effort =~ ^[a-z]{1,16}$ ]] || return 1
+    [ -z "$sw_new_effort" ] || [[ $sw_new_effort =~ ^[a-z]{1,16}$ ]] || return 1
     backup_path_syntax "$sw_backup"
 }
 
@@ -1837,11 +2366,11 @@ switch_state_save() {
     s_rerr=${sw_rollback_error//[[:cntrl:]]/ }
     tmp=$(mktemp "$rest/.switch-XXXXXX") || return 1
     if ! {
-        printf 'version=1\nstate=%s\nphase=%s\nstarted_at=%s\nupdated_at=%s\nauthor=%s\nattempts=%s\nretries=%s\nmax_retries=%s\nbackup=%s\nold_kind=%s\nold_model=%s\nold_provider=%s\nold_name=%s\nnew_kind=%s\nnew_model=%s\nnew_provider=%s\nnew_name=%s\nsteps=%s\nlast_error=%s\ntarget_error=%s\nrollback_error=%s\n' \
+        printf 'version=1\nstate=%s\nphase=%s\nstarted_at=%s\nupdated_at=%s\nauthor=%s\nattempts=%s\nretries=%s\nmax_retries=%s\nbackup=%s\nold_kind=%s\nold_model=%s\nold_provider=%s\nold_name=%s\nold_effort=%s\nnew_kind=%s\nnew_model=%s\nnew_provider=%s\nnew_name=%s\nnew_effort=%s\nsteps=%s\nlast_error=%s\ntarget_error=%s\nrollback_error=%s\n' \
             "$sw_state" "$sw_phase" "$sw_started" "$sw_updated" "${sw_author:-$author}" \
             "$sw_attempts" "$sw_retries" "$sw_max_retries" "$sw_backup" \
-            "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" \
-            "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" \
+            "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" "$sw_old_effort" \
+            "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" "$sw_new_effort" \
             "$s_steps" "$s_err" "$s_terr" "$s_rerr" >"$tmp" \
             && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$file"
     }; then
@@ -1860,8 +2389,10 @@ switch_state_clear() {
 # interrotto/fallito (con le variabili di switch_state_valid già caricate); con FERMATO=1 indica
 # --clear-stop nei comandi di ripresa.
 switch_status_summary() {
-    local role=$1 is_stopped=${2:-0} label detail next opt=''
+    local role=$1 is_stopped=${2:-0} label detail next opt='' old_p new_p
     [ "$is_stopped" != 1 ] || opt=' --clear-stop'
+    old_p=$(fmt_profile "$sw_old_kind" "$sw_old_model" "$sw_old_effort")
+    new_p=$(fmt_profile "$sw_new_kind" "$sw_new_model" "$sw_new_effort")
     case $sw_state in
         in_progress) label='cambio di profilo interrotto' ;;
         failed) label='cambio di profilo fallito' ;;
@@ -1869,10 +2400,10 @@ switch_status_summary() {
         both_blocked) label='entrambi i profili disponibili sono bloccati' ;;
     esac
     if [ "$sw_state" = both_blocked ]; then
-        detail="profilo di destinazione ($sw_new_kind, $sw_new_model) fallito: ${sw_target_error:-$sw_last_error}; ripristino del profilo precedente ($sw_old_kind, $sw_old_model) fallito: ${sw_rollback_error:-$sw_last_error}"
+        detail="profilo di destinazione ($sw_new_kind, $sw_new_model${sw_new_effort:+, effort $sw_new_effort}) fallito: ${sw_target_error:-$sw_last_error}; ripristino del profilo precedente ($sw_old_kind, $sw_old_model${sw_old_effort:+, effort $sw_old_effort}) fallito: ${sw_rollback_error:-$sw_last_error}"
         next="risolvere la causa e completare il ripristino con devloop --project $project role rollback $role$opt"
     else
-        detail="$sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model; fase: $sw_phase; tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries"
+        detail="$old_p -> $new_p; fase: $sw_phase; tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries"
         [ -z "$sw_last_error" ] || detail="$detail; motivo: $sw_last_error"
         if [ "$sw_retries" -lt "$sw_max_retries" ]; then
             next="riprovare una volta con devloop --project $project role retry $role$opt, oppure ripristinare con devloop --project $project role rollback $role$opt"
@@ -1905,7 +2436,7 @@ rollback_failed() {
     local reason=$1
     trap - INT TERM
     switch_state_save both_blocked rollback_failed "$reason" || true
-    rdie "role rollback $target fallito: entrambi i profili disponibili sono bloccati. Profilo di destinazione ($sw_new_kind, modello $sw_new_model) fallito: ${sw_target_error:-$sw_last_error}. Ripristino del profilo precedente ($sw_old_kind, modello $sw_old_model) fallito: $reason. Copia dell'overlay: $sw_backup. Vedere stato e diagnosi con devloop --project $project role status, rimuovere la causa e ripetere devloop --project $project role rollback $target (ops/README.md, \"$ROLE_SECTION\")"
+    rdie "role rollback $target fallito: entrambi i profili disponibili sono bloccati. Profilo di destinazione ($sw_new_kind, modello $sw_new_model${sw_new_effort:+, effort $sw_new_effort}) fallito: ${sw_target_error:-$sw_last_error}. Ripristino del profilo precedente ($sw_old_kind, modello $sw_old_model${sw_old_effort:+, effort $sw_old_effort}) fallito: $reason. Copia dell'overlay: $sw_backup. Vedere stato e diagnosi con devloop --project $project role status, rimuovere la causa e ripetere devloop --project $project role rollback $target (ops/README.md, \"$ROLE_SECTION\")"
 }
 
 # overlay_acl_copy DA A: copia su A l'ACL di DA, con le voci che danno agli utenti dei ruoli la
@@ -1962,12 +2493,12 @@ overlay_write_table() {
 # overlay_restore COPIA: ripristina $overlay da COPIA conservando proprietario, modo e ACL
 # (#1098), verificando che la tabella ripristinata corrisponda al profilo precedente.
 overlay_restore() {
-    local src=$1 tmp line=''
+    local src=$1 tmp line='' want="$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name ${sw_old_effort:--}"
     overlay_why=''
     backup_path_valid "$src" || { overlay_why="copia $src mancante o non valida"; return 1; }
     line=$(overlay_tool get "$src" "$target") || { overlay_why="copia $src non leggibile: $line"; return 1; }
-    [ "$line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ] || {
-        overlay_why="copia $src non corrisponde al profilo precedente ($sw_old_kind $sw_old_model $sw_old_provider $sw_old_name)"
+    [ "$line" = "$want" ] || {
+        overlay_why="copia $src non corrisponde al profilo precedente ($want)"
         return 1
     }
     tmp=$(mktemp "$STATE_PATH/.config.local.toml.role-XXXXXX") || {
@@ -1977,7 +2508,7 @@ overlay_restore() {
     if cp -p -- "$src" "$tmp" && overlay_copy_meta "$src" "$tmp" \
         && mv -f -T -- "$tmp" "$overlay" \
         && line=$(overlay_tool get "$overlay" "$target") \
-        && [ "$line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ]; then
+        && [ "$line" = "$want" ]; then
         return 0
     fi
     rm -f -- "$tmp"
@@ -1985,15 +2516,16 @@ overlay_restore() {
     return 1
 }
 
-# verify_role_health RUOLO CLI MODELLO FORNITORE NOME: verifica salute dopo cambio, retry o
-# ripristino (#1098): overlay coerente, servizio attivo (salvo pausa), sessione tmux aperta e
-# battito o stato di riposo presente. 1 con il motivo in health_why se manca qualcosa.
+# verify_role_health RUOLO CLI MODELLO FORNITORE NOME [EFFORT]: verifica salute dopo cambio, retry
+# o ripristino (#1098, #1117): overlay coerente, servizio attivo (salvo pausa), sessione tmux
+# aperta e battito o stato di riposo presente. 1 con il motivo in health_why se manca qualcosa.
 verify_role_health() {
-    local role=$1 want_k=$2 want_m=$3 want_p=$4 want_n=$5 line=''
+    local role=$1 want_k=$2 want_m=$3 want_p=$4 want_n=$5 want_e=${6:-} line=''
+    local want="$want_k $want_m $want_p $want_n ${want_e:--}"
     health_why=''
     if ! line=$(overlay_tool get "$overlay" "$role") \
-        || [ "$line" != "$want_k $want_m $want_p $want_n" ]; then
-        health_why="[roles.$role] nell'overlay non coincide con $want_k/$want_m ($line)"
+        || [ "$line" != "$want" ]; then
+        health_why="[roles.$role] nell'overlay non coincide con $(fmt_profile "$want_k" "$want_m" "$want_e") ($line)"
         return 1
     fi
     if ! pause_valid && ! systemctl is-active --quiet "$SERVICE_NAME"; then
@@ -2011,15 +2543,26 @@ verify_role_health() {
     return 0
 }
 
-# role_check_soft RUOLO [CLI]: verifica prerequisiti della CLI e accesso agli helper con
-# start-role.sh --check, chiudendo il descrittore del lock (8>&-) e restituendo il codice.
+# role_check_soft RUOLO [CLI] [MODELLO] [EFFORT] [FORNITORE]: verifica compatibilità del profilo,
+# prerequisiti della CLI e accesso agli helper con start-role.sh --check, chiudendo il descrittore
+# del lock (8>&-) e restituendo il codice.
 role_check_soft() {
-    printf 'devloop: controllo i prerequisiti di %s per il %s\n' "${2:-la CLI di [roles.$1]}" "$1"
-    bash "$script" --params "$params" --check ${2:+--cli "$2"} "$1" 8>&-
+    local role=$1 check_cli=${2:-} check_model=${3:-} check_effort=${4:-} check_provider=${5:-}
+    local args=(--params "$params" --check)
+    [ -z "$check_cli" ] || args+=(--cli "$check_cli")
+    if [ -n "$check_effort" ]; then
+        [ -z "$check_model" ] || args+=(--model "$check_model")
+        args+=(--effort "$check_effort")
+        [ -z "$check_provider" ] || args+=(--provider "$check_provider")
+    fi
+    args+=("$role")
+    printf 'devloop: controllo i prerequisiti di %s per il %s\n' "${check_cli:-la CLI di [roles.$role]}" "$role"
+    bash "$script" "${args[@]}" 8>&-
 }
 
-# role_check RUOLO [CLI]: i prerequisiti della CLI (della tabella, o CLI) per l'utente del ruolo,
-# con start-role.sh --check del checkout dell'operatore; se manca qualcosa esce senza modifiche.
+# role_check RUOLO [CLI] [MODELLO] [EFFORT] [FORNITORE]: i prerequisiti della CLI (della tabella,
+# o del profilo indicato) per l'utente del ruolo, con start-role.sh --check del checkout
+# dell'operatore; se manca qualcosa esce senza modifiche.
 role_check() {
     if ! role_check_soft "$@"; then
         rdie "nessuna modifica: ${2:-la CLI di [roles.$1]} non è pronta per il $1 ($(role_user "$1")); fare i passi indicati sopra (ops/README.md, \"Preparare una CLI per un ruolo\") e ripetere"
@@ -2250,7 +2793,7 @@ role_restart() {
 if [ "$1" = role ]; then
     action=${2:-}
     [ $# -lt 2 ] || shift 2
-    target='' cli='' model='' provider='' dry=0 clear_stop=0 operator_uid=''
+    target='' cli='' model='' effort='' provider='' dry=0 clear_stop=0 operator_uid=''
     while [ $# -gt 0 ]; do
         case $1 in
             --operator-uid)
@@ -2259,11 +2802,12 @@ if [ "$1" = role ]; then
                 operator_uid=$2
                 shift 2
                 ;;
-            --cli | --model | --provider)
+            --cli | --model | --effort | --provider)
                 [ $# -ge 2 ] || die "$1 vuole un valore"
                 case $1 in
                     --cli) cli=$2 ;;
                     --model) model=$2 ;;
+                    --effort) effort=$2 ;;
                     --provider) provider=$2 ;;
                 esac
                 shift 2
@@ -2287,23 +2831,31 @@ if [ "$1" = role ]; then
     done
     case $action in
         status)
-            [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] || die 'role status non vuole argomenti'
+            [ -z "$target$cli$model$effort$provider" ] && [ "$dry" = 0 ] || die 'role status non vuole argomenti'
             ;;
         start | stop | retry | rollback)
             [ "$target" = supervisor ] || die "role $action vuole supervisor"
-            [ -z "$cli$model$provider" ] \
-                || die "role $action non vuole --cli, --model né --provider: la CLI è quella di [roles.$target] (per cambiarla: role switch)"
+            [ -z "$cli$model$effort$provider" ] \
+                || die "role $action non vuole --cli, --model, --effort né --provider: il profilo è quello di [roles.$target] (per cambiarlo: role switch)"
             ;;
         switch)
             [ -n "$target" ] || die 'role switch vuole supervisor o host'
-            [ -n "$cli" ] && [ -n "$model" ] || die 'role switch vuole --cli e --model'
-            [ "$target" != host ] || [ -z "$provider" ] \
-                || die "role switch host non vuole --provider: l'agent dell'host non ha una tabella"
+            if [ "$target" = host ]; then
+                [ -n "$cli" ] && [ -n "$model" ] || die 'role switch vuole --cli e --model'
+                [ -z "$provider" ] \
+                    || die "role switch host non vuole --provider: l'agent dell'host non ha una tabella"
+            else
+                [ -n "$cli$model$effort$provider" ] \
+                    || die 'role switch supervisor vuole almeno uno fra --cli, --model, --effort e --provider (o --cli e --model per cambiare CLI)'
+                if [ -n "$cli" ] && [ -z "$model$effort$provider" ]; then
+                    die 'role switch vuole --cli e --model'
+                fi
+            fi
             ;;
         # Spegnevano e riaccendevano il coordinatore (#751), ritirato.
         disable | enable) die "role $action è tolto: $RETIRED" ;;
         boot | restart)
-            [ -z "$target$cli$model$provider" ] && [ "$dry" = 0 ] \
+            [ -z "$target$cli$model$effort$provider" ] && [ "$dry" = 0 ] \
                 || die "role $action vuole solo --operator-uid"
             ROLES_OPERATOR_UID=$operator_uid
             ;;
@@ -2326,15 +2878,24 @@ if [ "$1" = role ]; then
                 ;;
             *) die "CLI sconosciuta: '$cli' (claude, codex o agy)" ;;
         esac
+    fi
+    if [ -n "$model" ]; then
         [[ $model =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ ]] || die "modello non valido: '$model'"
-        [ -n "$provider" ] || provider=$(default_provider "$cli")
+    fi
+    if [ -n "$provider" ]; then
         [[ $provider =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || die "fornitore non valido: '$provider'"
+    fi
+    if [ -n "$effort" ]; then
+        [[ $effort =~ ^[a-z]{1,16}$ ]] || die "effort non valido: '$effort'"
     fi
     steps='' backup=''
 
     # La sola sessione dell'agent dell'host (#753, punto 1 della decisione dell'operatore): con
     # l'utente dell'operatore che lancia il comando con sudo, come start-role.sh.
     if [ "$target" = host ]; then
+        if ! profile_err=$(validate_profile "$cli" "$model" "$effort" "" host); then
+            die "$profile_err"
+        fi
         operator=${SUDO_USER:-}
         [[ $operator =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$operator" != root ] \
             || die "role switch host: l'utente dell'operatore non si determina (SUDO_USER): lanciare devloop con sudo dal proprio utente, quello della sessione dell'agent dell'host"
@@ -2342,11 +2903,15 @@ if [ "$1" = role ]; then
         [ -z "$why" ] || die "$why"
         session=$(role_session host)
         printf 'devloop: controllo i prerequisiti di %s per l'"'"'agent dell'"'"'host (%s)\n' "$cli" "$operator"
-        bash "$script" --params "$params" --check --cli "$cli" host \
+        host_check_args=(--params "$params" --check --cli "$cli")
+        [ -z "$effort" ] || host_check_args+=(--model "$model" --effort "$effort")
+        host_check_args+=(host)
+        bash "$script" "${host_check_args[@]}" \
             || rdie "nessuna modifica: $cli non è pronta per l'agent dell'host ($operator); fare i passi indicati sopra e ripetere"
         if [ "$dry" = 1 ]; then
             printf 'devloop: [dry-run] chiuderei la sessione %s di %s, se aperta (i processi di %s fuori dalla sessione restano)\n' "$session" "$operator" "$operator"
-            printf 'devloop: [dry-run] avvierei la sessione con %s --params %s --cli %s --model %s host\n' "$script" "$params" "$cli" "$model"
+            printf 'devloop: [dry-run] avvierei la sessione con %s --params %s --cli %s --model %s%s host\n' \
+                "$script" "$params" "$cli" "$model" "${effort:+ --effort $effort}"
             exit 0
         fi
         if has_session "$operator" "$session"; then
@@ -2355,9 +2920,12 @@ if [ "$1" = role ]; then
                 || rdie "la sessione $session di $operator non si è chiusa (tmux kill-session): nessuna sessione nuova avviata"
             rnote "sessione $session di $operator chiusa"
         fi
-        bash "$script" --params "$params" --cli "$cli" --model "$model" host \
+        host_start_args=(--params "$params" --cli "$cli" --model "$model")
+        [ -z "$effort" ] || host_start_args+=(--effort "$effort")
+        host_start_args+=(host)
+        bash "$script" "${host_start_args[@]}" \
             || rdie "role switch host: la sessione con $cli non è partita (la sessione di prima è chiusa): start-role.sh ha detto perché; per riprovare: sudo bash $script --params $params --cli <cli> --model <modello> host"
-        rnote "role switch host ($author): sessione $session di $operator con $cli, modello $model"
+        rnote "role switch host ($author): sessione $session di $operator con $cli, modello $model${effort:+, effort $effort}"
         exit 0
     fi
 
@@ -2372,15 +2940,19 @@ if [ "$1" = role ]; then
 
     if [ "$action" = status ]; then
         for role in supervisor; do
+            k='' m='' p='' n='' e=''
             if line=$(overlay_tool get "$overlay" "$role"); then
-                read -r k m p n <<<"$line"
-                conf="[roles.$role] $n: CLI $k, modello $m, fornitore $p"
+                read -r k m p n e <<<"$line"
+                [ "$e" != - ] || e=''
+                conf="[roles.$role] $n: CLI $k, modello $m${e:+, effort $e}, fornitore $p"
             elif [ $? = 4 ]; then
                 conf="spento (l'overlay non ha [roles.$role])"
             else
                 conf="[roles.$role] non si legge: $line"
             fi
+            sess_open=0
             if session_open "$role"; then
+                sess_open=1
                 sess="sessione $(role_session "$role") di $(role_user "$role") aperta"
             else
                 sess="nessuna sessione $(role_session "$role") di $(role_user "$role")"
@@ -2390,6 +2962,9 @@ if [ "$1" = role ]; then
                 stop="; fermato dall'operatore alle $(utc "$s_at") ($s_who)"
             fi
             printf 'devloop: %s: %s; %s%s\n' "$role" "$conf" "$sess" "$stop"
+            if [ -n "$k" ]; then
+                role_profile_report status "$role" "$k" "$m" "$p" "$e" "$sess_open" "overlay [roles.$role]"
+            fi
             if [ -d "$rest" ] && switch_state_valid "$role"; then
                 switch_status_summary "$role" "${stop:+1}"
             elif [ -d "$rest" ] && { [ -e "$(switch_state_file "$role")" ] || [ -L "$(switch_state_file "$role")" ]; }; then
@@ -2415,9 +2990,10 @@ if [ "$1" = role ]; then
     fi
     user=$(role_user "$target")
     session=$(role_session "$target")
-    old_kind='' old_model='' old_provider='' old_name=''
+    old_kind='' old_model='' old_provider='' old_name='' old_effort=''
     if line=$(overlay_tool get "$overlay" "$target"); then
-        read -r old_kind old_model old_provider old_name <<<"$line"
+        read -r old_kind old_model old_provider old_name old_effort <<<"$line"
+        [ "$old_effort" != - ] || old_effort=''
     else
         rc=$?
         [ "$rc" = 4 ] || die "l'overlay $overlay: $line"
@@ -2455,6 +3031,9 @@ if [ "$1" = role ]; then
             if [ -z "$old_kind" ]; then
                 die "l'overlay non ha [roles.supervisor] come tabella: la CLI e il modello del supervisore non sono configurati"
             fi
+            if ! profile_err=$(validate_profile "$old_kind" "$old_model" "$old_effort" "$old_provider" role); then
+                die "nessuna modifica: $profile_err"
+            fi
             if session_open "$target"; then
                 printf 'devloop: la sessione %s di %s è già aperta: non la riavvio\n' "$session" "$user"
                 [ "$dry" = 1 ] || unstop "$target" || true
@@ -2464,24 +3043,27 @@ if [ "$1" = role ]; then
             [ -z "$why" ] || die "$why"
             role_check "$target"
             if [ "$dry" = 1 ]; then
-                printf 'devloop: [dry-run] toglierei lo stop dell'"'"'operatore, se c'"'"'è, e avvierei la sessione con %s --params %s %s (CLI %s, modello %s), aspettando il primo battito\n' \
-                    "$script" "$params" "$target" "$old_kind" "$old_model"
+                role_profile_report dry-run "$target" "$old_kind" "$old_model" "$old_provider" "$old_effort" 0 "overlay [roles.$target]"
+                printf 'devloop: [dry-run] toglierei lo stop dell'"'"'operatore, se c'"'"'è, e avvierei la sessione con %s --params %s %s (CLI %s, modello %s%s), aspettando il primo battito\n' \
+                    "$script" "$params" "$target" "$old_kind" "$old_model" "${old_effort:+, effort $old_effort}"
                 exit 0
             fi
             unstop "$target" || rdie "non tolgo lo stop $rest/$target.stopped: sessione non avviata"
             bash "$script" --params "$params" "$target" 8>&- \
                 || rdie "role start $target: la sessione non è partita, start-role.sh ha detto perché; per riprovare: devloop --project $project role start $target"
-            rnote "il $target è avviato ($author), con CLI $old_kind, modello $old_model"
+            rnote "il $target è avviato ($author), con CLI $old_kind, modello $old_model${old_effort:+, effort $old_effort}"
             exit 0
             ;;
         switch)
             if switch_state_valid "$target"; then
+                old_p=$(fmt_profile "$sw_old_kind" "$sw_old_model" "$sw_old_effort")
+                new_p=$(fmt_profile "$sw_new_kind" "$sw_new_model" "$sw_new_effort")
                 if [ "$sw_state" = both_blocked ]; then
-                    rdie "role switch $target: entrambi i profili disponibili sono bloccati ($sw_old_kind/$sw_old_model e $sw_new_kind/$sw_new_model; copia: $sw_backup). Nessuna modifica: vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
+                    rdie "role switch $target: entrambi i profili disponibili sono bloccati ($old_p e $new_p; copia: $sw_backup). Nessuna modifica: vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
                 elif [ "$sw_retries" -lt "$sw_max_retries" ]; then
-                    rdie "role switch $target: è già presente un cambio di profilo interrotto ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model, fase: $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: usare devloop --project $project role retry $target (un solo retry) oppure devloop --project $project role rollback $target (stato: devloop --project $project role status)"
+                    rdie "role switch $target: è già presente un cambio di profilo interrotto ($old_p -> $new_p, fase: $sw_phase, tentativi: $sw_attempts, retry usati: $sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: usare devloop --project $project role retry $target (un solo retry) oppure devloop --project $project role rollback $target (stato: devloop --project $project role status)"
                 else
-                    rdie "role switch $target: il cambio di profilo precedente ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model, fase: $sw_phase) ha esaurito il retry ($sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
+                    rdie "role switch $target: il cambio di profilo precedente ($old_p -> $new_p, fase: $sw_phase) ha esaurito il retry ($sw_retries/$sw_max_retries, copia: $sw_backup). Rilanciare role switch non azzera il contatore: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
                 fi
             fi
             if stopped_valid "$target"; then
@@ -2490,17 +3072,47 @@ if [ "$1" = role ]; then
             if [ -z "$old_kind" ]; then
                 die "l'overlay non ha [roles.supervisor] come tabella: role switch cambia solo la tabella (ops/host/config.local.toml.example)"
             fi
-            if [ "$old_kind $old_model $old_provider" = "$cli $model $provider" ]; then
-                printf 'devloop: il %s ha già CLI %s, modello %s, fornitore %s: niente da cambiare\n' \
-                    "$target" "$cli" "$model" "$provider"
+            if [ -n "$cli" ] && [ "$cli" != "$old_kind" ] && [ -z "$model" ]; then
+                die "role switch vuole --cli e --model: per passare da $old_kind a $cli serve anche --model"
+            fi
+            req_effort_given=0
+            [ -z "$effort" ] || req_effort_given=1
+            [ -n "$cli" ] || cli=$old_kind
+            [ -n "$model" ] || model=$old_model
+            if [ -z "$provider" ]; then
+                if [ "$cli" != "$old_kind" ]; then
+                    provider=$(default_provider "$cli")
+                else
+                    provider=$old_provider
+                fi
+            fi
+            if [ "$req_effort_given" = 0 ]; then
+                if [ "$cli" = "$old_kind" ]; then
+                    effort=$old_effort
+                else
+                    effort=''
+                fi
+            fi
+            if ! profile_err=$(validate_profile "$cli" "$model" "$effort" "$provider" role); then
+                die "nessuna modifica: $profile_err"
+            fi
+            if [ "$old_kind $old_model $old_provider ${old_effort:--}" = "$cli $model $provider ${effort:--}" ]; then
+                printf 'devloop: il %s ha già CLI %s, modello %s%s, fornitore %s: niente da cambiare\n' \
+                    "$target" "$cli" "$model" "${effort:+, effort $effort}" "$provider"
                 exit 0
             fi
             checkout_why
             [ -z "$why" ] || die "$why"
-            role_check "$target" "$cli"
+            role_check "$target" "$cli" "$model" "$effort" "$provider"
             cleanup_check "$user" "$session" "$old_kind"
             change="CLI $old_kind -> $cli, modello $old_model -> $model, fornitore $old_provider -> $provider, name $old_name -> $cli-$target"
+            if [ -n "$old_effort" ] || [ -n "$effort" ]; then
+                change="$change, effort ${old_effort:-non impostato} -> ${effort:-non impostato}"
+            fi
             if [ "$dry" = 1 ]; then
+                req_origin="overlay [roles.$target]"
+                [ "$req_effort_given" = 0 ] || req_origin="opzione --effort -> overlay [roles.$target]"
+                role_profile_report dry-run "$target" "$cli" "$model" "$provider" "$effort" 0 "$req_origin"
                 printf 'devloop: [dry-run] salverei una copia di %s (con proprietario, modo e ACL) e cambierei [roles.%s]: %s\n' "$overlay" "$target" "$change"
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
                 printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui di %s\n' "$session" "$user" "$old_kind"
@@ -2512,8 +3124,8 @@ if [ "$1" = role ]; then
             sw_attempts=1
             sw_retries=0
             sw_max_retries=$ROLE_SWITCH_MAX_RETRIES
-            sw_old_kind=$old_kind sw_old_model=$old_model sw_old_provider=$old_provider sw_old_name=$old_name
-            sw_new_kind=$cli sw_new_model=$model sw_new_provider=$provider sw_new_name="$cli-$target"
+            sw_old_kind=$old_kind sw_old_model=$old_model sw_old_provider=$old_provider sw_old_name=$old_name sw_old_effort=$old_effort
+            sw_new_kind=$cli sw_new_model=$model sw_new_provider=$provider sw_new_name="$cli-$target" sw_new_effort=$effort
             rnote "role switch $target ($author): $change"
             overlay_backup
             sw_backup=$backup
@@ -2522,7 +3134,7 @@ if [ "$1" = role ]; then
             switch_state_save in_progress backup_saved \
                 || rdie "non scrivo lo stato del cambio di profilo in $rest: l'overlay resta com'era (copia: $backup)"
             trap 'half_failed "comando interrotto da segnale"' INT TERM
-            if ! overlay_write_table "$overlay" set "name=$cli-$target" "kind=$cli" "provider=$provider" "model=$model"; then
+            if ! overlay_write_table "$overlay" set "name=$cli-$target" "kind=$cli" "provider=$provider" "model=$model" "effort=$effort"; then
                 trap - INT TERM
                 switch_state_clear "$target"
                 rdie "l'overlay non si cambia${overlay_why:+: $overlay_why}; resta com'era (copia: $backup)"
@@ -2540,18 +3152,20 @@ if [ "$1" = role ]; then
             switch_state_save in_progress session_closed || true
             bash "$script" --params "$params" "$target" 8>&- \
                 || { sw_phase=start_failed; half_failed "la sessione nuova con $cli non è partita: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"; }
-            verify_role_health "$target" "$cli" "$model" "$provider" "$cli-$target" \
+            verify_role_health "$target" "$cli" "$model" "$provider" "$cli-$target" "$effort" \
                 || { sw_phase=start_failed; half_failed "verifica salute dopo il cambio non riuscita: $health_why"; }
             trap - INT TERM
             switch_state_clear "$target"
-            rnote "role switch $target riuscito: $cli, modello $model; copia dell'overlay di prima: $backup"
+            rnote "role switch $target riuscito: $cli, modello $model${effort:+, effort $effort}; copia dell'overlay di prima: $backup"
             exit 0
             ;;
         retry)
             switch_state_valid "$target" \
                 || die "role retry $target: nessun cambio di profilo interrotto o fallito da riprovare"
+            old_p=$(fmt_profile "$sw_old_kind" "$sw_old_model" "$sw_old_effort")
+            new_p=$(fmt_profile "$sw_new_kind" "$sw_new_model" "$sw_new_effort")
             if [ "$sw_state" = both_blocked ]; then
-                rdie "role retry $target: entrambi i profili disponibili sono bloccati ($sw_old_kind/$sw_old_model e $sw_new_kind/$sw_new_model; copia: $sw_backup). Vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
+                rdie "role retry $target: entrambi i profili disponibili sono bloccati ($old_p e $new_p; copia: $sw_backup). Vedere lo stato con devloop --project $project role status, risolvere la causa e completare il ripristino con devloop --project $project role rollback $target"
             fi
             if [ "$sw_retries" -ge "$sw_max_retries" ]; then
                 rdie "role retry $target: retry esaurito ($sw_retries/$sw_max_retries, fase: $sw_phase, motivo: ${sw_target_error:-$sw_last_error}, copia: $sw_backup). Nessun altro retry automatico o ripetuto: ripristinare il profilo precedente con devloop --project $project role rollback $target (stato: devloop --project $project role status)"
@@ -2570,13 +3184,14 @@ if [ "$1" = role ]; then
             backup=$sw_backup
             steps=$sw_steps
             if [ "$dry" = 1 ]; then
-                role_check "$target" "$sw_new_kind"
+                role_check "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_effort" "$sw_new_provider"
+                role_profile_report dry-run "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_effort" 0 "stato del cambio (overlay [roles.$target])"
                 if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
                     printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
                         "$rest" "$target" "$target"
                 fi
-                printf 'devloop: [dry-run] riprenderei il cambio %s/%s -> %s/%s dalla fase %s (retry %s/%s, copia: %s)\n' \
-                    "$sw_old_kind" "$sw_old_model" "$sw_new_kind" "$sw_new_model" "$sw_phase" \
+                printf 'devloop: [dry-run] riprenderei il cambio %s -> %s dalla fase %s (retry %s/%s, copia: %s)\n' \
+                    "$old_p" "$new_p" "$sw_phase" \
                     "$((sw_retries + 1))" "$sw_max_retries" "$sw_backup"
                 printf 'devloop: [dry-run] verificherei overlay, servizio (salvo pausa), chiusura sessione/processi residui e avvio con %s --params %s %s\n' \
                     "$script" "$params" "$target"
@@ -2590,16 +3205,20 @@ if [ "$1" = role ]; then
             switch_state_save in_progress "$sw_phase" \
                 || rdie "role retry $target: non aggiorno lo stato durevole del cambio in $rest"
             trap 'half_failed "comando interrotto da segnale"' INT TERM
-            rnote "role retry $target ($author): tentativo $sw_attempts (retry $sw_retries/$sw_max_retries) da fase $sw_phase ($sw_old_kind/$sw_old_model -> $sw_new_kind/$sw_new_model)"
-            role_check_soft "$target" "$sw_new_kind" \
+            rnote "role retry $target ($author): tentativo $sw_attempts (retry $sw_retries/$sw_max_retries) da fase $sw_phase ($old_p -> $new_p)"
+            role_check_soft "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_effort" "$sw_new_provider" \
                 || half_failed "prerequisiti o helper di $sw_new_kind non pronti per il $target"
             cur_table=$(overlay_tool get "$overlay" "$target" 2>/dev/null) || cur_table=''
             if [ "$sw_phase" = backup_saved ] \
-                || [ "$cur_table" != "$sw_new_kind $sw_new_model $sw_new_provider $sw_new_name" ]; then
+                || [ "$cur_table" != "$sw_new_kind $sw_new_model $sw_new_provider $sw_new_name ${sw_new_effort:--}" ]; then
                 overlay_write_table "$sw_backup" set "name=$sw_new_name" "kind=$sw_new_kind" \
-                    "provider=$sw_new_provider" "model=$sw_new_model" \
+                    "provider=$sw_new_provider" "model=$sw_new_model" "effort=$sw_new_effort" \
                     || half_failed "l'overlay non si cambia${overlay_why:+: $overlay_why}"
-                steps=" copia dell'overlay; [roles.$target] cambiata (CLI $sw_old_kind -> $sw_new_kind, modello $sw_old_model -> $sw_new_model, fornitore $sw_old_provider -> $sw_new_provider, name $sw_old_name -> $sw_new_name)"
+                rchange="CLI $sw_old_kind -> $sw_new_kind, modello $sw_old_model -> $sw_new_model, fornitore $sw_old_provider -> $sw_new_provider, name $sw_old_name -> $sw_new_name"
+                if [ -n "$sw_old_effort" ] || [ -n "$sw_new_effort" ]; then
+                    rchange="$rchange, effort ${sw_old_effort:-non impostato} -> ${sw_new_effort:-non impostato}"
+                fi
+                steps=" copia dell'overlay; [roles.$target] cambiata ($rchange)"
                 sw_phase=overlay_updated
                 switch_state_save in_progress overlay_updated || true
             fi
@@ -2618,16 +3237,18 @@ if [ "$1" = role ]; then
             switch_state_save in_progress session_closed || true
             bash "$script" --params "$params" "$target" 8>&- \
                 || { sw_phase=start_failed; half_failed "la sessione nuova con $sw_new_kind non è partita al retry: start-role.sh ha detto perché, e lascia la sessione aperta per la diagnosi"; }
-            verify_role_health "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" \
+            verify_role_health "$target" "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" "$sw_new_effort" \
                 || { sw_phase=start_failed; half_failed "verifica salute dopo il retry non riuscita: $health_why"; }
             trap - INT TERM
             switch_state_clear "$target"
-            rnote "role retry $target riuscito (tentativo $sw_attempts): $sw_new_kind, modello $sw_new_model; copia dell'overlay di prima: $sw_backup"
+            rnote "role retry $target riuscito (tentativo $sw_attempts): $sw_new_kind, modello $sw_new_model${sw_new_effort:+, effort $sw_new_effort}; copia dell'overlay di prima: $sw_backup"
             exit 0
             ;;
         rollback)
             switch_state_valid "$target" \
                 || die "role rollback $target: nessun cambio di profilo interrotto o fallito da ripristinare"
+            old_p=$(fmt_profile "$sw_old_kind" "$sw_old_model" "$sw_old_effort")
+            new_p=$(fmt_profile "$sw_new_kind" "$sw_new_model" "$sw_new_effort")
             if stopped_valid "$target" && [ "$clear_stop" != 1 ]; then
                 die "il $target è fermato dall'operatore alle $(utc "$s_at") ($s_who): nessuna modifica; per revocare lo stop e ripristinare il profilo precedente: devloop --project $project role rollback $target --clear-stop"
             fi
@@ -2635,8 +3256,8 @@ if [ "$1" = role ]; then
                 || rdie "role rollback $target: copia dell'overlay $sw_backup mancante o non valida"
             b_line=$(overlay_tool get "$sw_backup" "$target") \
                 || rdie "role rollback $target: la copia $sw_backup non si legge: $b_line"
-            [ "$b_line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name" ] \
-                || rdie "role rollback $target: la copia $sw_backup ($b_line) non corrisponde al profilo precedente ($sw_old_kind $sw_old_model $sw_old_provider $sw_old_name)"
+            [ "$b_line" = "$sw_old_kind $sw_old_model $sw_old_provider $sw_old_name ${sw_old_effort:--}" ] \
+                || rdie "role rollback $target: la copia $sw_backup ($b_line) non corrisponde al profilo precedente ($sw_old_kind $sw_old_model $sw_old_provider $sw_old_name ${sw_old_effort:--})"
             checkout_why
             [ -z "$why" ] || die "$why"
             cleanup_check "$user" "$session" "$sw_new_kind"
@@ -2644,13 +3265,14 @@ if [ "$1" = role ]; then
                 cleanup_check "$user" "$session" "$sw_old_kind"
             fi
             if [ "$dry" = 1 ]; then
-                role_check "$target" "$sw_old_kind"
+                role_check "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_effort" "$sw_old_provider"
+                role_profile_report dry-run "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_effort" 0 "copia di backup (overlay [roles.$target])"
                 if [ "$clear_stop" = 1 ] && stopped_valid "$target"; then
                     printf 'devloop: [dry-run] revocherei lo stop dell'"'"'operatore %s/%s.stopped e chiuderei la misura role-stop:%s\n' \
                         "$rest" "$target" "$target"
                 fi
-                printf 'devloop: [dry-run] ripristinerei %s da %s (proprietario, modo e ACL) al profilo %s, modello %s\n' \
-                    "$overlay" "$sw_backup" "$sw_old_kind" "$sw_old_model"
+                printf 'devloop: [dry-run] ripristinerei %s da %s (proprietario, modo e ACL) al profilo %s, modello %s%s\n' \
+                    "$overlay" "$sw_backup" "$sw_old_kind" "$sw_old_model" "${sw_old_effort:+, effort $sw_old_effort}"
                 printf 'devloop: [dry-run] riavvierei %s (stop, che aspetta le azioni in corso, poi start), salvo la pausa\n' "$SERVICE_NAME"
                 printf 'devloop: [dry-run] chiuderei la sessione %s di %s e i processi residui attribuibili\n' "$session" "$user"
                 printf 'devloop: [dry-run] avvierei la sessione precedente con %s --params %s %s e verificherei la salute\n' \
@@ -2661,20 +3283,20 @@ if [ "$1" = role ]; then
                 unstop "$target" || rdie "role rollback $target: non tolgo lo stop $rest/$target.stopped: nessuna modifica"
             fi
             trap 'rollback_failed "comando interrotto da segnale"' INT TERM
-            rnote "role rollback $target ($author): ripristino $sw_old_kind/$sw_old_model da $sw_backup (dopo fallimento di $sw_new_kind/$sw_new_model)"
+            rnote "role rollback $target ($author): ripristino $old_p da $sw_backup (dopo fallimento di $new_p)"
             overlay_restore "$sw_backup" || rollback_failed "$overlay_why"
             restart_service || rollback_failed "$service_why"
             close_role_clis "$user" "$session" "$sw_new_kind" "$sw_old_kind" \
                 || rollback_failed "$close_why"
-            role_check_soft "$target" "$sw_old_kind" \
+            role_check_soft "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_effort" "$sw_old_provider" \
                 || rollback_failed "prerequisiti o helper del profilo precedente ($sw_old_kind) non pronti"
             bash "$script" --params "$params" "$target" 8>&- \
-                || rollback_failed "la sessione del profilo precedente ($sw_old_kind, modello $sw_old_model) non è partita: start-role.sh ha detto perché"
-            verify_role_health "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" \
+                || rollback_failed "la sessione del profilo precedente ($sw_old_kind, modello $sw_old_model${sw_old_effort:+, effort $sw_old_effort}) non è partita: start-role.sh ha detto perché"
+            verify_role_health "$target" "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" "$sw_old_effort" \
                 || rollback_failed "verifica salute dopo il ripristino non riuscita: $health_why"
             trap - INT TERM
             switch_state_clear "$target"
-            rnote "role rollback $target riuscito e verificato: ripristinati overlay (con proprietario, modo e ACL), servizio e profilo precedente ($sw_old_kind, modello $sw_old_model); copia conservata: $sw_backup"
+            rnote "role rollback $target riuscito e verificato: ripristinati overlay (con proprietario, modo e ACL), servizio e profilo precedente ($sw_old_kind, modello $sw_old_model${sw_old_effort:+, effort $sw_old_effort}); copia conservata: $sw_backup"
             exit 0
             ;;
     esac

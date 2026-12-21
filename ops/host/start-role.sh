@@ -56,18 +56,22 @@ ROLE_CLIS='claude codex agy'
 
 usage() {
     say "Uso: sudo bash $0 [opzioni] supervisor"
-    say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO"
-    say "     sudo bash $0 [opzioni] --check [--cli CLI] supervisor|host"
+    say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO [--effort EFFORT]"
+    say "     sudo bash $0 [opzioni] --check [--cli CLI] [--model MODELLO] [--effort EFFORT] [--provider FORNITORE] supervisor|host"
     say
-    say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI e il suo modello, e il'
-    say 'runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
+    say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI, il suo modello e il suo'
+    say 'effort (se configurato), e il runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
     say
     say '  --cli CLI        per host: claude, codex o agy; con --check, la CLI da verificare'
-    say "  --check          non avvia nulla: verifica che la CLI sia pronta per l'utente del"
-    say '                   ruolo (installata, login, fiducia, approvazione), senza usarla'
+    say "  --check          non avvia nulla: verifica compatibilità del profilo e prerequisiti"
+    say "                   della CLI per l'utente del ruolo (installata, login, fiducia,"
+    say '                   approvazione), senza usarla'
     say "  --check-helpers  solo per supervisor: come --check, verificando anche presenza e"
     say "                   accesso dell'utente del ruolo agli helper e ai percorsi operativi (#1098)"
-    say '  --model MODELLO  solo per host: il modello della CLI'
+    say '  --model MODELLO  per host o con --check: il modello della CLI'
+    say '  --effort EFFORT  per host o con --check: il livello di effort della CLI (#1117)'
+    say '  --provider FORNITORE'
+    say '                   solo con --check per supervisor: il fornitore del profilo (#1117)'
     say '  --startup-timeout SECONDI'
     say '                   solo per supervisor: quanto aspettare il primo battito'
     say '                   del ruolo dopo l'"'"'avvio (default: 300)'
@@ -81,6 +85,8 @@ usage() {
 ROLE=''
 CLI=''
 MODEL=''
+EFFORT=''
+PROVIDER=''
 STARTUP_TIMEOUT=''
 TIMEOUT_GIVEN=0
 VERIFY_DELIVERY=0
@@ -108,6 +114,16 @@ while [ $# -gt 0 ]; do
             MODEL=$2
             shift 2
             ;;
+        --effort)
+            [ $# -ge 2 ] || die '--effort vuole un livello di effort'
+            EFFORT=$2
+            shift 2
+            ;;
+        --provider)
+            [ $# -ge 2 ] || die '--provider vuole il nome del fornitore'
+            PROVIDER=$2
+            shift 2
+            ;;
         supervisor | host)
             [ -z "$ROLE" ] || die "un solo ruolo per volta: $ROLE e $1"
             ROLE=$1
@@ -124,6 +140,7 @@ if [ "$CHECK" = 1 ]; then
     [ "$VERIFY_DELIVERY" = 0 ] || die '--verify-delivery non vale con --check, che non avvia nulla'
     if [ "$ROLE" = host ]; then
         [ "$CHECK_HELPERS" = 0 ] || die "--check-helpers vale solo per supervisor: l'agent dell'host non usa gli helper del supervisore"
+        [ -z "$PROVIDER" ] || die "--provider non vale per host: l'agent dell'host non ha una tabella"
         [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
     fi
 elif [ "$ROLE" = host ]; then
@@ -131,6 +148,7 @@ elif [ "$ROLE" = host ]; then
         || die "--startup-timeout vale solo per supervisor: l'agent dell'host non scrive battiti"
     [ "$VERIFY_DELIVERY" = 0 ] \
         || die "--verify-delivery vale solo per supervisor: l'agent dell'host non ha una sveglia"
+    [ -z "$PROVIDER" ] || die "--provider non vale per host: l'agent dell'host non ha una tabella"
 else
     [ "$TIMEOUT_GIVEN" = 1 ] || STARTUP_TIMEOUT=300
     [[ $STARTUP_TIMEOUT =~ ^[1-9][0-9]{0,5}$ ]] \
@@ -140,10 +158,10 @@ fi
 ops_load_params
 ops_check_platform
 
-# role_table ROLE: "kind model" della tabella [roles.ROLE], da devloop/config.toml di questo
-# checkout con sopra l'overlay dello state_dir, tabella su tabella come devloop/config.py
-# (_merge). Solo la libreria standard, con Python isolato: nessun file della directory corrente
-# entra.
+# role_table ROLE: "kind model effort provider" della tabella [roles.ROLE] ("-" se effort o
+# provider mancano), da devloop/config.toml di questo checkout con sopra l'overlay dello state_dir,
+# tabella su tabella come devloop/config.py (_merge). Solo la libreria standard, con Python
+# isolato: nessun file della directory corrente entra.
 role_table() {
     python3 -I - "$ROOT_DIR/devloop/config.toml" "$STATE_PATH/config.local.toml" "$1" <<'PY'
 import sys
@@ -174,23 +192,48 @@ if not table:
 kind, model = table.get('kind'), table.get('model')
 if not isinstance(kind, str) or not isinstance(model, str):
     sys.exit(f'[roles.{role}]: servono kind e model, come stringhe')
-print(kind, model)
+effort = '-'
+if 'effort' in table:
+    raw_effort = table.get('effort')
+    if not isinstance(raw_effort, str) or not raw_effort.strip():
+        sys.exit(f'[roles.{role}]: effort deve essere una stringa non vuota')
+    effort = raw_effort
+provider = table.get('provider')
+if provider is None:
+    provider = '-'
+elif not isinstance(provider, str) or not provider.strip():
+    sys.exit(f'[roles.{role}]: provider deve essere una stringa non vuota')
+print(kind, model, effort, provider)
 PY
 }
 
 step "Ruolo $ROLE"
+REQ_ORIGIN='overlay [roles.supervisor]'
 case $ROLE in
     supervisor)
-        if [ "$CHECK" = 1 ] && [ -n "$CLI" ]; then
-            # La CLI verso cui l'operatore vuole passare (#753): la tabella può non esserci.
-            [ -z "$MODEL" ] || die '--model non vale con --check: si verifica la CLI, non il modello'
-            ok "CLI da verificare: $CLI"
+        if [ "$CHECK" = 1 ] && { [ -n "$CLI" ] || [ -n "$MODEL" ] || [ -n "$EFFORT" ] || [ -n "$PROVIDER" ]; }; then
+            # Profilo verso cui l'operatore vuole passare (#753, #1117): se manca --cli legge la
+            # tabella corrente per verificare un cambio di modello o del solo effort.
+            if [ -z "$CLI" ]; then
+                table=$(role_table "$ROLE") || die "niente avviato"
+                read -r t_cli t_model t_effort t_provider <<<"$table"
+                [ "$t_effort" != - ] || t_effort=''
+                [ "$t_provider" != - ] || t_provider=''
+                CLI=$t_cli
+                [ -n "$MODEL" ] || MODEL=$t_model
+                [ -n "$EFFORT" ] || EFFORT=$t_effort
+                [ -n "$PROVIDER" ] || PROVIDER=$t_provider
+            fi
+            REQ_ORIGIN='opzioni --check'
+            ok "Profilo da verificare: CLI $CLI${MODEL:+, modello $MODEL}${EFFORT:+, effort $EFFORT}${PROVIDER:+, fornitore $PROVIDER}"
         else
-            [ -z "$CLI" ] && [ -z "$MODEL" ] \
-                || die "--cli e --model valgono solo per host: CLI e modello di $ROLE sono quelli di [roles.$ROLE]"
+            [ -z "$CLI" ] && [ -z "$MODEL" ] && [ -z "$EFFORT" ] && [ -z "$PROVIDER" ] \
+                || die "--cli e --model valgono solo per host (con --effort e --provider anche per --check): il profilo di $ROLE è quello di [roles.$ROLE]"
             table=$(role_table "$ROLE") || die "niente avviato"
-            read -r CLI MODEL <<<"$table"
-            ok "[roles.$ROLE]: CLI $CLI, modello $MODEL"
+            read -r CLI MODEL EFFORT PROVIDER <<<"$table"
+            [ "$EFFORT" != - ] || EFFORT=''
+            [ "$PROVIDER" != - ] || PROVIDER=''
+            ok "[roles.$ROLE]: CLI $CLI, modello $MODEL${EFFORT:+, effort $EFFORT}"
         fi
         # La sessione parte dal clone del repository gestito del ruolo: è la directory fidata
         # della CLI, la home non lo è (#621, decisione dell'operatore del 2026-11-24). I token
@@ -220,17 +263,26 @@ case $ROLE in
         ROLE_HOME=''
         ROLE_DIR=$ROOT_DIR
         TOKEN_CLONE=$ROOT_DIR
-        ok "CLI $CLI${MODEL:+, modello $MODEL}, scelti dall'operatore"
+        REQ_ORIGIN='scelta operatore'
+        ok "CLI $CLI${MODEL:+, modello $MODEL}${EFFORT:+, effort $EFFORT}, scelti dall'operatore"
         ;;
 esac
 
-# CLI e modello finiscono nella riga di comando della sessione: solo forme note.
+# CLI, modello ed effort finiscono nella riga di comando della sessione: solo forme note e
+# compatibili (#1117).
 case " $ROLE_CLIS " in
     *" $CLI "*) ;;
     *) die "CLI sconosciuta: '$CLI' (claude, codex o agy)" ;;
 esac
 { [ "$CHECK" = 1 ] && [ -z "$MODEL" ]; } || [[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] \
     || die "modello non valido: '$MODEL'"
+if [ "$CHECK" != 1 ]; then
+    profile_who=launch
+    [ "$ROLE" != host ] || profile_who=host
+    if ! profile_err=$(ops_role_profile_validate "$CLI" "$MODEL" "$EFFORT" "$PROVIDER" "$profile_who"); then
+        die "$profile_err"
+    fi
+fi
 
 RUNBOOK=docs/devloop/roles/$ROLE.md
 [ -f "$ROOT_DIR/$RUNBOOK" ] || die "manca il runbook $ROOT_DIR/$RUNBOOK"
@@ -244,23 +296,33 @@ fi
 [ -d "$ROLE_DIR" ] || die "manca la directory di lavoro $ROLE_DIR"
 ok "$ROLE_USER, directory di lavoro $ROLE_DIR"
 if [ "$CHECK" = 1 ]; then
-    # I prerequisiti della CLI per l'utente del ruolo (#753): nessuna sessione, nessun turno. Il
-    # perimetro del ruolo: la directory di lavoro, il clone dei token, la casella fra i ruoli.
-    # Verifica anche l'accesso agli helper del supervisore (#1098).
+    # I prerequisiti della CLI per l'utente del ruolo (#753) e la compatibilità del profilo
+    # (#1117): nessuna sessione, nessun turno. Il perimetro del ruolo: la directory di lavoro, il
+    # clone dei token, la casella fra i ruoli. Verifica anche l'accesso agli helper (#1098).
     step "Prerequisiti di $CLI per $ROLE_USER"
     WHO=role
     [ "$ROLE" != host ] || WHO=host
     PERIMETER=("$TOKEN_CLONE")
     [ "$ROLE" = host ] || PERIMETER+=("$COORDINATION_DIR")
+    profile_ok=0
+    if [ -n "$MODEL" ] || [ -n "$EFFORT" ] || [ -n "$PROVIDER" ]; then
+        OPS_PROFILE_CHECK_FMT=todo ops_role_profile_validate "$CLI" "$MODEL" "$EFFORT" "$PROVIDER" "$WHO" || profile_ok=1
+    fi
     cli_ok=0
     ops_cli_readiness "$CLI" "$WHO" "$ROLE_USER" "$ROLE_HOME" "$ROLE_DIR" "${PERIMETER[@]}" || cli_ok=1
     helpers_ok=0
     if [ "$ROLE" != host ]; then
         ops_role_helpers_ready "$ROLE" "$ROLE_USER" "$CHECK_HELPERS" "$TOKEN_CLONE" || helpers_ok=1
     fi
-    if [ "$cli_ok" = 0 ] && [ "$helpers_ok" = 0 ]; then
+    if [ "$profile_ok" = 0 ] && [ "$CLI" != agy ]; then
+        ops_cli_profile_inspect "$CLI" "$ROLE_HOME" "$ROLE_DIR" "$MODEL" "$EFFORT" "$REQ_ORIGIN"
+    fi
+    if [ "$profile_ok" = 0 ] && [ "$cli_ok" = 0 ] && [ "$helpers_ok" = 0 ]; then
         say "$CLI è pronta per il $ROLE ($ROLE_USER)."
         exit 0
+    fi
+    if [ "$profile_ok" != 0 ]; then
+        say "profilo non supportato per il $ROLE ($ROLE_USER): verificare CLI, modello, effort e fornitore (ops/README.md, «Il cambio di CLI dei ruoli (#753)»)." >&2
     fi
     if [ "$helpers_ok" != 0 ]; then
         say "errore di accesso agli helper del $ROLE ($ROLE_USER): rieseguire setup-$ROLE.sh e verificare ACL e permessi (ops/README.md, «Il cambio di CLI dei ruoli (#753)»)." >&2
@@ -335,7 +397,20 @@ if [ "$CLI" = claude ] && [ "$ROLE" != host ]; then
         warn "manca la copia installata dei runbook dei ruoli $RUNBOOKS_DIR: la sessione parte senza, e la rilettura del runbook si fermerà sulla domanda della CLI; rieseguire setup-$ROLE.sh (ops/README.md, «Le istruzioni persistenti dei ruoli (#949)»)"
     fi
 fi
+if [ "$CLI" = agy ] && [ -n "$EFFORT" ] && [[ $MODEL != *-"$EFFORT" ]]; then
+    MODEL="$MODEL-$EFFORT"
+fi
 COMMAND+=(--model "$MODEL")
+# Effort esplicito per progetto (#1117): passato per sessione sulle opzioni della CLI, così
+# prevale sui file condivisi dell'utente (~/.claude/settings.json, ~/.codex/config.toml) senza
+# modificarli e senza toccare gli altri progetti dello stesso utente (convenzioni di
+# devloop/agents.py).
+if [ -n "$EFFORT" ]; then
+    case $CLI in
+        claude) COMMAND+=(--effort "$EFFORT") ;;
+        codex) COMMAND+=(-c "model_reasoning_effort=\"$EFFORT\"") ;;
+    esac
+fi
 [ "$CLI" != agy ] || COMMAND+=(-i)
 # Il supervisore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
 # l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le
