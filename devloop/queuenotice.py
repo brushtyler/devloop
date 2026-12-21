@@ -19,14 +19,17 @@ dispatcher, told with ``devloop notify`` and the envelope of the mailbox (``noti
   (the default accepted on #1051).
 - **The blocked backlog** (``QUEUE_BLOCKED``, #1127): no turn in progress nor ready issue that
   may start, while admitted work waits blocked (``blocked_backlog``): ready issues held by a
-  label, a prerequisite, a dependency cycle or a merged PR, issues escalated to the operator or
-  to the supervisor, pull requests on hold. The notice names that work with its reasons, for the
-  supervisor to split out the independent part or unblock it. It holds for the threshold of the
-  stopped queue and with its count across the ticks (the default accepted on #1127); the pause
-  of the operator and the maintenance of the host are no such block. At most one notice per UTC
-  day for the same block (the same work with the same reasons): a reopening of that block on
-  the same day is a new episode in the state, told by a line in the log alone, as its
-  resolution.
+  label, a prerequisite, a dependency cycle or a merged PR, implementations that keep
+  agent:working while they wait for their prerequisites or the base branch
+  (``waiting_implementations``), issues escalated to the operator or to the supervisor, pull
+  requests on hold. The notice names that work with its reasons, for the supervisor to split
+  out the independent part or unblock it. It holds for the threshold of the stopped queue and
+  with its count across the ticks (the default accepted on #1127); the pause of the operator
+  and the maintenance of the host are no such block. At most one notice per UTC day for the
+  same block (the same work with the same reasons): a reopening of that block on the same day
+  is a new episode in the state, told by a line in the log alone, as its resolution. A block
+  that changes while its episode is open ends that episode (its resolution) and opens a new one
+  at once, told within the same limit.
 
 Each condition has **episodes**: an episode opens when the condition is told (its activation,
 or its reopening when the previous episode of the same condition began on the same UTC day),
@@ -109,8 +112,10 @@ TEXTS = Catalog(
         'why_moving': 'a turn or a PR is in progress, or a ready issue may start',
         'why_no_backlog': 'no blocked work waits any more',
         'why_intentional': 'the pause of the operator or the maintenance of the host',
+        'why_changed': 'the blocked work or its reasons changed',
         'reason_label': '{detail}',
         'reason_blocked': 'blocked by {detail}',
+        'reason_base': 'its implementation waits for the base branch to move past {detail}',
         'reason_cycle': 'dependency cycle {detail}',
         'reason_merged': 'resolved by the merged PR {detail}',
         'reason_escalated': 'escalated, {detail}',
@@ -162,8 +167,10 @@ TEXTS = Catalog(
         'why_moving': 'un turno o una PR è in corso, o un\'issue pronta può partire',
         'why_no_backlog': 'nessun lavoro bloccato aspetta più',
         'why_intentional': 'la pausa dell\'operatore o la manutenzione dell\'host',
+        'why_changed': 'il lavoro bloccato o i suoi motivi sono cambiati',
         'reason_label': '{detail}',
         'reason_blocked': 'bloccata da {detail}',
+        'reason_base': ('la sua implementazione aspetta che il branch base superi {detail}'),
         'reason_cycle': 'ciclo di dipendenze {detail}',
         'reason_merged': 'risolta dalla PR fusa {detail}',
         'reason_escalated': 'in escalation, {detail}',
@@ -232,13 +239,38 @@ def held_pr(pr, cfg):
     return bool(hold_labels(pr.labels, cfg)) or parked(pr, cfg)
 
 
-def blocked_backlog(snapshot, cfg, escalated=None):
+def waiting_implementations(snapshot, cfg):
+    """The implementations of ``snapshot`` that keep agent:working while they wait, with no turn
+    of theirs (#1127, ``Snapshot.base_waits``), as ``{number: (reason, detail)}``: held by a
+    label (``blocked_labels``, the operator's, ``agent:needs-supervisor``), or a wait that
+    still holds, for their open prerequisites or for the base branch to move past the commit
+    where their tests failed. Not one whose wait is over and that nothing holds: it starts
+    again."""
+    lb = cfg.labels
+    held = set(cfg.blocked_labels) | lb.operator() | {lb.needs_supervisor}
+    found = {}
+    for number in snapshot.working_issues:
+        wait = snapshot.base_waits.get(number)
+        if wait is None:
+            continue
+        labels = sorted(set(wait.get('labels') or ()) & held)
+        if labels:
+            found[number] = ('label', ', '.join(labels))
+        elif wait.get('holds'):
+            found[number] = (('blocked', ', '.join(wait['blocked_by']))
+                             if wait.get('blocked_by')
+                             else ('base', str(wait.get('base') or '')[:12]))
+    return found
+
+
+def blocked_backlog(snapshot, cfg, escalated=None, waiting=None):
     """The admitted work of ``snapshot`` that waits blocked (#1127), as ``(subject, reason,
     detail)`` sorted by number, issues first, ``subject`` being ``issue-N`` or ``pr-N``: the
     ready issues admitted that ``startable`` leaves out, with the first reason that holds them
-    (a label, an open prerequisite, a dependency cycle, a merged PR); the issues of
-    ``escalated`` (number: its labels) without agent:ready; the PRs on hold (``held_pr``). Not
-    the ready issues not admitted: they are no backlog yet."""
+    (a label, an open prerequisite, a dependency cycle, a merged PR); the implementations that
+    wait (``waiting``, those of ``waiting_implementations``); the issues of ``escalated``
+    (number: its labels) without agent:ready nor a waiting implementation; the PRs on hold
+    (``held_pr``). Not the ready issues not admitted: they are no backlog yet."""
     lb = cfg.labels
     held = set(cfg.blocked_labels) | lb.operator() | {lb.working, lb.needs_supervisor}
     items = []
@@ -258,8 +290,12 @@ def blocked_backlog(snapshot, cfg, escalated=None):
             continue
         items.append((0, issue['number'], *why))
     ready = {issue['number'] for issue in snapshot.ready_issues}
-    for number, labels in (escalated or {}).items():
+    for number, why in (waiting or {}).items():
         if number not in ready:
+            items.append((0, number, *why))
+    named = ready | set(waiting or ())
+    for number, labels in (escalated or {}).items():
+        if number not in named:
             items.append((0, number, 'escalated', ', '.join(sorted(labels))))
     for pr in snapshot.prs:
         if held_pr(pr, cfg):
@@ -355,59 +391,87 @@ class QueueNotices:
         or to the supervisor (number: labels; read only when nothing else moves) and whether
         the operator paused devloop or the host is in maintenance (``intentional``): the notice
         of the blocked backlog after ``queue_stopped_minutes``, once per episode and at most
-        once per UTC day for the same block, and its resolution once told."""
+        once per UTC day for the same block, and its resolution once told. A block that changes
+        (other work or other reasons) while its episode is open ends that episode and opens a
+        new one at once, within the same daily limit: the condition already lasted."""
         now = self.clock()
-        moving = (active or bool(snapshot.working_issues) or bool(startable(snapshot, cfg))
+        waiting = waiting_implementations(snapshot, cfg)
+        moving = (active or any(n not in waiting for n in snapshot.working_issues)
+                  or bool(startable(snapshot, cfg))
                   or any(not held_pr(pr, cfg) for pr in snapshot.prs))
-        items = [] if moving or intentional else blocked_backlog(snapshot, cfg, escalated())
+        items = ([] if moving or intentional
+                 else blocked_backlog(snapshot, cfg, escalated(), waiting))
         threshold = cfg.notify.queue_stopped_minutes * 60
         t = TEXTS.texts(cfg.language)
+        out = []
         with self._lock:
             st = self._load()[QUEUE_BLOCKED]
             if not items:
                 if st.get('since') is None and not st.get('open'):
                     return
-                told = st.get('told')
-                episode, since = self._ended(st)
-                st['told'] = False
-                self._save()
-                if not episode:
-                    return
                 why = ('why_moving' if moving else 'why_intentional' if intentional
                        else 'why_no_backlog')
-                notice = Notice(condition=QUEUE_BLOCKED, episode=episode, event=RESOLUTION,
-                                urgent=False, since=since)
-                if not told:
-                    self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({RESOLUTION}): not '
-                             'sent, its block was not told')
-                    return
-                text = t('blocked_resolved', since=utc(since), why=t(why))
+                out += self._blocked_ended(st, t, why)
+                st['since'] = st['seen'] = None
+                self._save()
             else:
                 since = self._lasts(st, now, threshold)
-                if st.get('open') or now - since < threshold:
+                block = fingerprint(items)
+                if now - since < threshold or st.get('open') and st.get('block') == block:
                     self._save()
                     return
-                episode = str(int(since))
-                event = REOPENING if st.get('day') == day_of(since) else ACTIVATION
-                block, today = fingerprint(items), day_of(now)
-                told = st.get('told_blocks') if isinstance(st.get('told_blocks'), dict) else {}
-                blocks = [b for b in told.get(today) or () if isinstance(b, str)]
-                fresh = block not in blocks
-                st.update(open=episode, open_since=since, day=day_of(since), told=fresh,
-                          told_blocks={today: blocks + [block] if fresh else blocks})
-                self._save()
-                if not fresh:
-                    self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({event}): not sent, '
-                             f'the same block was told today already')
+                if st.get('open') and not isinstance(st.get('block'), str):
+                    st['block'] = block  # a state written before the identity of the block
+                    self._save()
                     return
-                listed_items = described(items, t)
-                notice = Notice(condition=QUEUE_BLOCKED, episode=episode, event=event,
-                                urgent=False, since=since,
-                                stopped=t('blocked_what', count=len(items), items=listed_items),
-                                action=t('blocked_action'), actor=t('blocked_actor'))
-                text = t('blocked_text', since=utc(since), count=len(items), items=listed_items,
-                         minutes=cfg.notify.queue_stopped_minutes)
-        self._send(notice, text)
+                start = since
+                if st.get('open'):  # the block changed during its episode
+                    out += self._blocked_ended(st, t, 'why_changed')
+                    start = now
+                out += self._blocked_opened(st, t, cfg, items, block, start, since, now)
+                self._save()
+        for notice, text in out:
+            self._send(notice, text)
+
+    def _blocked_ended(self, st, t, why):
+        """The open episode of the blocked backlog of ``st`` closed (under the lock): its
+        resolution, as a list, empty without an episode or when its block was not told."""
+        told = st.get('told')
+        episode, since = st.get('open'), st.get('open_since') or 0
+        st.update(open='', told=False)
+        if not episode:
+            return []
+        if not told:
+            self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({RESOLUTION}): not sent, its '
+                     'block was not told')
+            return []
+        return [(Notice(condition=QUEUE_BLOCKED, episode=episode, event=RESOLUTION,
+                        urgent=False, since=since),
+                 t('blocked_resolved', since=utc(since), why=t(why)))]
+
+    def _blocked_opened(self, st, t, cfg, items, block, start, since, now):
+        """A new episode of the blocked backlog in ``st`` (under the lock), begun at ``start``,
+        for the block ``items`` (``fingerprint`` ``block``) that lasts since ``since``: its
+        activation or reopening, as a list, empty when that block was told today already."""
+        episode = str(int(start))
+        event = REOPENING if st.get('day') == day_of(start) else ACTIVATION
+        today = day_of(now)
+        told = st.get('told_blocks') if isinstance(st.get('told_blocks'), dict) else {}
+        blocks = [b for b in told.get(today) or () if isinstance(b, str)]
+        fresh = block not in blocks
+        st.update(open=episode, open_since=start, day=day_of(start), told=fresh, block=block,
+                  told_blocks={today: blocks + [block] if fresh else blocks})
+        if not fresh:
+            self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({event}): not sent, the same '
+                     'block was told today already')
+            return []
+        listed_items = described(items, t)
+        return [(Notice(condition=QUEUE_BLOCKED, episode=episode, event=event, urgent=False,
+                        since=since,
+                        stopped=t('blocked_what', count=len(items), items=listed_items),
+                        action=t('blocked_action'), actor=t('blocked_actor')),
+                 t('blocked_text', since=utc(since), count=len(items), items=listed_items,
+                   minutes=cfg.notify.queue_stopped_minutes))]
 
     def _lasts(self, st, now, threshold):
         """``now``, a tick that sees the condition of ``st`` (under the lock): the start of the

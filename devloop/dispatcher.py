@@ -2554,7 +2554,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 holds = bool(view['blocked_by'])
                 waits[number] = {'holds': holds, 'labels': labels, 'preflight': None, 'ci': '',
                                  'reason': PREREQUISITES_CLOSED,
-                                 'dropped': [ref for ref, _ in view['dropped']]}
+                                 'dropped': [ref for ref, _ in view['dropped']],
+                                 'blocked_by': list(view['blocked_by'])}
                 unauthorized = '' if holds else self._unauthorized_ready(number)
                 if unauthorized:
                     waits[number]['unauthorized'] = unauthorized
@@ -2566,7 +2567,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 continue
             holds = self._base_holds(wait, base_head)
             ci = base_ci(wait['base']) if holds else ''
-            waits[number] = {'holds': holds, 'labels': labels, 'preflight': None, 'ci': ci}
+            waits[number] = {'holds': holds, 'labels': labels, 'preflight': None, 'ci': ci,
+                             'base': wait['base']}
             # It starts again only while an authorization holds (#943): a text changed during
             # the wait voids it, with no check run first.
             unauthorized = '' if holds else self._unauthorized_ready(number)
