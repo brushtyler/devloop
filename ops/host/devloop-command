@@ -1300,18 +1300,20 @@ rdie() {
     die "$1"
 }
 
-# overlay_tool OPERAZIONE FILE RUOLO [ARGOMENTI...]: [roles.RUOLO] di FILE, un overlay o una sua
-# copia, letto come check-host.sh, con tomllib, senza eseguirne nulla.
-# - get: stampa "kind model provider name effort profile" ("-" se effort o profile mancano);
-#   esce con 4 senza la tabella.
-# - set NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella cambiate,
-#   sul posto (i commenti e le altre chiavi, compresi [roles.RUOLO.profiles.*], restano); un
-#   valore vuoto (CHIAVE=) toglie la chiave.
-# - resolve-profile PROFILO: risolve [roles.RUOLO.profiles.PROFILO] (#1118) e stampa
+# overlay_tool OPERAZIONE ...: [roles.RUOLO] di FILE, un overlay o una sua copia, letto come
+# check-host.sh, con tomllib, senza eseguirne nulla, più validazione condivisa delle tuple profilo.
+# - validate-profile CLI MODELLO EFFORT FORNITORE [CHI]: valida la tupla senza aprire file (0/1).
+# - get FILE RUOLO: stampa "kind model provider name effort profile" ("-" se effort o profile
+#   mancano); esce con 4 senza la tabella.
+# - set FILE RUOLO NUOVO CHIAVE=VALORE...: scrive in NUOVO FILE con quelle chiavi della tabella
+#   cambiate, sul posto (i commenti e le altre chiavi, compresi [roles.RUOLO.profiles.*], restano);
+#   un valore vuoto (CHIAVE=) toglie la chiave; valida l'intera configurazione candidata, inclusi
+#   tutti i profili predisposti risolti.
+# - resolve-profile FILE RUOLO PROFILO: risolve [roles.RUOLO.profiles.PROFILO] (#1118) e stampa
 #   "kind model provider name effort" ("-" se effort manca); esce con 7 se PROFILO non è definito.
-# - list-profiles: elenca i profili predisposti di [roles.RUOLO.profiles] ("nome kind model
-#   provider effort", uno per riga).
-# - set-profile NUOVO PROFILO CHIAVE=VALORE...: definisce o aggiorna in modo conservativo
+# - list-profiles FILE RUOLO: elenca i profili predisposti di [roles.RUOLO.profiles] ("nome kind
+#   model provider effort", uno per riga).
+# - set-profile FILE RUOLO NUOVO PROFILO CHIAVE=VALORE...: definisce o aggiorna in modo conservativo
 #   [roles.RUOLO.profiles.PROFILO] senza toccare il resto dell'overlay (#1118).
 # Ogni scrittura si verifica rileggendo NUOVO: la tabella è quella voluta e il resto è identico;
 # altrimenti esce con 6 e il motivo. Esce con 3 su un file che non si legge, con 5 su roles.RUOLO
@@ -1319,15 +1321,84 @@ rdie() {
 overlay_tool() {
     python3 -I -B - "$@" <<'EOF'
 import json, re, sys, tomllib
-op, path, role, *rest = sys.argv[1:]
+op, *argv = sys.argv[1:]
 PROFILE_NAME = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 PROFILE_KEYS = ('kind', 'provider', 'model', 'effort')
 DEFAULT_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai', 'agy': 'google'}
+CLI_EFFORTS = {
+    'claude': ('low', 'medium', 'high', 'max'),
+    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+    'agy': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+}
+CLI_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai'}
+MODEL_PROVIDERS = (('claude-', 'anthropic'), ('gpt-', 'openai'), ('gemini-', 'google'))
+KNOWN_PROVIDERS = frozenset(p for _, p in MODEL_PROVIDERS)
 
 
 def fail(code, text):
     print(text)
     sys.exit(code)
+
+
+def prefix_provider(name):
+    low = name.lower()
+    for pref, prov in MODEL_PROVIDERS:
+        if low.startswith(pref):
+            return prov
+    return ''
+
+
+def agy_suffix(name):
+    for level in CLI_EFFORTS['agy']:
+        if name.endswith('-' + level) and len(name) > len(level) + 1:
+            return level
+    return ''
+
+
+def validate_tuple(cli, model, effort, provider, who='role'):
+    if cli not in CLI_EFFORTS:
+        return f"CLI sconosciuta: '{cli}' (claude, codex o agy)"
+    if cli == 'agy' and who == 'role':
+        return ("agy non è ammessa per il supervisor finché non è provata (ADR 0002, decisioni "
+                "riservate all'operatore, modificata il 2026-12-01 da #753): scegliere claude o codex")
+    if not model or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}', model):
+        return f"modello non valido: '{model}'"
+    norm_provider = provider.strip().lower() if provider else ''
+    if provider and not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', norm_provider):
+        return f"fornitore non valido: '{provider}'"
+    cli_prov = CLI_PROVIDERS.get(cli, '')
+    known = prefix_provider(model)
+    if cli_prov and known and known != cli_prov:
+        return (f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
+                f"non compatibile con la CLI '{cli}'")
+    if norm_provider and known and known != norm_provider:
+        return (f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
+                f"non a '{norm_provider}'")
+    if cli_prov and norm_provider in KNOWN_PROVIDERS and norm_provider != cli_prov:
+        return (f"profilo non supportato: il fornitore '{norm_provider}' non è compatibile con la "
+                f"CLI '{cli}' (atteso '{cli_prov}')")
+    if effort:
+        allowed = CLI_EFFORTS[cli]
+        if effort not in allowed:
+            return (f"profilo non supportato: effort '{effort}' non supportato da {cli} "
+                    f"(ammessi: {', '.join(allowed)})")
+        if cli == 'agy':
+            suffix = agy_suffix(model)
+            if suffix and suffix != effort:
+                return (f"profilo non supportato: effort '{effort}' contraddice il suffisso "
+                        f"'{suffix}' del modello '{model}'")
+    return ''
+
+
+if op == 'validate-profile':
+    cli, model, effort, provider = argv[:4]
+    who = argv[4] if len(argv) > 4 else 'role'
+    err = validate_tuple(cli, model, effort, provider, who)
+    if err:
+        fail(1, err)
+    sys.exit(0)
+
+path, role, *rest = argv
 
 
 def read(where):
@@ -1431,7 +1502,7 @@ def base_fields(cur):
     return fields[0], fields[1], fields[2], fields[3], effort, profile
 
 
-def resolve_all_profiles(cur, raw_profiles=None):
+def resolve_all_profiles(cur, raw_profiles=None, check_compat=False):
     b_kind, b_model, b_prov, _, _, _ = base_fields(cur)
     if raw_profiles is None:
         raw_profiles = cur.get('profiles')
@@ -1468,6 +1539,12 @@ def resolve_all_profiles(cur, raw_profiles=None):
         explicit[pname] = frozenset(ptable)
     kinds = {b_kind} | {v[0] for v in resolved.values()}
     models = {b_model} | {v[1] for v in resolved.values()}
+    providers_by_kind = {}
+    if b_prov:
+        providers_by_kind.setdefault(b_kind, set()).add(b_prov)
+    for pk, _, pp, _, _ in resolved.values():
+        if pp:
+            providers_by_kind.setdefault(pk, set()).add(pp)
     if len(kinds) > 1:
         for pname in sorted(resolved):
             if 'kind' not in explicit[pname] or 'model' not in explicit[pname]:
@@ -1478,6 +1555,24 @@ def resolve_all_profiles(cur, raw_profiles=None):
             if 'model' not in explicit[pname]:
                 fail(6, f'[roles.{role}.profiles.{pname}] deve dichiarare model quando un altro '
                         'profilo predisposto cambia modello')
+    for pname in sorted(resolved):
+        if 'provider' in explicit[pname]:
+            continue
+        pk, _, pp, _, _ = resolved[pname]
+        if len(providers_by_kind.get(pk, ())) > 1:
+            fail(6, f'[roles.{role}.profiles.{pname}] deve dichiarare provider quando un altro '
+                    'profilo predisposto usa un fornitore diverso')
+        default_provider = DEFAULT_PROVIDERS.get(pk, '')
+        if len(kinds) > 1 and pp and default_provider and pp != default_provider:
+            fail(6, f'[roles.{role}.profiles.{pname}] deve dichiarare provider quando un altro '
+                    f'profilo predisposto cambia CLI e il fornitore {pp!r} non è il default '
+                    f'{default_provider!r}')
+    if check_compat:
+        for pname in sorted(resolved):
+            pk, pm, pp, _, pe = resolved[pname]
+            err = validate_tuple(pk, pm, pe, pp, 'role')
+            if err:
+                fail(6, f'[roles.{role}.profiles.{pname}]: {err}')
     return resolved, explicit
 
 
@@ -1560,6 +1655,21 @@ if op == 'set':
         else:
             lines.insert(start + 1, line)
             end += 1
+    b_kind, b_model, b_prov, _, b_eff, b_prof = base_fields(expected)
+    b_eff_norm = '' if b_eff == '-' else b_eff
+    err = validate_tuple(b_kind, b_model, b_eff_norm, b_prov, 'role')
+    if err:
+        fail(6, err)
+    resolved_after, _ = resolve_all_profiles(expected, check_compat=True)
+    if b_prof != '-':
+        if b_prof not in resolved_after:
+            known = ', '.join(sorted(resolved_after)) or 'nessuno'
+            fail(6, f"[roles.{role}]: profile '{b_prof}' non definito in [roles.{role}.profiles] "
+                    f'(configurati: {known})')
+        pk, pm, pp, _, pe = resolved_after[b_prof]
+        if (b_kind, b_model, b_prov, b_eff_norm) != (pk, pm, pp, pe):
+            fail(6, f"[roles.{role}]: il profilo attivo non coincide con il profilo predisposto "
+                    f"'{b_prof}' in [roles.{role}.profiles.{b_prof}]")
     write(''.join(lines), expected, data, dest)
 elif op == 'set-profile':
     if len(rest) < 2:
@@ -1589,6 +1699,11 @@ elif op == 'set-profile':
             fail(6, f"il profilo predisposto '{pname}' è attualmente attivo in [roles.{role}]: "
                     'selezionare prima un altro profilo o cambiare quello attivo con role switch, '
                     f'poi aggiornare [roles.{role}.profiles.{pname}]')
+    for other_name in sorted(resolved_after):
+        pk, pm, pp, _, pe = resolved_after[other_name]
+        err = validate_tuple(pk, pm, pe, pp, 'role')
+        if err:
+            fail(6, f'[roles.{role}.profiles.{other_name}]: {err}')
     expected = dict(current)
     expected['profiles'] = candidate_profiles
     p_pat = profile_header(pname)
@@ -1631,79 +1746,10 @@ EOF
 }
 
 # validate_profile CLI MODELLO EFFORT FORNITORE [CHI] (#1117): controlla compatibilità di CLI,
-# modello, effort e fornitore prima di cambiare stato (le stesse regole di devloop/config.py e
-# ops/lib.sh). Torna 0 se compatibile, 1 con il motivo su stdout se no.
+# modello, effort e fornitore prima di cambiare stato (riusando validate_tuple di overlay_tool).
+# Torna 0 se compatibile, 1 con il motivo su stdout se no.
 validate_profile() {
-    python3 -I -B - "$@" <<'EOF'
-import re, sys
-cli, model, effort, provider = sys.argv[1:5]
-who = sys.argv[5] if len(sys.argv) > 5 else 'role'
-CLI_EFFORTS = {
-    'claude': ('low', 'medium', 'high', 'max'),
-    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
-    'agy': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
-}
-CLI_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai'}
-MODEL_PROVIDERS = (('claude-', 'anthropic'), ('gpt-', 'openai'), ('gemini-', 'google'))
-KNOWN_PROVIDERS = frozenset(p for _, p in MODEL_PROVIDERS)
-
-
-def prefix_provider(name):
-    low = name.lower()
-    for pref, prov in MODEL_PROVIDERS:
-        if low.startswith(pref):
-            return prov
-    return ''
-
-
-def agy_suffix(name):
-    for level in CLI_EFFORTS['agy']:
-        if name.endswith('-' + level) and len(name) > len(level) + 1:
-            return level
-    return ''
-
-
-if cli not in CLI_EFFORTS:
-    print(f"CLI sconosciuta: '{cli}' (claude, codex o agy)")
-    sys.exit(1)
-if cli == 'agy' and who == 'role':
-    print("agy non è ammessa per il supervisor finché non è provata (ADR 0002, decisioni "
-          "riservate all'operatore, modificata il 2026-12-01 da #753): scegliere claude o codex")
-    sys.exit(1)
-if not model or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}', model):
-    print(f"modello non valido: '{model}'")
-    sys.exit(1)
-norm_provider = provider.strip().lower() if provider else ''
-if provider and not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', norm_provider):
-    print(f"fornitore non valido: '{provider}'")
-    sys.exit(1)
-cli_prov = CLI_PROVIDERS.get(cli, '')
-known = prefix_provider(model)
-if cli_prov and known and known != cli_prov:
-    print(f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
-          f"non compatibile con la CLI '{cli}'")
-    sys.exit(1)
-if norm_provider and known and known != norm_provider:
-    print(f"profilo non supportato: il modello '{model}' appartiene al fornitore '{known}', "
-          f"non a '{norm_provider}'")
-    sys.exit(1)
-if cli_prov and norm_provider in KNOWN_PROVIDERS and norm_provider != cli_prov:
-    print(f"profilo non supportato: il fornitore '{norm_provider}' non è compatibile con la CLI "
-          f"'{cli}' (atteso '{cli_prov}')")
-    sys.exit(1)
-if effort:
-    allowed = CLI_EFFORTS[cli]
-    if effort not in allowed:
-        print(f"profilo non supportato: effort '{effort}' non supportato da {cli} "
-              f"(ammessi: {', '.join(allowed)})")
-        sys.exit(1)
-    if cli == 'agy':
-        suffix = agy_suffix(model)
-        if suffix and suffix != effort:
-            print(f"profilo non supportato: effort '{effort}' contraddice il suffisso '{suffix}' "
-                  f"del modello '{model}'")
-            sys.exit(1)
-EOF
+    overlay_tool validate-profile "$1" "$2" "$3" "$4" "${5:-role}"
 }
 
 # role_profile_report MODO RUOLO CLI MODELLO FORNITORE EFFORT SESSION_OPEN [ORIGINE] (#1117):
@@ -2613,12 +2659,18 @@ switch_state_save() {
     s_rerr=${sw_rollback_error//[[:cntrl:]]/ }
     tmp=$(mktemp "$rest/.switch-XXXXXX") || return 1
     if ! {
-        printf 'version=1\nstate=%s\nphase=%s\nstarted_at=%s\nupdated_at=%s\nauthor=%s\nattempts=%s\nretries=%s\nmax_retries=%s\nbackup=%s\nold_kind=%s\nold_model=%s\nold_provider=%s\nold_name=%s\nold_effort=%s\nold_profile=%s\nnew_kind=%s\nnew_model=%s\nnew_provider=%s\nnew_name=%s\nnew_effort=%s\nnew_profile=%s\nsteps=%s\nlast_error=%s\ntarget_error=%s\nrollback_error=%s\n' \
-            "$sw_state" "$sw_phase" "$sw_started" "$sw_updated" "${sw_author:-$author}" \
-            "$sw_attempts" "$sw_retries" "$sw_max_retries" "$sw_backup" \
-            "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" "$sw_old_effort" "$sw_old_profile" \
-            "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" "$sw_new_effort" "$sw_new_profile" \
-            "$s_steps" "$s_err" "$s_terr" "$s_rerr" >"$tmp" \
+        {
+            printf 'version=1\nstate=%s\nphase=%s\nstarted_at=%s\nupdated_at=%s\nauthor=%s\nattempts=%s\nretries=%s\nmax_retries=%s\nbackup=%s\nold_kind=%s\nold_model=%s\nold_provider=%s\nold_name=%s\nold_effort=%s\n' \
+                "$sw_state" "$sw_phase" "$sw_started" "$sw_updated" "${sw_author:-$author}" \
+                "$sw_attempts" "$sw_retries" "$sw_max_retries" "$sw_backup" \
+                "$sw_old_kind" "$sw_old_model" "$sw_old_provider" "$sw_old_name" "$sw_old_effort"
+            [ -z "$sw_old_profile" ] || printf 'old_profile=%s\n' "$sw_old_profile"
+            printf 'new_kind=%s\nnew_model=%s\nnew_provider=%s\nnew_name=%s\nnew_effort=%s\n' \
+                "$sw_new_kind" "$sw_new_model" "$sw_new_provider" "$sw_new_name" "$sw_new_effort"
+            [ -z "$sw_new_profile" ] || printf 'new_profile=%s\n' "$sw_new_profile"
+            printf 'steps=%s\nlast_error=%s\ntarget_error=%s\nrollback_error=%s\n' \
+                "$s_steps" "$s_err" "$s_terr" "$s_rerr"
+        } >"$tmp" \
             && chmod 644 "$tmp" && mv -f -T -- "$tmp" "$file"
     }; then
         rm -f -- "$tmp"
@@ -3057,6 +3109,10 @@ supervisor_switch_run() {
         printf 'devloop: il %s ha già CLI %s, modello %s%s, fornitore %s: niente da cambiare\n' \
             "$target" "$cli" "$model" "${effort:+, effort $effort}" "$provider"
         exit 0
+    fi
+    if ! out=$(overlay_tool set "$overlay" "$target" - "name=$cli-$target" "kind=$cli" \
+            "provider=$provider" "model=$model" "effort=$effort" "profile=$new_profile"); then
+        die "nessuna modifica: $out"
     fi
     checkout_why
     [ -z "$why" ] || die "$why"

@@ -5407,11 +5407,19 @@ del progetto, scegliendo quando procedere:
   `profilo predisposto '<nome>'`) e dentro la sessione (`/model` su Claude Code, `/status` su Codex);
 - verificare il rifiuto di un profilo non supportato o non definito prima di qualsiasi modifica.
 
-**Rollback**: rimuovere prima le eventuali chiavi `profile` e le tabelle `[roles.supervisor.profiles.*]`
-dall'overlay (la versione precedente di devloop le rifiuta come chiavi sconosciute), poi dal checkout
-della versione di prima eseguire `setup-devloop.sh --params <parametri> --replace-newer` (versione
-condivisa precedente, [#916](#le-versioni-dei-file-condivisi-dellhost-916)), quindi il pin della
-versione di prima e l'eventuale riavvio della sessione del supervisore.
+**Rollback**: **prima** di installare la versione precedente del comando condiviso
+(`devloop-shared-version: 7`), verificare per ogni progetto con `devloop --project <progetto> role
+status` che non esista alcuno stato di cambio di profilo pendente (`rest/supervisor.switch`); se un
+cambio è interrotto o fallito, completarlo (`devloop --project <progetto> role retry supervisor`) o
+ripristinarlo (`devloop --project <progetto> role rollback supervisor`) **con il comando nuovo**
+(`devloop-shared-version: 8`) e verificare di nuovo con `role status` che non resti alcuno stato
+pendente (la versione precedente del comando rifiuta `old_profile` e `new_profile` nello stato del
+cambio come chiavi sconosciute). Rimuovere quindi le eventuali chiavi `profile` e le tabelle
+`[roles.supervisor.profiles.*]` dall'overlay (la versione precedente di devloop le rifiuta come
+chiavi sconosciute), poi dal checkout della versione di prima eseguire `setup-devloop.sh --params
+<parametri> --replace-newer` (versione condivisa precedente,
+[#916](#le-versioni-dei-file-condivisi-dellhost-916)), quindi il pin della versione di prima e
+l'eventuale riavvio della sessione del supervisore.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

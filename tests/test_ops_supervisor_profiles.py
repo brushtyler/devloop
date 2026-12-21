@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import doc_contracts as docs
+from devloop.config import ConfigError
+from helpers import devloop_project
 from helpers.ops import OPS
 from test_ops_supervisor_effort import StartRoleSupervisorCase, SupervisorProjectCase
 
@@ -491,6 +493,195 @@ class SupervisorProfilesCommandTests(SupervisorProjectCase):
         self.assertNotIn('devloop-supervisor-gadget', '\n'.join(self.mutating_calls()))
         self.assertEqual(shared_codex_cfg.read_text(), 'model_reasoning_effort = "low"\n')
 
+    def test_manual_switch_refused_when_candidate_breaks_inherited_presets(self):
+        # R1-1: active claude-opus-5-5 with ordinary inheriting model and escalation declaring
+        # model = "claude-opus-5-5" is initially valid, but switching to claude-sonnet-5-5 would
+        # leave ordinary without an explicit model while another preset uses a different model.
+        ov_partial = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "claude-supervisor"
+            kind = "claude"
+            provider = "anthropic"
+            model = "claude-opus-5-5"
+            effort = "high"
+
+            [roles.supervisor.profiles.ordinary]
+            effort = "medium"
+
+            [roles.supervisor.profiles.escalation]
+            model = "claude-opus-5-5"
+            effort = "high"
+            ''')
+        proj = self.setup_project('widget', overlay_text=ov_partial)
+        self.install_host_shims({'widget': proj})
+        self.set_session('widget', '101\n')
+        # Initial overlay is accepted by devloop/config.py.
+        self.assertEqual(devloop_project.load(proj['overlay']).supervisor_actor.model,
+                         'claude-opus-5-5')
+
+        for extra in (('--dry-run',), ()):
+            res = self.role('widget', 'switch', 'supervisor', '--model', 'claude-sonnet-5-5',
+                            *extra)
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn('deve dichiarare model', res.stderr)
+        self.assertEqual(proj['overlay'].read_text(), ov_partial)
+        self.assertEqual(list(proj['state_dir'].glob('*.bak')), [])
+        self.assertFalse(proj['switch_file'].exists())
+        self.assertEqual(self.mutating_calls(), [])
+
+        # Switching CLI to codex when an inherited preset uses effort = "max" (unsupported by
+        # codex) is also refused before any mutation.
+        ov_max = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "claude-supervisor"
+            kind = "claude"
+            provider = "anthropic"
+            model = "claude-opus-5-5"
+            effort = "high"
+
+            [roles.supervisor.profiles.ordinary]
+            effort = "medium"
+
+            [roles.supervisor.profiles.escalation]
+            effort = "max"
+            ''')
+        proj['overlay'].write_text(ov_max)
+        self.assertEqual(devloop_project.load(proj['overlay']).supervisor_actor.preset('escalation').effort,
+                         'max')
+        bad_cli = self.role('widget', 'switch', 'supervisor', '--cli', 'codex',
+                            '--model', 'gpt-6.1-sol')
+        self.assertEqual(bad_cli.returncode, 2, bad_cli.stdout + bad_cli.stderr)
+        self.assertIn("effort 'max' non supportato da codex", bad_cli.stderr)
+        self.assertEqual(proj['overlay'].read_text(), ov_max)
+        self.assertEqual(self.mutating_calls(), [])
+
+    def test_custom_provider_round_trip_and_explicit_provider_guard(self):
+        # R1-2: omitting provider on a custom-provider preset while another preset changes CLI
+        # would lose the custom provider on ordinary -> escalation -> ordinary; refuse it before
+        # mutation, and preserve the custom provider when declared explicitly.
+        ov_lossy = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "claude-supervisor"
+            kind = "claude"
+            provider = "proxy"
+            model = "deployment-alpha"
+            effort = "medium"
+            profile = "ordinary"
+
+            [roles.supervisor.profiles.ordinary]
+            kind = "claude"
+            model = "deployment-alpha"
+            effort = "medium"
+
+            [roles.supervisor.profiles.escalation]
+            kind = "codex"
+            model = "gpt-6.1-sol"
+            effort = "high"
+            ''')
+        proj = self.setup_project('widget', overlay_text=ov_lossy)
+        self.install_host_shims({'widget': proj})
+        self.set_session('widget', '101\n')
+        with self.assertRaisesRegex(ConfigError, 'must declare provider explicitly'):
+            devloop_project.load(proj['overlay'])
+        refused = self.role('widget', 'select', 'supervisor', 'escalation')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('deve dichiarare provider', refused.stderr)
+        self.assertEqual(proj['overlay'].read_text(), ov_lossy)
+        self.assertEqual(self.mutating_calls(), [])
+
+        # Defining a cross-CLI preset via role profile set when ordinary omits its custom provider
+        # is also refused before mutation.
+        ov_single_proxy = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "claude-supervisor"
+            kind = "claude"
+            provider = "proxy"
+            model = "deployment-alpha"
+            effort = "medium"
+            profile = "ordinary"
+
+            [roles.supervisor.profiles.ordinary]
+            kind = "claude"
+            model = "deployment-alpha"
+            effort = "medium"
+            ''')
+        proj['overlay'].write_text(ov_single_proxy)
+        refused_def = self.role('widget', 'profile', 'set', 'supervisor', 'escalation',
+                                '--cli', 'codex', '--model', 'gpt-6.1-sol', '--effort', 'high')
+        self.assertEqual(refused_def.returncode, 2, refused_def.stdout + refused_def.stderr)
+        self.assertIn('deve dichiarare provider', refused_def.stderr)
+        self.assertEqual(proj['overlay'].read_text(), ov_single_proxy)
+
+        # With explicit provider = "proxy" on ordinary, ordinary -> escalation -> ordinary
+        # round-trips losslessly and stays valid for devloop/config.py at every step.
+        ov_explicit = ov_lossy.replace(
+            '[roles.supervisor.profiles.ordinary]\nkind = "claude"\n',
+            '[roles.supervisor.profiles.ordinary]\nkind = "claude"\nprovider = "proxy"\n',
+        )
+        proj['overlay'].write_text(ov_explicit)
+        self.assertEqual(devloop_project.load(proj['overlay']).supervisor_actor.provider, 'proxy')
+        to_esc = self.role('widget', 'select', 'supervisor', 'escalation')
+        self.assertEqual(to_esc.returncode, 0, to_esc.stdout + to_esc.stderr)
+        esc_actor = devloop_project.load(proj['overlay']).supervisor_actor
+        self.assertEqual((esc_actor.kind, esc_actor.provider, esc_actor.profile),
+                         ('codex', 'openai', 'escalation'))
+        back_ord = self.role('widget', 'select', 'supervisor', 'ordinary')
+        self.assertEqual(back_ord.returncode, 0, back_ord.stdout + back_ord.stderr)
+        ord_actor = devloop_project.load(proj['overlay']).supervisor_actor
+        self.assertEqual((ord_actor.kind, ord_actor.provider, ord_actor.model, ord_actor.effort,
+                          ord_actor.profile),
+                         ('claude', 'proxy', 'deployment-alpha', 'medium', 'ordinary'))
+
+    def test_switch_state_downgrade_compatibility_and_pending_cleanup(self):
+        # R1-3: a manual switch without presets omits old_profile/new_profile from supervisor.switch
+        # (keeping compatibility with the previous command parser), while a preset switch records
+        # them and clears supervisor.switch on verified retry/rollback before any downgrade.
+        proj = self.setup_project('widget')
+        self.install_host_shims({'widget': proj})
+        self.set_session('widget', '101\n')
+        (self.failing / 'start-widget').touch()
+        fail_manual = self.role('widget', 'switch', 'supervisor', '--effort', 'medium')
+        self.assertEqual(fail_manual.returncode, 2, fail_manual.stdout + fail_manual.stderr)
+        state_text = proj['switch_file'].read_text()
+        self.assertNotIn('old_profile=', state_text)
+        self.assertNotIn('new_profile=', state_text)
+        (self.failing / 'start-widget').unlink()
+        rb_manual = self.role('widget', 'rollback', 'supervisor')
+        self.assertEqual(rb_manual.returncode, 0, rb_manual.stdout + rb_manual.stderr)
+        self.assertFalse(proj['switch_file'].exists())
+
+        # Preset switch writes old_profile/new_profile and clears them upon rollback/retry.
+        self.assertEqual(self.role('widget', 'profile', 'set', 'supervisor', 'ordinary',
+                                   '--effort', 'medium').returncode, 0)
+        self.assertEqual(self.role('widget', 'profile', 'set', 'supervisor', 'escalation',
+                                   '--effort', 'high').returncode, 0)
+        self.assertEqual(self.role('widget', 'select', 'supervisor', 'ordinary').returncode, 0)
+        (self.failing / 'start-widget').touch()
+        fail_preset = self.role('widget', 'select', 'supervisor', 'escalation')
+        self.assertEqual(fail_preset.returncode, 2, fail_preset.stdout + fail_preset.stderr)
+        preset_state = proj['switch_file'].read_text()
+        self.assertIn('old_profile=ordinary\n', preset_state)
+        self.assertIn('new_profile=escalation\n', preset_state)
+        (self.failing / 'start-widget').unlink()
+        rb_preset = self.role('widget', 'rollback', 'supervisor')
+        self.assertEqual(rb_preset.returncode, 0, rb_preset.stdout + rb_preset.stderr)
+        self.assertFalse(proj['switch_file'].exists())
+        st_clean = self.role('widget', 'status')
+        self.assertEqual(st_clean.returncode, 0, st_clean.stdout + st_clean.stderr)
+        self.assertNotIn('cambio di profilo', st_clean.stdout)
+
 
 class StartRoleProfilesTests(StartRoleSupervisorCase):
     """Real ``ops/host/start-role.sh`` launch & ``--check --profile`` with presets (#1118)."""
@@ -553,6 +744,22 @@ class StartRoleProfilesTests(StartRoleSupervisorCase):
         self.assertIn("non coincide con il profilo predisposto 'ordinary'", contradictory.stderr)
         self.assertFalse((self.clone / 'cli-args').exists())
 
+        # Real start-role.sh refuses cross-CLI presets where a custom provider is omitted (R1-2).
+        self.overlay.write_text(
+            '[roles.supervisor]\n'
+            'name = "claude-supervisor"\nkind = "claude"\nprovider = "proxy"\n'
+            'model = "deployment-alpha"\neffort = "medium"\nprofile = "ordinary"\n\n'
+            '[roles.supervisor.profiles.ordinary]\n'
+            'kind = "claude"\nmodel = "deployment-alpha"\neffort = "medium"\n\n'
+            '[roles.supervisor.profiles.escalation]\n'
+            'kind = "codex"\nmodel = "gpt-6.1-sol"\neffort = "high"\n'
+        )
+        lossy_provider = self.start('--check', '--profile', 'escalation', 'supervisor')
+        self.assertEqual(lossy_provider.returncode, 1,
+                         lossy_provider.stdout + lossy_provider.stderr)
+        self.assertIn('deve dichiarare provider', lossy_provider.stderr)
+        self.assertFalse((self.clone / 'cli-args').exists())
+
 
 class SupervisorProfilesDocsTests(unittest.TestCase):
     """Documentation and migration guide contracts for #1118."""
@@ -587,6 +794,12 @@ class SupervisorProfilesDocsTests(unittest.TestCase):
             'role select supervisor ordinary',
             'role select supervisor escalation',
             '**Rollback**',
+            'rest/supervisor.switch',
+            'role retry supervisor',
+            'role rollback supervisor',
+            'old_profile',
+            'new_profile',
+            'setup-devloop.sh --params <parametri> --replace-newer',
         ))
         ordered = (
             'maintenance start "Profili predisposti del supervisore e selezione rapida (#1118)"',
@@ -599,6 +812,16 @@ class SupervisorProfilesDocsTests(unittest.TestCase):
         )
         positions = [mig.text.index(docs.normalize(step)) for step in ordered]
         self.assertEqual(positions, sorted(positions), ordered)
+        rollback_text = mig.text[mig.text.index(docs.normalize('**Rollback**')):]
+        rollback_ordered = (
+            'devloop --project <progetto> role status',
+            'devloop --project <progetto> role retry supervisor',
+            'devloop --project <progetto> role rollback supervisor',
+            'Rimuovere quindi le eventuali chiavi `profile`',
+            'setup-devloop.sh --params <parametri> --replace-newer',
+        )
+        rb_positions = [rollback_text.index(docs.normalize(step)) for step in rollback_ordered]
+        self.assertEqual(rb_positions, sorted(rb_positions), rollback_ordered)
 
         ref = docs.plan_section('docs/devloop/reference.md', 'The supervisor app')
         docs.assert_documented(self, ref, phrases=(

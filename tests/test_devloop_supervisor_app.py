@@ -235,6 +235,16 @@ class ConfigTests(unittest.TestCase):
                     'ordinary': {'effort': 'medium'},
                     'escalation': {'kind': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'}}),
                  'must declare kind and model explicitly'),
+                (dict(claude_base, provider='proxy', model='deployment-alpha', profiles={
+                    'ordinary': {'kind': 'claude', 'model': 'deployment-alpha',
+                                 'effort': 'medium'},
+                    'escalation': {'kind': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'}}),
+                 'must declare provider explicitly'),
+                (dict(claude_base, provider='proxy', model='deployment-alpha', profiles={
+                    'ordinary': {'model': 'deployment-alpha', 'effort': 'medium'},
+                    'escalation': {'provider': 'anthropic', 'model': 'claude-opus-5-5',
+                                   'effort': 'high'}}),
+                 'must declare provider explicitly'),
                 (dict(claude_base, profile='missing', profiles=presets),
                  "unknown preset profile 'missing'"),
                 (dict(claude_base, profile='ordinary'),
@@ -243,6 +253,34 @@ class ConfigTests(unittest.TestCase):
                  "does not match preset 'ordinary'")):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, error):
                 config.parse_config(with_roles(supervisor=bad))
+        # Custom provider preserved across cross-CLI round trip when declared explicitly on the
+        # custom-provider preset, and inherited cleanly when shared on the same CLI.
+        proxy_presets = {
+            'ordinary': {'kind': 'claude', 'provider': 'proxy', 'model': 'deployment-alpha',
+                         'effort': 'medium'},
+            'escalation': {'kind': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'},
+        }
+        cfg_proxy_ord = config.parse_config(with_roles(supervisor={
+            'name': 'claude-supervisor', 'kind': 'claude', 'provider': 'proxy',
+            'model': 'deployment-alpha', 'effort': 'medium', 'profile': 'ordinary',
+            'profiles': proxy_presets,
+        }))
+        self.assertEqual(cfg_proxy_ord.supervisor_actor.preset('ordinary'),
+                         SupervisorProfile('claude', 'proxy', 'deployment-alpha', 'medium'))
+        cfg_proxy_esc = config.parse_config(with_roles(supervisor={
+            'name': 'codex-supervisor', 'kind': 'codex', 'provider': 'openai',
+            'model': 'gpt-6.1-sol', 'effort': 'high', 'profile': 'escalation',
+            'profiles': proxy_presets,
+        }))
+        self.assertEqual(cfg_proxy_esc.supervisor_actor.preset('ordinary'),
+                         SupervisorProfile('claude', 'proxy', 'deployment-alpha', 'medium'))
+        cfg_same_proxy = config.parse_config(with_roles(supervisor={
+            'name': 'claude-supervisor', 'kind': 'claude', 'provider': 'proxy',
+            'model': 'deployment-alpha', 'effort': 'medium', 'profile': 'ordinary',
+            'profiles': {'ordinary': {'effort': 'medium'}, 'escalation': {'effort': 'high'}},
+        }))
+        self.assertEqual(cfg_same_proxy.supervisor_actor.preset('escalation'),
+                         SupervisorProfile('claude', 'proxy', 'deployment-alpha', 'high'))
 
     def test_the_actor_needs_its_role_app(self):
         without = {k: v for k, v in DATA['apps'].items() if k != 'supervisor'}

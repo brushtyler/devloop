@@ -269,6 +269,12 @@ if raw_profiles is not None:
         explicit_keys[pname] = frozenset(ptable)
     kinds = {kind} | {v[0] for v in resolved_profiles.values()}
     models = {model} | {v[1] for v in resolved_profiles.values()}
+    providers_by_kind = {}
+    if provider:
+        providers_by_kind.setdefault(kind, set()).add(provider)
+    for pk, _, _, pp in resolved_profiles.values():
+        if pp:
+            providers_by_kind.setdefault(pk, set()).add(pp)
     if len(kinds) > 1:
         for pname in sorted(resolved_profiles):
             if 'kind' not in explicit_keys[pname] or 'model' not in explicit_keys[pname]:
@@ -277,6 +283,15 @@ if raw_profiles is not None:
         for pname in sorted(resolved_profiles):
             if 'model' not in explicit_keys[pname]:
                 sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare model quando un altro profilo cambia modello')
+    for pname in sorted(resolved_profiles):
+        if 'provider' in explicit_keys[pname]:
+            continue
+        pk, _, _, pp = resolved_profiles[pname]
+        if len(providers_by_kind.get(pk, ())) > 1:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare provider quando un altro profilo usa un fornitore diverso')
+        default_provider = DEFAULT_PROVIDERS.get(pk, '')
+        if len(kinds) > 1 and pp and default_provider and pp != default_provider:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare provider quando un altro profilo cambia CLI e il fornitore {pp!r} non è il default {default_provider!r}')
 
 if want_profile:
     if want_profile not in resolved_profiles:

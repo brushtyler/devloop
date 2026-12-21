@@ -435,13 +435,14 @@ configurazione, ed `escalation` con `effort = "high"` per le escalation che lo r
 - la **definizione** resta separata dalla selezione: i profili si configurano in
   `[roles.supervisor.profiles.<nome>]` nell'overlay o con `devloop --project <progetto> role profile
   set supervisor <nome> [--cli ...] [--model ...] [--effort ...] [--provider ...] [--dry-run]` (che
-  valida compatibilità e reversibilità, salva la copia dell'overlay e non tocca la sessione attiva)
-  e si elencano con `role profile list supervisor`;
+  valida compatibilità e reversibilità — inclusa la stabilità del fornitore — salva la copia
+  dell'overlay e non tocca la sessione attiva) e si elencano con `role profile list supervisor`;
 - la **selezione rapida** usa `devloop --project <progetto> role select supervisor <nome> [--dry-run]`,
   che non accetta `--cli`, `--model`, `--effort` né `--provider` e riusa lo stesso percorso di cambio
-  di `role switch` (lock per progetto, controlli di compatibilità e prerequisiti, copia dell'overlay,
-  stato durevole con `old_profile`/`new_profile`, riavvio del servizio, chiusura dei soli processi
-  del progetto, avvio verificato, `role retry` e `role rollback`);
+  di `role switch` (lock per progetto, controlli di compatibilità e prerequisiti sull'intera
+  configurazione candidata compresi tutti i profili predisposti, copia dell'overlay, stato durevole
+  con `old_profile`/`new_profile` quando coinvolge un profilo predisposto, riavvio del servizio,
+  chiusura dei soli processi del progetto, avvio verificato, `role retry` e `role rollback`);
 - `role status`, `--dry-run` e `start-role.sh --check --profile <nome> supervisor` mostrano profilo
   richiesto, profilo effettivo e origine (`profilo predisposto '<nome>' (overlay
   [roles.supervisor.profiles.<nome>])`), oltre all'elenco dei profili predisposti configurati;

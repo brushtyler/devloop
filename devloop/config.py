@@ -2624,8 +2624,10 @@ def parse_supervisor_profiles(raw_profiles, base_kind, base_provider, base_model
     """Validate ``[roles.supervisor.profiles.<name>]`` preset profiles (#1118). Each preset
     declares a non-empty subset of ``SUPERVISOR_PROFILE_KEYS`` (omitted ``kind``, ``provider`` and
     ``model`` inherit from ``[roles.supervisor]`` when ``kind`` is unchanged; changing ``kind``
-    requires ``model``, and ``provider`` defaults to the CLI's default provider). Returns a sorted
-    tuple of ``(name, SupervisorProfile)`` pairs."""
+    requires ``model``, and ``provider`` defaults to the CLI's default provider). Explicit
+    ``kind``, ``model`` and ``provider`` are required whenever omitting them would make another
+    preset's resolution depend on the active profile, so switching back is lossless. Returns a
+    sorted tuple of ``(name, SupervisorProfile)`` pairs."""
     pbase = f'{where}.profiles'
     if not isinstance(raw_profiles, dict):
         raise ConfigError(f'{pbase}: expected a table')
@@ -2666,6 +2668,12 @@ def parse_supervisor_profiles(raw_profiles, base_kind, base_provider, base_model
         explicit_keys[pname] = frozenset(ptable)
     kinds = {base_kind} | {prof.kind for _, prof in resolved}
     models = {base_model} | {prof.model for _, prof in resolved}
+    providers_by_kind = {}
+    if base_provider:
+        providers_by_kind.setdefault(base_kind, set()).add(base_provider)
+    for _, prof in resolved:
+        if prof.provider:
+            providers_by_kind.setdefault(prof.kind, set()).add(prof.provider)
     if len(kinds) > 1:
         for pname, _ in resolved:
             if 'kind' not in explicit_keys[pname] or 'model' not in explicit_keys[pname]:
@@ -2676,6 +2684,17 @@ def parse_supervisor_profiles(raw_profiles, base_kind, base_provider, base_model
             if 'model' not in explicit_keys[pname]:
                 raise ConfigError(f'{pbase}.{pname}: must declare model explicitly when another '
                                   'preset profile uses a different model')
+    for pname, prof in resolved:
+        if 'provider' in explicit_keys[pname]:
+            continue
+        if len(providers_by_kind.get(prof.kind, ())) > 1:
+            raise ConfigError(f'{pbase}.{pname}: must declare provider explicitly when another '
+                              'preset profile uses a different provider')
+        default_provider = SUPERVISOR_DEFAULT_PROVIDERS.get(prof.kind, '')
+        if len(kinds) > 1 and prof.provider and default_provider and prof.provider != default_provider:
+            raise ConfigError(f'{pbase}.{pname}: must declare provider explicitly when another '
+                              f'preset profile uses a different CLI and provider {prof.provider!r} '
+                              f'differs from the default {default_provider!r}')
     return tuple(resolved)
 
 

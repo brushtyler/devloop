@@ -4108,9 +4108,11 @@ effort = "high"
   that need deeper reasoning). Each preset under `[roles.supervisor.profiles.<name>]` declares a
   non-empty subset of `kind`, `provider`, `model` and `effort`, validated with the same
   compatibility rules as `[roles.supervisor]`; omitted `kind`, `provider` and `model` inherit from
-  `[roles.supervisor]` when `kind` is unchanged (changing `kind` requires `model`, and when any
-  preset uses a different CLI or model every preset must declare `kind`/`model` explicitly so
-  switching back is lossless). When `profile` is set, it must name a defined preset whose resolved
+  `[roles.supervisor]` when `kind` is unchanged (changing `kind` requires `model`; when any preset
+  uses a different CLI or model every preset must declare `kind`/`model` explicitly, and when
+  another preset uses a different provider for the same CLI or a different CLI while this preset
+  uses a non-default provider, `provider` must also be declared explicitly so switching back is
+  lossless). When `profile` is set, it must name a defined preset whose resolved
   tuple matches the active `[roles.supervisor]` fields. Preset profiles are defined separately from
   quick selection (`devloop --project <project> role profile set|list supervisor` vs `devloop
   --project <project> role select supervisor <profile>`), and remain strictly separate from the
