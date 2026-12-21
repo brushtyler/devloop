@@ -1,0 +1,403 @@
+"""Explicit operator merge reservations from already-authorized sources (#1112).
+
+Separates technical approval of a pull request's diff (``verdict: "approve"``) from authorization
+to merge it automatically. Even in merge mode ``auto`` or ``strict``, an explicit merge
+reservation from a trusted, authorized source keeps the merge with the operator:
+
+* ``adr``: an ADR under ``adr_dir`` on the base branch (``origin/<base_branch>``) that the issue
+  or an operator ``/devloop approve`` cites, when its plan table or a step-specific sentence
+  reserves the merge of the issue's step (or ``#<issue>``) to the operator;
+* ``approve``: a ``/devloop approve`` comment of the operator on the issue that counts as a
+  decision (``context.issue_decisions``) and explicitly reserves the merge to the operator;
+* ``issue``: the issue's own title or body, when its text is authorized (not modified by an
+  untrusted author after ``agent:ready``) and explicitly reserves the merge to the operator;
+* ``preflight``: the latest valid readiness check record of the issue when it sets
+  ``merge_reserved: true``;
+* ``review``: any quorum review record of the PR that sets ``merge_reserved: true``
+  (``review.merge_reserved_parts``), persisting across later rounds and base realignments.
+
+Every check is deterministic and read-only. If an authorized source cannot be read, the caller
+fails closed rather than auto-merging.
+"""
+
+import re
+
+from .context import _FENCE_OPEN, approve_command, cited_adrs
+from .i18n import ENGLISH, Catalog
+from .review import merge_reserved_parts
+
+SOURCES = ('adr', 'approve', 'issue', 'preflight', 'review')
+MAX_REASON = 300
+
+TEXTS = Catalog(
+    en={
+        'intro': '- **Explicit operator merge reservation** (applies in `auto` and `strict` too):',
+        'unverifiable': ('- **Explicit operator merge reservation could not be verified:** '
+                         'devloop could not read all authorized sources of the issue, so it '
+                         'leaves the merge to the operator.'),
+        'source_adr': 'ADR',
+        'source_approve': 'operator `/devloop approve`',
+        'source_issue': 'issue text',
+        'source_preflight': 'readiness check',
+        'source_review': 'review',
+    },
+    it={
+        'intro': ('- **Riserva esplicita di merge all\'operatore** '
+                  '(vale anche in modalità `auto` e `strict`):'),
+        'unverifiable': ('- **Riserva esplicita di merge all\'operatore non verificabile:** '
+                         'devloop non ha potuto leggere tutte le fonti autorizzate dell\'issue, '
+                         'quindi lascia il merge all\'operatore.'),
+        'source_adr': 'ADR',
+        'source_approve': '`/devloop approve` dell\'operatore',
+        'source_issue': 'testo dell\'issue',
+        'source_preflight': 'controllo di prontezza',
+        'source_review': 'review',
+    },
+)
+
+# Step identifiers used in ADR plan tables (e.g. Q10-5, P5-3, P12-2, S1-2).
+_STEP_ID = re.compile(r'\b([A-Z][A-Z0-9]{0,3}-\d+[a-z]?)\b')
+# Explicit declaration in an issue body that this issue implements a step, when the title names
+# none; never matches a sentence describing another PR (e.g. "La PR #1110 attua Q10-5").
+_BODY_STEP = re.compile(
+    r'\b(?:attua|implementa|esegue|copre|passo|step|implements|covers)\s+'
+    r'(?:il\s+passo\s+|the\s+step\s+)?([A-Z][A-Z0-9]{0,3}-\d+[a-z]?)\b',
+    re.IGNORECASE,
+)
+_OTHER_PR = re.compile(r'\b(?:PR|pull\s+request)\s*#\d+\b', re.IGNORECASE)
+_INLINE_CODE = re.compile(r'(`+)(?:(?!\1).)+\1')
+_CLAUSE_SPLIT = re.compile(r'[.!?;:\n]+')
+_TABLE_SEP = re.compile(r'^:?-{2,}:?$')
+
+# Positive explicit operator merge reservation phrases (Italian and English).
+_APOS = r"['’]"
+_RESERVE_PATTERNS = (
+    re.compile(rf'\bmerge\s+(?:riservato\s+a(?:ll{_APOS}|\s+)|dell{_APOS})operatore\b',
+               re.IGNORECASE),
+    re.compile(rf'\b(?:il\s+)?merge\b[^.\n;:]{{0,80}}\b'
+               rf'(?:è\s+|resta\s+|rimane\s+|va\s+|sia\s+|deve\s+(?:essere|restare|rimanere)\s+)?'
+               rf'riservat[oa]\s+all{_APOS}operatore\b', re.IGNORECASE),
+    re.compile(rf'\briserv(?:a|are|o|ato|ata|ano|iamo)\b[^.\n;:]{{0,60}}\bmerge\b'
+               rf'[^.\n;:]{{0,40}}\ball{_APOS}operatore\b', re.IGNORECASE),
+    re.compile(rf'\b(?:il\s+)?merge\b[^.\n;:]{{0,60}}\b'
+               rf'(?:spetta|tocca|compete|rimane|resta)\s+(?:solo\s+|esclusivamente\s+)?'
+               rf'all{_APOS}operatore\b', re.IGNORECASE),
+    re.compile(rf'\b(?:da\s+)?mergiare\s+(?:solo\s+|esclusivamente\s+)?'
+               rf'(?:da(?:ll{_APOS})?\s*operatore|manualmente\s+dall{_APOS}operatore)\b',
+               re.IGNORECASE),
+    re.compile(rf'\bmerge\s+manuale\s+(?:dell{_APOS}|da\s+parte\s+dell{_APOS})operatore\b',
+               re.IGNORECASE),
+    re.compile(r'\b(?:operator|human)[-\s]+only\s+merge\b', re.IGNORECASE),
+    re.compile(r'\boperator\s+merge\s+only\b', re.IGNORECASE),
+    re.compile(r'\bmerge\s+reserved\s+(?:to|for)\s+(?:the\s+)?(?:operator|human)\b',
+               re.IGNORECASE),
+    re.compile(r'\breserved\s+merge\s+(?:to|for)\s+(?:the\s+)?(?:operator|human)\b',
+               re.IGNORECASE),
+    re.compile(r'\bmerge\b[^.\n;:]{0,80}\b(?:is|stays|remains|must\s+(?:be|stay|remain))\s+'
+               r'reserved\s+(?:to|for)\s+(?:the\s+)?(?:operator|human)\b', re.IGNORECASE),
+    re.compile(r'\breserve(?:s|d)?\b[^.\n;:]{0,60}\bmerge\b[^.\n;:]{0,40}\b'
+               r'(?:to|for)\s+(?:the\s+)?(?:operator|human)\b', re.IGNORECASE),
+    re.compile(rf'\bmerge\b[^.\n;:]{{0,50}}\b(?:is|stays|remains)\s+'
+               rf'(?:the\s+)?operator{_APOS}s\b', re.IGNORECASE),
+    re.compile(r'\boperator\s+must\s+merge\b', re.IGNORECASE),
+    re.compile(r'\bonly\s+(?:the\s+)?operator\s+(?:may|can|must|should)\s+merge\b',
+               re.IGNORECASE),
+)
+
+# Negations that cancel a match when they govern the same sub-clause or appear inside the match.
+_NEGATION = re.compile(
+    rf'\b(?:non|senza|nessun[ao]?|not|without|no|never|'
+    rf'doesn{_APOS}t|does\s+not|don{_APOS}t|do\s+not)\b',
+    re.IGNORECASE,
+)
+
+# ADR prose listing reserved steps, e.g. "Passi riservati all'operatore: ... il merge di Q10-5 e
+# Q10-6, ..." or "Il merge di Q10-1, Q10-5 e Q10-6 è riservato all'operatore."
+_RESERVED_OPERATOR = re.compile(
+    rf'(?:riservat[ioae]\s+all{_APOS}operatore|'
+    rf'reserved\s+(?:to|for)\s+(?:the\s+)?(?:operator|human))',
+    re.IGNORECASE,
+)
+_MERGE_STEP_LIST = re.compile(
+    r'\bmerge\s+(?:di|del|della|of)\s+'
+    r'((?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)'
+    r'(?:\s*(?:,|e|ed|and)\s*(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+))*)',
+    re.IGNORECASE,
+)
+
+
+def _trim(text, limit=MAX_REASON):
+    clean = ' '.join(str(text or '').split())
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit].rstrip() + ' […]'
+
+
+def _unquoted_lines(text, *, skip_quotes=False):
+    """Yield lines of ``text`` outside fenced code blocks (and, with ``skip_quotes``, outside
+    Markdown blockquotes)."""
+    fence = ''
+    for line in (text or '').splitlines():
+        if fence:
+            closing = line.strip()
+            if len(closing) >= len(fence) and closing == fence[0] * len(closing):
+                fence = ''
+            continue
+        opening = _FENCE_OPEN.match(line)
+        if opening:
+            fence = opening.group(1)
+            continue
+        if skip_quotes and line.lstrip().startswith('>'):
+            continue
+        yield line
+
+
+def _strip_code(text, *, skip_quotes=False):
+    """Remove fenced code blocks (CommonMark fence rules, as ``context.decided_sections``) and
+    inline code spans from ``text``. With ``skip_quotes``, also drop Markdown blockquotes."""
+    return '\n'.join(_INLINE_CODE.sub(' ', line)
+                     for line in _unquoted_lines(text, skip_quotes=skip_quotes))
+
+
+def _negated(clause, match):
+    """Whether a negation governs ``match`` inside ``clause``."""
+    before = clause[:match.start()]
+    # Only consider the same comma-delimited sub-clause before the match, plus the match itself.
+    local_before = before.rsplit(',', 1)[-1][-40:]
+    return bool(_NEGATION.search(local_before) or _NEGATION.search(match.group(0)))
+
+
+def explicit_reservation(text, *, skip_quotes=False):
+    """The first non-negated explicit operator merge reservation found in ``text``, as a trimmed
+    string, or ``''`` when none is present. Code blocks and inline code spans are ignored."""
+    cleaned = _strip_code(text, skip_quotes=skip_quotes)
+    for raw_clause in _CLAUSE_SPLIT.split(cleaned):
+        clause = ' '.join(raw_clause.split())
+        if not clause:
+            continue
+        for pattern in _RESERVE_PATTERNS:
+            match = pattern.search(clause)
+            if match and not _negated(clause, match):
+                return _trim(clause)
+    return ''
+
+
+def _target_steps(issue_title, issue_body):
+    """The ADR step identifiers targeted by this issue (e.g. ``('Q10-5',)``). Prefers IDs in
+    ``issue_title`` so dependency references in the body (e.g. ``Dipende da Q10-1``) never
+    inherit another step's reservation."""
+    title_clean = _strip_code(issue_title or '')
+    in_title = list(dict.fromkeys(_STEP_ID.findall(title_clean)))
+    if in_title:
+        return tuple(in_title)
+    found = []
+    for line in _strip_code(issue_body or '', skip_quotes=True).splitlines():
+        if _OTHER_PR.search(line):
+            continue
+        for m in _BODY_STEP.finditer(line):
+            step = m.group(1).upper()
+            if step not in found:
+                found.append(step)
+    return tuple(found)
+
+
+def _table_cells(line):
+    stripped = line.strip()
+    if not (stripped.startswith('|') and stripped.endswith('|') and stripped.count('|') >= 2):
+        return None
+    cells = [c.strip() for c in stripped.strip('|').split('|')]
+    if not cells or all(_TABLE_SEP.fullmatch(c) for c in cells if c):
+        return None
+    return cells
+
+
+def _cell_token(cell):
+    return cell.strip().strip('*_` ')
+
+
+def _match_target(text, step_ids, issue_tag):
+    """The target step ID or ``#<issue>`` that ``text`` names as its subject, or ``''``."""
+    token = _cell_token(text)
+    upper = token.upper()
+    for sid in step_ids:
+        if upper == sid.upper():
+            return sid
+    if issue_tag and re.search(rf'(?<!\w){re.escape(issue_tag)}(?!\w)', token):
+        return issue_tag
+    return ''
+
+
+def _adr_matches(path, text, step_ids, issue_tag):
+    """Matches for ``step_ids`` or ``issue_tag`` inside the ADR ``text`` at ``path``."""
+    found, seen_refs = [], set()
+    for line in _unquoted_lines(text):
+        cells = _table_cells(line)
+        if cells is not None:
+            matched = _match_target(cells[0], step_ids, issue_tag)
+            if not matched:
+                continue
+            # Check remaining cells from right to left (the rightmost column is usually the
+            # operator-steps / merge column).
+            for cell in reversed(cells[1:]):
+                reason = explicit_reservation(cell)
+                if reason:
+                    ref = f'{path} ({matched})'
+                    if ref not in seen_refs:
+                        seen_refs.add(ref)
+                        found.append({'source': 'adr', 'ref': ref, 'reason': _trim(cell)})
+                    break
+            continue
+        if not (step_ids or issue_tag):
+            continue
+        # Step-specific prose line, e.g. "Passi riservati all'operatore: ... il merge di Q10-5 e
+        # Q10-6, ..." or "Il merge di Q10-1, Q10-5 e Q10-6 è riservato all'operatore."
+        clean_line = _INLINE_CODE.sub(' ', line)
+        if not _RESERVED_OPERATOR.search(clean_line):
+            continue
+        for list_match in _MERGE_STEP_LIST.finditer(clean_line):
+            if _negated(clean_line, list_match):
+                continue
+            listed = [item.strip() for item in re.split(r'\s*(?:,|e|ed|and)\s*',
+                                                        list_match.group(1), flags=re.IGNORECASE)
+                      if item.strip()]
+            listed_upper = {item.upper() for item in listed}
+            for target in (*step_ids, *((issue_tag,) if issue_tag else ())):
+                if target.upper() in listed_upper:
+                    ref = f'{path} ({target})'
+                    if ref not in seen_refs:
+                        seen_refs.add(ref)
+                        found.append({'source': 'adr', 'ref': ref, 'reason': _trim(line)})
+    return found
+
+
+def adr_reservations(issue_title, issue_body, issue_number, decisions, base_text, adr_dir):
+    """Explicit operator merge reservations in ADRs under ``adr_dir`` on the base branch
+    (``base_text``) cited by the issue or its operator ``/devloop approve`` decisions."""
+    if not adr_dir:
+        return []
+    combined = '\n'.join([
+        issue_title or '',
+        issue_body or '',
+        *(c.get('body') or '' for c in (decisions or ())),
+    ])
+    paths = cited_adrs(combined, adr_dir)
+    if not paths:
+        return []
+    step_ids = _target_steps(issue_title, issue_body)
+    issue_tag = f'#{issue_number}' if issue_number else ''
+    if not step_ids and not issue_tag:
+        return []
+    found = []
+    for path in paths:
+        text = base_text(path)
+        if text:
+            found.extend(_adr_matches(path, text, step_ids, issue_tag))
+    return found
+
+
+def approve_reservations(decisions):
+    """Explicit operator merge reservations in authorized ``/devloop approve`` comments
+    (``context.issue_decisions``)."""
+    found = []
+    for comment in decisions or ():
+        body = comment.get('body') or ''
+        text = approve_command(body)
+        if not text:
+            continue
+        reason = explicit_reservation(text, skip_quotes=True)
+        if not reason:
+            continue
+        login = (comment.get('author') or {}).get('login') or 'operator'
+        at = comment.get('created_at') or ''
+        ref = f'{login}, {at}' if at else login
+        found.append({'source': 'approve', 'ref': ref, 'reason': reason})
+    return found
+
+
+def issue_reservations(issue_number, title, body, *, untrusted=False):
+    """Explicit operator merge reservations in the issue's own title or body, when authorized
+    (``not untrusted``). Sentences attributing a reservation to another PR (``PR #<n>``) are
+    ignored so incident descriptions do not falsely self-match."""
+    if untrusted:
+        return []
+    ref = f'issue #{issue_number}' if issue_number else 'issue'
+    for text in (title or '', body or ''):
+        cleaned = _strip_code(text, skip_quotes=True)
+        for line in cleaned.splitlines():
+            if _OTHER_PR.search(line):
+                continue
+            reason = explicit_reservation(line)
+            if reason:
+                return [{'source': 'issue', 'ref': ref, 'reason': reason}]
+    return []
+
+
+def preflight_reservations(record):
+    """Explicit operator merge reservation from the latest valid readiness check record."""
+    if not isinstance(record, dict) or record.get('merge_reserved') is not True:
+        return []
+    agent = record.get('agent') or 'preflight'
+    reason = _trim(record.get('merge_reserved_reason') or '')
+    return [{'source': 'preflight', 'ref': f'preflight ({agent})', 'reason': reason}]
+
+
+def review_reservations(reviews):
+    """Explicit operator merge reservations from quorum review records
+    (``review.merge_reserved_parts``)."""
+    found = []
+    for reviewer, round_no, reason in merge_reserved_parts(reviews or ()):
+        found.append({'source': 'review', 'ref': f'{reviewer}, round {round_no}',
+                      'reason': _trim(reason)})
+    return found
+
+
+def collect(*, issue_number, issue_title, issue_body, untrusted=False, decisions=(),
+            base_text=None, adr_dir='', preflight=None, reviews=()):
+    """Collect and deduplicate explicit operator merge reservations across every authorized
+    source."""
+    all_items = []
+    if base_text is not None and adr_dir:
+        all_items.extend(adr_reservations(
+            issue_title, issue_body, issue_number, decisions, base_text, adr_dir))
+    all_items.extend(approve_reservations(decisions))
+    all_items.extend(issue_reservations(issue_number, issue_title, issue_body,
+                                        untrusted=untrusted))
+    all_items.extend(preflight_reservations(preflight))
+    all_items.extend(review_reservations(reviews))
+    deduped, seen = [], set()
+    for item in all_items:
+        key = (item['source'], item['ref'], item['reason'])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
+
+
+def valid_entry(entry):
+    """Whether ``entry`` is a valid serialized merge reservation entry."""
+    return (isinstance(entry, dict)
+            and entry.get('source') in SOURCES
+            and isinstance(entry.get('ref'), str) and bool(entry['ref'])
+            and isinstance(entry.get('reason'), str))
+
+
+def valid_list(items):
+    """Whether ``items`` is a valid list of serialized merge reservation entries."""
+    return isinstance(items, list) and all(valid_entry(item) for item in items)
+
+
+def format_lines(reservations, language=ENGLISH):
+    """Render ``reservations`` as Markdown lines for ``_operator_merge_reasons``."""
+    t = TEXTS.texts(language)
+    if reservations is None:
+        return [t('unverifiable')]
+    if not reservations:
+        return []
+    lines = [t('intro')]
+    for entry in reservations:
+        kind = t(f'source_{entry["source"]}')
+        ref = str(entry['ref']).replace('`', "'")
+        reason = _trim(entry.get('reason') or '')
+        detail = f': {reason}' if reason else ''
+        lines.append(f'  - {kind} (`{ref}`){detail}')
+    return lines

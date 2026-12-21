@@ -347,8 +347,9 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('A mode set for the review level applies when it is stricter than the '
                       'global one; the PR is merged by a person only when the resulting mode is '
                       '`off`, its diff touches operator-only paths, a reviewer said it needs '
-                      'the operator for the trust policy, or it declares actions of the operator '
-                      'that the operator has not confirmed yet.', prompt)
+                      'the operator for the trust policy, an authorized source explicitly '
+                      'reserves its merge to the operator (`merge_reserved`), or it declares '
+                      'actions of the operator that the operator has not confirmed yet.', prompt)
         self.assertNotIn('A stricter mode for the review level', prompt)
 
     def test_pr_without_map_gets_a_finding_and_the_fix_provides_it(self):

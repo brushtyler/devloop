@@ -33,13 +33,15 @@ def gap(kind='operator_decision', default='', repository=False, prerequisite='',
 
 
 def checked(ready=True, gaps=(), split='', trust='none', reason='', references=(),
-            grade='normal', grade_reason='', security=False):
+            grade='normal', grade_reason='', security=False,
+            merge_reserved=False, merge_reserved_reason=''):
     """The structured output of a readiness check, with its declaration on the trust policy
-    (#472), its references for the implementer (#1068) and its work grade and security
-    indicator (ADR 0010, Q10-5, #1103)."""
+    (#472), its references for the implementer (#1068), its work grade and security
+    indicator (ADR 0010, Q10-5, #1103) and its explicit operator merge reservation (#1112)."""
     return {'ready': ready, 'gaps': list(gaps), 'split': split, 'trust_policy': trust,
             'trust_policy_reason': reason, 'references': list(references),
-            'grade': grade, 'grade_reason': grade_reason, 'security': security}
+            'grade': grade, 'grade_reason': grade_reason, 'security': security,
+            'merge_reserved': merge_reserved, 'merge_reserved_reason': merge_reserved_reason}
 
 
 class IssueGH(FakeGH):

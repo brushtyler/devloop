@@ -2,7 +2,8 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["ready", "gaps", "split", "trust_policy", "trust_policy_reason",
-               "references", "grade", "grade_reason", "security"],
+               "references", "grade", "grade_reason", "security",
+               "merge_reserved", "merge_reserved_reason"],
   "properties": {
     "ready": {"type": "boolean"},
     "gaps": {
@@ -30,6 +31,8 @@
     "references": {"type": "array", "items": {"type": "string"}},
     "grade": {"type": "string", "enum": ["small", "normal", "large"]},
     "grade_reason": {"type": "string"},
-    "security": {"type": "boolean"}
+    "security": {"type": "boolean"},
+    "merge_reserved": {"type": "boolean"},
+    "merge_reserved_reason": {"type": "string"}
   }
 }

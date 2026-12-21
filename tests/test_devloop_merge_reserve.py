@@ -1,0 +1,513 @@
+"""devloop: explicit operator merge reservations enforced in auto mode (#1112)."""
+
+import dataclasses
+import unittest
+from pathlib import Path
+
+from devloop import dispatch_preflight, markdown, mergereserve, receipt, redact, review, schema
+from devloop.config import DelegationPolicy, MergePolicy
+from devloop.dispatcher import Dispatcher
+from devloop.github import GitHubError
+from devloop.ledger import Ledger, collect as ledger_collect
+from devloop.workspace import WorkspaceError
+from test_devloop import (BASE, CFG, IMPL, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
+                          norm, raw_review, receipt as make_policy_receipt)
+from test_devloop_merge import AUTO, READY, SUPERVISOR, SUPERVISOR_LOGIN, Identities, MergeGH, header, records
+from test_devloop_preflight import checked
+
+ADR_0010 = 'docs/adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md'
+ADR_0010_TEXT = (
+    '# ADR 0010: Quota per gruppi e modello secondo il lavoro\n\n'
+    '## 7. Piano delle issue\n\n'
+    '| Passo | Titolo | Contenuto | Dipende da | Passi dell\'operatore |\n'
+    '|---|---|---|---|---|\n'
+    '| Q10-1 | feat(devloop): gruppi di quota | `quota_group` | approvazione | '
+    'Merge dell\'operatore (scelta dei reviewer). Nessun passo sull\'host |\n'
+    '| Q10-2 | feat(devloop): uso della quota di claude | `quota` | Q10-1 | — |\n'
+    '| Q10-5 | feat(devloop): grado del lavoro | `grade` e `security` | approvazione | '
+    'Tocca `devloop/prompts/preflight.md`, fra i percorsi della policy di fiducia: '
+    'merge dell\'operatore. Le tre label si creano sul repository |\n'
+    '| Q10-6 | feat(devloop): modello per grado | scala | Q10-5 | '
+    'Merge dell\'operatore (quorum e scelta dei reviewer) |\n'
+    '| Q10-8 | ops: lettura quota agy | script | Q10-1 | Passo sull\'host (`host_step`) |\n'
+    '\n'
+    'Passi riservati all\'operatore, fuori dalle PR: il merge di questo ADR, '
+    'il merge di Q10-5 e Q10-6, il passo sull\'host di Q10-8.\n'
+)
+
+
+class ReserveGH(MergeGH):
+    """MergeGH whose issue title, body, comments, history completeness and thread are
+    configurable."""
+
+    def __init__(self, *, issue_title='Issue 7', issue_body='Do the thing.',
+                 issue_author='brushtyler', issue_comments=(), complete=True,
+                 working_at='2026-11-13T10:05:00Z', initial_review=None):
+        super().__init__()
+        if initial_review is not None:
+            self.thread = []
+            self.say('brushtyler', markdown.render_review(initial_review, header(REV_NAME)))
+        self._issue_title = issue_title
+        self._issue_body = issue_body
+        self._issue_author = issue_author
+        self._issue_comments = list(issue_comments)
+        self._complete = complete
+        self._working_at = working_at
+        self.comments_error = None
+
+    def issue_history(self, number):
+        base = super().issue_history(number)
+        labeled = list(base['labeled'])
+        if self._working_at:
+            labeled.append(('agent:working', 'brushtyler', self._working_at))
+        return dict(base, title=self._issue_title, body=self._issue_body,
+                    author=self._issue_author, labeled=labeled, complete=self._complete)
+
+    def issue_comments(self, number):
+        if self.comments_error is not None:
+            raise self.comments_error
+        return [dict(c) for c in self._issue_comments]
+
+    def pr_receipts(self):
+        return [(c, r) for c in self.thread
+                if (r := markdown.read_marker(c['body'], 'receipt'))]
+
+
+def _bound_review(raw, *, round_no=1, head=SHA1, base=BASE):
+    rec = norm(raw, round_no=round_no, head=head, bound=False)
+    rec['receipt'] = make_policy_receipt(head=head, base=base)
+    return rec
+
+
+class MergeReserveBugReproTests(unittest.TestCase):
+    """Reproduces the PR #1110 incident: ADR 0010 §7 Q10-5 reserves the merge to the operator,
+    reviewers technically approve the diff before and after a base realignment, and the auto
+    merger must not merge it."""
+
+    def test_adr_0010_q10_5_reserved_merge_is_not_auto_merged_after_resync(self):
+        gh = ReserveGH(
+            issue_title='ADR 0010 Q10-5: grado del lavoro e prompt di preflight',
+            issue_body=(f'Attua Q10-5 di `{ADR_0010}` §7.\n'
+                        'Tocca `devloop/prompts/preflight.md`.'),
+        )
+        ws = FakeWS()
+        ws.base_texts = {ADR_0010: ADR_0010_TEXT}
+        logs = []
+        ledger = Ledger(gh)
+        d = Dispatcher(AUTO, gh, ws, FakeRunner(), log=logs.append,
+                       identities=Identities(gh), ledger=ledger)
+
+        # Round 1 on SHA1: promote (receipt #1) and tick in auto mode.
+        gh.labels[100] = {'agent:review'}
+        p1 = d.snapshot().prs[0]
+        d._promote(p1, review.current_round(p1.reviews))
+        self.assertIn(READY, gh.labels[100])
+        ((comment1, rec1),) = gh.pr_receipts()
+        self.assertEqual(rec1['promotion'], 1)
+        self.assertEqual(rec1['merge_reservations'][0]['source'], 'adr')
+        self.assertIn('Q10-5', rec1['merge_reservations'][0]['ref'])
+        self.assertIn('### Riserva di merge', comment1['body'])
+
+        actions1 = d.tick()
+        self.assertEqual(gh.merged, [], 'PR with ADR 0010 Q10-5 merge reservation was auto-merged')
+        self.assertEqual([a.kind for a in actions1], ['operator_merge'])
+        self.assertIn('agent:needs-operator', gh.labels[100])
+
+        # Simulate base realignment (resync) to SHA2, new technical approval, receipt regenerated.
+        new_base = 'e' * 40
+        gh.head = SHA2
+        ws._head = SHA2
+        ws.base = new_base
+        ws.resynced = True
+        gh.labels[100] = {'agent:review'}
+        gh.say('brushtyler', markdown.render_review(
+            _bound_review(raw_review(), round_no=2, head=SHA2, base=new_base), header(REV_NAME)))
+        p2 = d.snapshot().prs[0]
+        d._promote(p2, review.current_round(p2.reviews))
+        self.assertIn(READY, gh.labels[100])
+        all_receipts = gh.pr_receipts()
+        self.assertEqual([r['state'] for _, r in all_receipts], ['superseded', 'current'])
+        self.assertEqual(all_receipts[-1][1]['promotion'], 2)
+        self.assertEqual(all_receipts[-1][1]['merge_reservations'][0]['source'], 'adr')
+
+        # Second tick after resync and receipt regeneration: still must not auto-merge.
+        actions2 = d.tick()
+        self.assertEqual(gh.merged, [], 'Reserved PR was auto-merged after resync')
+        self.assertEqual([a.kind for a in actions2], ['operator_merge'])
+        self.assertTrue(records(gh, 'operator-merge') or [
+            r for r in records(gh, 'notice') if r.get('event') == 'operator_merge'])
+        events = [e for e in ledger_collect(gh.pr_comments(100), lambda _: True)['events']
+                  if e.get('event') == 'merge_reserved']
+        self.assertTrue(any(e.get('head') == SHA2 and e.get('promotion') == 2 for e in events))
+        self.assertTrue(all(e.get('reservations') for e in events))
+
+
+class MergeReserveUnitTests(unittest.TestCase):
+    def test_explicit_reservation_matches_positive_and_rejects_negations_and_code(self):
+        positives = (
+            'Tocca preflight.md: merge dell\'operatore.',
+            'Il merge è riservato all’operatore.',
+            'Riservo il merge di questa PR all\'operatore.',
+            'Merge riservato all\'operatore (ADR 0010 §7).',
+            'Operator-only merge for this step.',
+            'The merge of this PR is reserved to the operator.',
+            'Only the operator may merge this PR.',
+            'Nessun passo sull\'host; merge dell\'operatore.',
+        )
+        for text in positives:
+            with self.subTest(positive=text):
+                self.assertTrue(mergereserve.explicit_reservation(text))
+
+        negatives = (
+            'Il merge non è riservato all\'operatore.',
+            'Senza riserva di merge all\'operatore.',
+            'Merge is not reserved to the operator.',
+            'This change does not reserve the merge to the operator.',
+            'No operator-only merge is needed here.',
+            # #1112's own /devloop approve phrasing must not falsely trigger a reservation.
+            ('Approvo la correzione di #1112 per rendere vincolanti le riserve di merge '
+             'provenienti dalle fonti già autorizzate, anche dopo riallineamenti e '
+             'rigenerazione della ricevuta.'),
+            '```markdown\nMerge dell\'operatore\n```',
+            'Esempio inline: `merge dell\'operatore`.',
+        )
+        for text in negatives:
+            with self.subTest(negative=text):
+                self.assertEqual(mergereserve.explicit_reservation(text), '')
+
+        self.assertEqual(
+            mergereserve.explicit_reservation('> Merge riservato all\'operatore', skip_quotes=True),
+            '')
+
+    def test_adr_reservations_scopes_by_step_id_and_issue_number(self):
+        base_text = {ADR_0010: ADR_0010_TEXT}.get
+        # Q10-5: reserved in table and prose -> deduplicated to 1 entry.
+        q5 = mergereserve.adr_reservations(
+            'feat(devloop): grado del lavoro (Q10-5)', f'Vedi `{ADR_0010}` §7.', 1103, (),
+            base_text, 'docs/adr/')
+        self.assertEqual(len(q5), 1)
+        self.assertEqual((q5[0]['source'], q5[0]['ref']), ('adr', f'{ADR_0010} (Q10-5)'))
+
+        # Q10-2 depends on Q10-1 in body: must NOT inherit Q10-1's reservation!
+        q2 = mergereserve.adr_reservations(
+            'feat(devloop): uso della quota di claude (Q10-2)',
+            f'Attua Q10-2 di `{ADR_0010}` §7. Dipende da Q10-1.', 1104, (),
+            base_text, 'docs/adr/')
+        self.assertEqual(q2, [])
+
+        # Q10-8 appears on line 306 for host_step, NOT merge: must NOT match!
+        q8 = mergereserve.adr_reservations(
+            'ops: lettura quota agy (Q10-8)', f'Attua Q10-8 di `{ADR_0010}` §7.', 1108, (),
+            base_text, 'docs/adr/')
+        self.assertEqual(q8, [])
+
+        # Incident issue referencing another PR ("La PR #1110 attua Q10-5") must NOT self-match.
+        incident = mergereserve.collect(
+            issue_number=1112,
+            issue_title='Far rispettare una riserva esplicita di merge in modalità auto',
+            issue_body=(f'La PR #1110 attua Q10-5 di `{ADR_0010}` §7 e riserva il suo merge '
+                        'all\'operatore.'),
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(incident, [])
+
+        # Table row keyed by #issue number matches only that issue.
+        by_issue_adr = ('| Issue | Scope | Merge |\n|---|---|---|\n'
+                        '| #42 | Foo | Merge dell\'operatore |\n')
+        res42 = mergereserve.adr_reservations(
+            'Foo', 'Vedi `docs/adr/0099-x.md`.', 42, (), {'docs/adr/0099-x.md': by_issue_adr}.get,
+            'docs/adr/')
+        res43 = mergereserve.adr_reservations(
+            'Bar', 'Vedi `docs/adr/0099-x.md`.', 43, (), {'docs/adr/0099-x.md': by_issue_adr}.get,
+            'docs/adr/')
+        self.assertEqual(len(res42), 1)
+        self.assertEqual(res42[0]['ref'], 'docs/adr/0099-x.md (#42)')
+        self.assertEqual(res43, [])
+
+    def test_review_and_preflight_normalization_and_backward_compatibility(self):
+        # Legacy review without merge_reserved fields still validates and keeps clean record.
+        legacy = {k: v for k, v in raw_review().items()
+                  if k not in ('merge_reserved', 'merge_reserved_reason')}
+        rec_legacy = norm(legacy, bound=False)
+        self.assertNotIn('merge_reserved', rec_legacy)
+        self.assertNotIn('merge_reserved_reason', rec_legacy)
+
+        # Technical approval with explicit merge reservation keeps verdict='approve'.
+        r1 = norm(raw_review(verdict='approve', merge_reserved=True,
+                             merge_reserved_reason='ADR 0010 §7 Q10-5'), round_no=1, bound=False)
+        self.assertEqual(r1['verdict'], 'approve')
+        self.assertEqual(review.flow_verdict(r1), 'approve')
+        self.assertEqual(markdown.native_event(r1), 'APPROVE')
+        self.assertTrue(r1['merge_reserved'])
+        rendered = markdown.render_review(r1, header(REV_NAME), language='Italian')
+        self.assertIn('### Riserva di merge dell\'operatore', rendered)
+        self.assertIn('ADR 0010 §7 Q10-5', rendered)
+        self.assertIsNotNone(markdown.read_marker(rendered, 'review'))
+
+        # Subsequent technical approval without repeating merge_reserved does NOT clear it.
+        r2 = norm(raw_review(verdict='approve'), round_no=2, head=SHA2, bound=False)
+        self.assertEqual(review.merge_reserved_parts([r1, r2]),
+                         [(REV, 1, 'ADR 0010 §7 Q10-5')])
+
+        # Findings-only review's merge_reserved is ignored.
+        fo = review.normalize_review(
+            raw_review(verdict='approve', merge_reserved=True, merge_reserved_reason='x'),
+            previous_open=[], round_no=1, max_rounds=3, head_sha=SHA1, ci='pass',
+            reviewer='agy', role=review.FINDINGS_ONLY)
+        self.assertEqual(review.merge_reserved_parts([fo]), [])
+
+        # Empty reason on merge_reserved=True gets a localized fallback reason.
+        r_empty = review.normalize_review(
+            raw_review(verdict='approve', merge_reserved=True, merge_reserved_reason='  '),
+            previous_open=[], round_no=1, max_rounds=3, head_sha=SHA1, ci='pass',
+            reviewer=REV, language='Italian')
+        self.assertTrue(r_empty['merge_reserved_reason'])
+
+        # Legacy preflight without merge_reserved keeps clean outcome.
+        legacy_pf = {k: v for k, v in checked().items()
+                     if k not in ('merge_reserved', 'merge_reserved_reason')}
+        schema.validate(schema.with_defaults('preflight', legacy_pf),
+                        schema.load_schema('preflight'))
+        out_legacy = dispatch_preflight.normalize_preflight(legacy_pf)
+        self.assertNotIn('merge_reserved', out_legacy)
+
+        # Preflight with merge_reserved=True stays ready=True (never a gap) and renders note.
+        out_res = dispatch_preflight.normalize_preflight(
+            checked(ready=True, merge_reserved=True,
+                    merge_reserved_reason='ADR 0010 §7 Q10-5'))
+        self.assertTrue(out_res['ready'])
+        self.assertEqual(out_res['gaps'], [])
+        self.assertTrue(out_res['merge_reserved'])
+        pf_record = dict(out_res, hash='h', agent=REV, blocked=False, labeled=0)
+        pf_body = markdown.render_preflight(pf_record, header(REV_NAME), language='Italian')
+        self.assertIn('Riserva di merge dell\'operatore', pf_body)
+        self.assertIsNotNone(markdown.read_marker(pf_body, 'preflight'))
+
+
+class MergeReserveDispatcherTests(unittest.TestCase):
+    def test_unreserved_pr_auto_merges_including_after_resync_and_receipt_regeneration(self):
+        gh = ReserveGH(
+            issue_title='feat(devloop): uso della quota di claude (Q10-2)',
+            issue_body=f'Attua Q10-2 di `{ADR_0010}` §7. Dipende da Q10-1.',
+        )
+        ws = FakeWS()
+        ws.base_texts = {ADR_0010: ADR_0010_TEXT}
+        logs = []
+        ledger = Ledger(gh)
+        d = Dispatcher(AUTO, gh, ws, FakeRunner(), log=logs.append,
+                       identities=Identities(gh), ledger=ledger)
+
+        # First promotion on SHA1: no merge_reservations in receipt.
+        gh.labels[100] = {'agent:review'}
+        p1 = d.snapshot().prs[0]
+        d._promote(p1, review.current_round(p1.reviews))
+        ((comment1, rec1),) = gh.pr_receipts()
+        self.assertNotIn('merge_reservations', rec1)
+        self.assertNotIn('### Riserva di merge', comment1['body'])
+
+        # Resync to SHA2 and regenerate receipt #2.
+        new_base = 'e' * 40
+        gh.head = SHA2
+        ws._head = SHA2
+        ws.base = new_base
+        ws.resynced = True
+        gh.labels[100] = {'agent:review'}
+        gh.say('brushtyler', markdown.render_review(
+            _bound_review(raw_review(), round_no=2, head=SHA2, base=new_base), header(REV_NAME)))
+        p2 = d.snapshot().prs[0]
+        d._promote(p2, review.current_round(p2.reviews))
+        all_receipts = gh.pr_receipts()
+        self.assertEqual([r['state'] for _, r in all_receipts], ['superseded', 'current'])
+        self.assertNotIn('merge_reservations', all_receipts[-1][1])
+
+        # Tick in auto mode: merges cleanly!
+        actions = d.tick()
+        self.assertEqual([a.kind for a in actions], ['merge'])
+        self.assertEqual(gh.merged, [(100, SHA2)])
+        events = [e for e in ledger_collect(gh.pr_comments(100), lambda _: True)['events']
+                  if e.get('event') == 'merge_reserved']
+        self.assertEqual(events, [])
+
+    def test_operator_approve_reservation_blocks_auto_merge_and_records_ledger(self):
+        approve = {
+            'author': {'login': 'brushtyler'},
+            'body': '/devloop approve Approvo la modifica; merge riservato all\'operatore.',
+            'created_at': '2026-11-13T10:01:00Z',
+            'updated_at': '2026-11-13T10:01:00Z',
+        }
+        gh = ReserveGH(issue_comments=[approve])
+        ws = FakeWS()
+        logs = []
+        ledger = Ledger(gh)
+        d = Dispatcher(AUTO, gh, ws, FakeRunner(), log=logs.append,
+                       identities=Identities(gh), ledger=ledger)
+
+        actions = d.tick()
+        self.assertEqual(gh.merged, [])
+        self.assertEqual([a.kind for a in actions], ['operator_merge'])
+        events = [e for e in ledger_collect(gh.pr_comments(100), lambda _: True)['events']
+                  if e.get('event') == 'merge_reserved']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['sources'], ['approve'])
+
+        # Next tick must neither merge nor release operator_merge nor duplicate ledger event.
+        actions2 = d.tick()
+        self.assertEqual(gh.merged, [])
+        self.assertEqual(actions2, [])
+        self.assertIn('agent:needs-operator', gh.labels[100])
+
+    def test_preflight_reservation_blocks_auto_merge(self):
+        pf_record = {
+            'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'none',
+            'trust_policy_reason': '', 'hash': 'h', 'agent': REV, 'blocked': False,
+            'labeled': 0, 'merge_reserved': True,
+            'merge_reserved_reason': 'ADR 0010 §7 Q10-5',
+        }
+        pf_comment = {'author': {'login': 'brushtyler'},
+                      'body': markdown.render_preflight(pf_record, header(REV_NAME))}
+        gh = ReserveGH(issue_comments=[pf_comment])
+        d = Dispatcher(AUTO, gh, FakeWS(), FakeRunner(), log=lambda _: None,
+                       identities=Identities(gh), ledger=Ledger(gh))
+
+        actions = d.tick()
+        self.assertEqual(gh.merged, [])
+        self.assertEqual([a.kind for a in actions], ['operator_merge'])
+
+    def test_review_merge_reserved_persists_across_resync_and_blocks_release(self):
+        r1 = _bound_review(raw_review(verdict='approve', merge_reserved=True,
+                                      merge_reserved_reason='ADR 0010 §7 Q10-5'),
+                           round_no=1, head=SHA1, base=BASE)
+        gh = ReserveGH(initial_review=r1)
+        ws = FakeWS()
+        ledger = Ledger(gh)
+        d = Dispatcher(AUTO, gh, ws, FakeRunner(), log=lambda _: None,
+                       identities=Identities(gh), ledger=ledger)
+
+        # Round 1 goes to operator_merge.
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.assertEqual(gh.merged, [])
+
+        # Resync to SHA2; round 2 reviewer gives plain technical approve (merge_reserved=False).
+        new_base = 'e' * 40
+        gh.head = SHA2
+        ws._head = SHA2
+        ws.base = new_base
+        ws.resynced = True
+        gh.labels[100] = {'agent:review'}
+        gh.say('brushtyler', markdown.render_review(
+            _bound_review(raw_review(verdict='approve'), round_no=2, head=SHA2, base=new_base),
+            header(REV_NAME)))
+        p = d.snapshot().prs[0]
+        d._promote(p, review.current_round(p.reviews))
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.assertEqual(gh.merged, [])
+
+        # Calling _do_operator_release directly must NOT remove agent:needs-operator.
+        d._do_operator_release(d.snapshot().prs[0])
+        self.assertIn('agent:needs-operator', gh.labels[100])
+
+    def test_do_merge_recheck_and_delegated_merge_refusal(self):
+        # 1. Direct _do_merge re-check when reservation appears after snapshot.
+        gh = ReserveGH()
+        ws = FakeWS()
+        ledger = Ledger(gh)
+        logs = []
+        d = Dispatcher(AUTO, gh, ws, FakeRunner(), log=logs.append,
+                       identities=Identities(gh), ledger=ledger)
+        snap_pr = d.snapshot().prs[0]
+        self.assertEqual(snap_pr.merge_mode, 'auto')
+        # Now an explicit reservation is present in the issue text before merge executes.
+        gh._issue_body = 'Il merge di questa PR è riservato all\'operatore.'
+        d._do_merge(snap_pr)
+        self.assertEqual(gh.merged, [])
+        self.assertTrue(any('explicit operator merge reservation' in line for line in logs))
+        events = [e for e in ledger_collect(gh.pr_comments(100), lambda _: True)['events']
+                  if e.get('event') == 'merge_reserved']
+        self.assertTrue(any(e.get('step') == 'merge' for e in events))
+
+        # 2. Delegated merge (/devloop merge by supervisor) must refuse a reserved PR.
+        delegated_cfg = dataclasses.replace(
+            AUTO, delegations=DelegationPolicy(merge=True))
+        gh2 = ReserveGH(issue_body='Merge riservato all\'operatore.')
+        ws2 = FakeWS()
+        d2 = Dispatcher(delegated_cfg, gh2, ws2, FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh2), ledger=Ledger(gh2))
+        self.assertEqual([a.kind for a in d2.tick()], ['operator_merge'])
+        gh2.say(SUPERVISOR_LOGIN, header(IMPL) + f'/devloop merge {SHA1} ok')
+        d2.tick()
+        self.assertEqual(gh2.merged, [])
+        sup = [r for r in records(gh2, 'supervision') if r.get('command') == 'merge']
+        self.assertEqual(sup[-1]['outcome'], 'refused')
+
+    def test_fail_closed_when_sources_unreadable_or_history_incomplete(self):
+        # 1. GitHubError reading issue_comments -> merge_mode is None and never merges.
+        gh = ReserveGH()
+        gh.comments_error = GitHubError('network timeout')
+        logs = []
+        d = Dispatcher(AUTO, gh, FakeWS(), FakeRunner(), log=logs.append,
+                       identities=Identities(gh))
+        p = d.snapshot().prs[0]
+        self.assertIsNone(p.merge_mode)
+        self.assertEqual(d.tick(), [])
+        self.assertEqual(gh.merged, [])
+        with self.assertRaises(GitHubError):
+            d._do_merge(p)
+        self.assertEqual(gh.merged, [])
+        self.assertIsNone(d._merge_reservations(p))
+
+        # 2. Incomplete issue history -> fail closed.
+        gh2 = ReserveGH(complete=False)
+        d2 = Dispatcher(AUTO, gh2, FakeWS(), FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh2))
+        p2 = d2.snapshot().prs[0]
+        self.assertIsNone(p2.merge_mode)
+        d2._do_merge(p2)
+        self.assertEqual(gh2.merged, [])
+        self.assertIn('non verificabile', d2._operator_merge_reasons(p2))
+
+        # 3. WorkspaceError reading ADR from base -> fail closed.
+        class FailingWS(FakeWS):
+            def base_text(self, path):
+                raise WorkspaceError('git show failed')
+
+        gh3 = ReserveGH(issue_title='Q10-5', issue_body=f'Vedi `{ADR_0010}`.')
+        d3 = Dispatcher(AUTO, gh3, FailingWS(), FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh3))
+        p3 = d3.snapshot().prs[0]
+        self.assertIsNone(p3.merge_mode)
+        d3._do_merge(p3)
+        self.assertEqual(gh3.merged, [])
+        self.assertIn('non verificabile', d3._operator_merge_reasons(p3))
+
+    def test_redaction_cleans_host_details_in_merge_reserved_reason_and_ledger(self):
+        redactor = redact.Redactor([('STATE_DIR', '/srv/real-state')])
+        review_rec = norm(raw_review(merge_reserved=True,
+                                     merge_reserved_reason='see /srv/real-state/secret.txt'),
+                          bound=False)
+        review_body = markdown.render_review(review_rec, header(REV_NAME))
+        cleaned_review = redactor.redact(review_body)
+        self.assertNotIn('/srv/real-state', cleaned_review)
+        parsed = markdown.read_marker(cleaned_review, 'review')
+        self.assertIn('$STATE_DIR', parsed['merge_reserved_reason'])
+
+        pf_rec = {'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'none',
+                  'trust_policy_reason': '', 'hash': 'h', 'agent': REV, 'blocked': False,
+                  'labeled': 0, 'merge_reserved': True,
+                  'merge_reserved_reason': 'from /srv/real-state/adr'}
+        pf_body = markdown.render_preflight(pf_rec, header(REV_NAME))
+        cleaned_pf = redactor.redact(pf_body)
+        self.assertNotIn('/srv/real-state', cleaned_pf)
+        self.assertIn('$STATE_DIR',
+                      markdown.read_marker(cleaned_pf, 'preflight')['merge_reserved_reason'])
+
+        ledger_rec = {'type': 'event', 'event': 'merge_reserved', 'head': SHA1, 'at': '2026-12-21T00:00:00Z',
+                      'reservations': [{'source': 'adr', 'ref': ADR_0010,
+                                        'reason': 'from /srv/real-state/file'}]}
+        ledger_body = markdown.publishable('text', 'ledger', ledger_rec)
+        cleaned_ledger = redactor.redact(ledger_body)
+        self.assertNotIn('/srv/real-state', cleaned_ledger)
+        self.assertIn('$STATE_DIR',
+                      markdown.read_marker(cleaned_ledger, 'ledger')['reservations'][0]['reason'])
+
+
+if __name__ == '__main__':
+    unittest.main()

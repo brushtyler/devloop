@@ -1155,6 +1155,26 @@ SINCE_R4 = {
          _DUPLICATION_REVIEW),
         # #1062: the visual comparison, after the duplication of #1068.
         ('    it that does not hold, is a finding of this item.\n', _VISUAL_REVIEW),
+        # #1112: explicit operator merge reservations separate technical approval from merge.
+        Replaced('when the resulting mode is `off`, its diff touches operator-only paths, a '
+                 'reviewer said it\nneeds the operator for the trust policy, or it declares '
+                 'actions of the operator that the\noperator has not confirmed yet.\n',
+                 'when the resulting mode is `off`, its diff touches operator-only paths, a '
+                 'reviewer said it\nneeds the operator for the trust policy, an authorized '
+                 'source explicitly reserves its merge to\nthe operator (`merge_reserved`), or '
+                 'it declares actions of the operator that the\noperator has not confirmed '
+                 'yet.\n'),
+        ('Set `operator_reason` to `none` with `approve` and `request_changes`.\n',
+         '\n**Technical approval vs. merge authorization:** `verdict: "approve"` approves the '
+         'diff\ntechnically; it does **not** override an explicit operator merge reservation. '
+         'When an authorized\nsource (an ADR on `origin/$base_branch` cited by the issue, an '
+         'operator `/devloop approve`\nlisted above, or the authorized text of the issue) '
+         'explicitly reserves the merge of this PR or\nof its step to the operator, set '
+         '`merge_reserved: true` and cite that source in\n`merge_reserved_reason`, even when '
+         'your technical verdict is `approve` (including on a faithful\nimplementation of an '
+         'ADR and after a base realignment). Otherwise set `merge_reserved: false`\nand '
+         '`merge_reserved_reason: ""`. Do not rely on free prose in `summary` alone to reserve '
+         'a\nmerge.\n'),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -1250,6 +1270,29 @@ SINCE_R4 = {
                  '`references` in\n$language.\n',
                  'Write `description`, `proposed_default`, `split`, `trust_policy_reason`, '
                  '`references` and\n`grade_reason` in $language.\n'),
+        # #1112: explicit operator merge reservations declared in readiness check.
+        ('`trust_policy` is other than `none`, devloop enforces at least `normal` regardless of '
+         '`grade`.\n\n',
+         '## Operator merge reservation\n\n'
+         'Check whether an authorized source of the issue (an ADR under `docs/adr/` on\n'
+         '`$base_branch` cited by the issue, an operator `/devloop approve` listed below, or the\n'
+         'authorized issue text) explicitly reserves the merge of this issue or of its step to '
+         'the\noperator. When it does, set `merge_reserved: true` and cite the source in\n'
+         '`merge_reserved_reason`; otherwise set `merge_reserved: false` and '
+         '`merge_reserved_reason: ""`.\nAn explicit merge reservation is never a readiness gap and '
+         'does not make `ready` false:\nimplementation and review proceed as usual, and devloop '
+         'enforces the reservation at promotion\nand merge even in `auto` and `strict` '
+         'modes.\n\n'),
+        ('- `security`: `true` if the issue has security implications, otherwise `false`.\n',
+         '- `merge_reserved`: `true` if an authorized source explicitly reserves the merge to '
+         'the\n  operator, otherwise `false`.\n'
+         '- `merge_reserved_reason`: concise citation of the source reserving the merge, or '
+         '`""`.\n'),
+        Replaced('Write `description`, `proposed_default`, `split`, `trust_policy_reason`, '
+                 '`references` and\n`grade_reason` in $language.\n',
+                 'Write `description`, `proposed_default`, `split`, `trust_policy_reason`, '
+                 '`references` and\n`grade_reason` in $language. Write `merge_reserved_reason` '
+                 'in $language when `merge_reserved`\nis `true`.\n'),
     ),
     'sync': (
         # #759

@@ -472,6 +472,13 @@ in the `preflight` marker and preserved when a failed check is reused to re-bloc
 Outputs written before #1103 get defaults (`normal`, `""`, `false`) via `schema.DEFAULTS`, and
 existing `preflight` markers without those fields remain valid.
 
+Since #1112 `devloop/schemas/preflight.json` also requires `merge_reserved` (a boolean) and
+`merge_reserved_reason` (a string), defaulted to `false` and `""` via `schema.DEFAULTS` for
+legacy outputs. The two fields are written in the `preflight` marker only when `merge_reserved`
+is `true`: they are never a readiness gap and never change `ready`, so implementation proceeds
+as usual while devloop enforces the reservation at promotion and merge even in `"auto"` and
+`"strict"` modes. `merge_reserved_reason` is redacted as the other free texts of the record.
+
 Since #472 the marker also records `trust_policy` (`none`, `covered` or `uncovered`) and
 `trust_policy_reason`, the check's declaration on the trust policy. An `uncovered` outcome is
 never ready: its first gap, of kind `operator_decision`, is written by devloop with the question
@@ -668,6 +675,16 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   - the PR declares no actions of the operator (`operator_step`) that a trusted user has not
     confirmed with `/devloop operator-step done` ([Operator steps](guide.md#operator-steps),
     #762);
+  - no explicit operator merge reservation holds from an already-authorized source (#1112,
+    `devloop/mergereserve.py`): a cited ADR on `origin/<base_branch>` whose plan table or
+    step-specific prose reserves the merge of the issue's step (or `#<issue>`), an authorized
+    operator `/devloop approve` on the issue, the authorized issue text, the latest valid
+    readiness check with `merge_reserved: true`, or any quorum review with
+    `merge_reserved: true` (persisting across later approvals and base realignments). Technical
+    approval of the diff (`verdict: "approve"`) does not override an explicit merge reservation.
+    The check is re-run before `_do_merge` and `_delegated_merge`, fails closed when an
+    authorized source cannot be read or the issue history is incomplete, and records a
+    `merge_reserved` event with its sources and reasons in the dispatcher's ledger;
   - the conditions of the promotion: the receipt recomputed now matches the approvals of every
     reviewer the level requires (an earlier base is admitted as at promotion, see
     [When `main` advances](reference.md#when-main-advances-during-a-round)); at level 0, the checks of its
@@ -1175,8 +1192,17 @@ counted by their `model`; a turn recorded before the field is not counted. On `[
 
 The reviewer returns JSON validated against [`devloop/schemas/review.json`](../../devloop/schemas/review.json):
 `verdict` (`approve`, `request_changes`, `needs_operator`), blocking and non-blocking findings with
-file, line, a suggested fix and `security`, and the status of every earlier blocking finding
-(`resolved`, `unresolved`, `withdrawn`). `security` (#405, ADR 0005, D5) is required: `true` on a
+file, line, a suggested fix and `security`, the status of every earlier blocking finding
+(`resolved`, `unresolved`, `withdrawn`), and since #1112 `merge_reserved` (a boolean) and
+`merge_reserved_reason` (a string, defaulted to `false` and `""` for legacy outputs via
+`schema.DEFAULTS`). `merge_reserved` separates **technical approval of the diff**
+(`verdict: "approve"`) from **merge authorization**: a quorum reviewer that technically approves
+a diff whose merge an authorized source reserves to the operator keeps `verdict: "approve"`
+(still counting for the quorum and promoting to `agent:ready-to-merge`) and sets
+`merge_reserved: true` with the cited source in `merge_reserved_reason` (redacted as other free
+texts). Unlike `trust_policy` (#461), a later technical approval after a base realignment does
+not clear `merge_reserved` (`review.merge_reserved_parts`); a `findings_only` review's
+`merge_reserved` is ignored. `security` (#405, ADR 0005, D5) is required: `true` on a
 finding that concerns security, `false` otherwise, and the review prompt says what counts and to
 choose `true` when in doubt. It is the reviewer's declaration, never the supervisor's. An open
 blocking finding whose `security` is not `false`, a finding of a review written before the field
@@ -2437,6 +2463,7 @@ renders.
 | Findings | Every blocking finding ever opened (`round/reviewer/ID`) and who closed it: its owner in a later round, `ci` or `operator` with the author (`finding` records). One closed under the rules [before #110](#markers-written-before-110) has no recorded closer |
 | Policy | The policy receipt recomputed for the promotion: level, version, base, head, reasons, required reviewers |
 | Acceptance criteria | The latest map: for each entry, the criterion as the issue text states it now (not quoted when someone outside `trusted_users` changed the text), the status, the tests it declares (`file` and `name`) and its reason |
+| Merge reservation | Only when an explicit operator merge reservation holds (#1112): the list of reservations (`source`, `ref`, `reason`) from authorized sources, bound into the receipt's content, SHA-256 `digest` and `receipt` marker (`merge_reservations`), with reasons rendered as inert code spans. Absent when no reservation holds, leaving content and digest unchanged |
 | Story budget | Only with the [budget envelope](reference.md#budget-envelope) on (#393): the state of the budget of the issue's story as the dispatcher's journal records it when the receipt is built, per dimension (see after the table) |
 
 **Story budget** ("Budget of the story", "Budget della storia" in Italian): with `[budget]

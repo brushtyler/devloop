@@ -92,6 +92,8 @@ TEXTS = Catalog(
         'inconsistent': 'Inconsistent verdict: request_changes without blocking findings.',
         'no_trust_parts': 'The reviewer did not name the parts of the trust policy touched.',
         'no_decision': 'The reviewer did not name the decision required.',
+        'no_merge_reserved_reason': ('The reviewer declared the merge reserved to the operator '
+                                     'without stating the source.'),
         'foreign': ('The findings of other owners that the reviewer considers closed stay open '
                     '({keys}): only who opened them, the CI or the operator closes them.'),
         'findings_only': ('Findings-only review: the verdict counts neither for the quorum nor '
@@ -159,6 +161,8 @@ TEXTS = Catalog(
         'inconsistent': 'Verdetto incoerente: request_changes senza finding bloccanti.',
         'no_trust_parts': 'Il reviewer non ha indicato le parti della policy di fiducia toccate.',
         'no_decision': 'Il reviewer non ha indicato la decisione richiesta.',
+        'no_merge_reserved_reason': ('Il reviewer ha dichiarato il merge riservato all\'operatore '
+                                     'senza indicarne la fonte.'),
         'foreign': ('Restano aperti i finding di altri proprietari che il reviewer considera '
                     'chiusi ({keys}): li chiude solo chi li ha aperti, la CI o l\'operatore.'),
         'findings_only': ('Review di soli finding: il verdetto non conta per il quorum né come '
@@ -247,6 +251,13 @@ def trust_policy(review):
     reviewers of the quorum to recognize."""
     return (current_verdict(review.get('verdict')) == 'needs_operator'
             and review.get('operator_reason') == TRUST_POLICY and not findings_only(review))
+
+
+def merge_reserved(review):
+    """Whether ``review`` declares an explicit operator merge reservation (#1112), independent
+    of the technical diff verdict. A findings-only review (#416) never does."""
+    return (review.get('source') == 'agent' and review.get('merge_reserved') is True
+            and not findings_only(review))
 
 
 def own_open_findings(review):
@@ -620,6 +631,10 @@ def normalize_review(raw, *, previous_open, round_no, max_rounds, head_sha, ci, 
     }
     if verdict == 'needs_operator':
         record['operator_reason'] = TRUST_POLICY if reason == TRUST_POLICY else DECISION
+    if raw['merge_reserved'] is True:
+        record['merge_reserved'] = True
+        record['merge_reserved_reason'] = ((raw['merge_reserved_reason'] or '').strip()
+                                           or t('no_merge_reserved_reason'))
     if role == FINDINGS_ONLY:
         record['role'] = FINDINGS_ONLY
         record['note'] = ' '.join(filter(None, [t('findings_only'), record['note']]))
@@ -705,6 +720,21 @@ def trust_policy_parts(reviews):
                   if not _trust_cleared(owner, reviews, final)}
     found = sorted(latest.values(), key=lambda r: r['round'])
     return [(owner_of(r), r['round'], (r.get('human_reason') or '').strip()) for r in found]
+
+
+def merge_reserved_parts(reviews):
+    """The explicit operator merge reservations declared by quorum reviewers in ``reviews``
+    (#1112), as ``[(reviewer, round, reason)]``: the latest ``merge_reserved`` record of each
+    quorum reviewer, in order of round. Unlike ``trust_policy_parts``, a later technical
+    approval (for example after a base realignment) does not clear an explicit merge
+    reservation."""
+    latest = {}
+    for record in reviews:
+        if merge_reserved(record):
+            latest[owner_of(record)] = record
+    found = sorted(latest.values(), key=lambda r: r['round'])
+    return [(owner_of(r), r['round'], (r.get('merge_reserved_reason') or '').strip())
+            for r in found]
 
 
 # The size of the detail of a CI finding (#873), measured as the marker serializes it

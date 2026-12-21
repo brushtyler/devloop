@@ -29,13 +29,17 @@ class SchemaError(ValueError):
 # ``merge_risk`` (#825) keeps the section "Merge risk" in force, and one without ``title`` (#880)
 # the title of the pull request. A readiness check without ``references`` (#1068) cites nothing
 # for the implementer, and one without ``grade``, ``grade_reason`` and ``security`` (ADR 0010,
-# Q10-5, #1103) defaults to ``normal``, empty reason and no security implications.
-DEFAULTS = {'review': {'operator_reason': 'none'},
+# Q10-5, #1103) defaults to ``normal``, empty reason and no security implications. A review or
+# readiness check without ``merge_reserved`` and ``merge_reserved_reason`` (#1112) declares no
+# explicit operator merge reservation.
+DEFAULTS = {'review': {'operator_reason': 'none', 'merge_reserved': False,
+                       'merge_reserved_reason': ''},
             'implement': {'host_step': '', 'operator_step': '', 'prerequisite': '',
                           'blocked_by': 0},
             'fix': {'host_step': '', 'operator_step': '', 'merge_risk': '', 'title': ''},
             'preflight': {'references': [], 'grade': 'normal', 'grade_reason': '',
-                          'security': False}}
+                          'security': False, 'merge_reserved': False,
+                          'merge_reserved_reason': ''}}
 
 
 # The fields of a turn that declare something only with a text (#893, decision of the operator):

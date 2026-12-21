@@ -201,6 +201,11 @@ TEXTS = Catalog(
         'renamed_test': '`{old}` → `{new}` (`{path}:{line}`)',
         'trust_touched': 'Trust policy touched',
         'decision_required': 'Decision required',
+        'merge_reserved_title': 'Operator merge reservation',
+        'merge_reserved_note': ('> Technical approval of the diff is distinct from merge '
+                                'authorization: an explicit operator merge reservation holds on '
+                                'this PR, so devloop leaves the merge to the operator even in '
+                                '`auto` and `strict` modes.'),
         'trust_note': ('> The PR touches the trust policy: devloop does not stop. With open '
                        'blocking findings the PR goes back to the implementer for the fix, as '
                        'for a request for changes; without them, and with the CI green, it goes '
@@ -305,6 +310,8 @@ TEXTS = Catalog(
         'preflight_grade': '**Work grade:** `{grade}`',
         'preflight_security': ('**Security implications:** declared by the readiness check '
                                '(minimum grade `normal`).'),
+        'preflight_merge_reserved': ('**Operator merge reservation:** declared by the readiness '
+                                     'check (the PR is not auto-merged).'),
         'recheck_command': 'The command `/devloop recheck`',
         'recheck_relabeled': '`agent:ready` added again',
         'recheck_title': '## Readiness check not run again',
@@ -388,6 +395,11 @@ TEXTS = Catalog(
         'renamed_test': '`{old}` → `{new}` (`{path}:{line}`)',
         'trust_touched': 'Policy di fiducia toccata',
         'decision_required': 'Decisione richiesta',
+        'merge_reserved_title': 'Riserva di merge dell\'operatore',
+        'merge_reserved_note': ('> L\'approvazione tecnica del diff è distinta '
+                                'dall\'autorizzazione al merge: su questa PR vale una riserva '
+                                'esplicita di merge all\'operatore, quindi devloop lascia il '
+                                'merge all\'operatore anche in modalità `auto` e `strict`.'),
         'trust_note': ('> La PR tocca la policy di fiducia: devloop non si ferma. Con finding '
                        'bloccanti aperti la PR torna all\'implementer per la correzione, come per '
                        'una richiesta di modifiche; senza, e con la CI verde, va all\'operatore '
@@ -493,6 +505,9 @@ TEXTS = Catalog(
         'preflight_grade': '**Grado del lavoro:** `{grade}`',
         'preflight_security': ('**Implicazioni di sicurezza:** dichiarate dal controllo di '
                                'prontezza (grado minimo `normal`).'),
+        'preflight_merge_reserved': ('**Riserva di merge dell\'operatore:** dichiarata dal '
+                                     'controllo di prontezza (la PR non viene mergiata '
+                                     'automaticamente).'),
         'recheck_command': 'Il comando `/devloop recheck`',
         'recheck_relabeled': '`agent:ready` rimesso',
         'recheck_title': '## Controllo di prontezza non ripetuto',
@@ -706,7 +721,9 @@ def _valid_review(r):
                                                         'previous_findings'))
             and all(isinstance(f.get('id'), str) for f in r['blocking_findings'])
             and all(isinstance(f.get('key', ''), str)
-                    for f in r['blocking_findings'] + r['previous_findings']))
+                    for f in r['blocking_findings'] + r['previous_findings'])
+            and isinstance(r.get('merge_reserved', False), bool)
+            and isinstance(r.get('merge_reserved_reason', ''), str))
 
 
 def _valid_fix(f):
@@ -817,6 +834,8 @@ def _valid_preflight(p):
             and ('grade' not in p or p['grade'] in GRADES)
             and isinstance(p.get('grade_reason', ''), str)
             and isinstance(p.get('security', False), bool)
+            and isinstance(p.get('merge_reserved', False), bool)
+            and isinstance(p.get('merge_reserved_reason', ''), str)
             and all(isinstance(p.get(k), bool) for k in ('ready', 'blocked'))
             and not (p['ready'] and p['blocked']) and _is_int(p.get('labeled'))
             and isinstance(p.get('gaps'), list) and all(_valid_gap(g) for g in p['gaps']))
@@ -1016,6 +1035,11 @@ def _valid_command_malformed(r):
 RECEIPT_STATES = ('current', 'superseded')
 
 
+def _valid_merge_reservations(items):
+    from .mergereserve import valid_list
+    return valid_list(items)
+
+
 def _valid_pr_receipt(r):
     """The receipt of a PR promoted to ``agent:ready-to-merge`` (#135, ``receipt.record``): its
     identity (PR, issue, approved head, base, policy version, level, number of the promotion,
@@ -1027,6 +1051,8 @@ def _valid_pr_receipt(r):
             and _is_int(r.get('level')) and _is_int(r.get('promotion'), 1)
             and isinstance(r.get('totals'), dict) and isinstance(r.get('missing'), list)
             and all(isinstance(m, str) for m in r['missing'])
+            and ('merge_reservations' not in r
+                 or _valid_merge_reservations(r['merge_reservations']))
             and r.get('state') in RECEIPT_STATES)
 
 
@@ -1247,6 +1273,13 @@ def render_review(review, head, native=None, language=ENGLISH):
     if trust:
         # #434: the loop goes on; only the merge is the operator's.
         parts += ['', t('trust_note')]
+    if review.get('merge_reserved') is True:
+        # #1112: technical approval of the diff is distinct from merge authorization.
+        parts += ['', f'### {t("merge_reserved_title")}']
+        reason = (review.get('merge_reserved_reason') or '').strip()
+        if reason:
+            parts += ['', reason]
+        parts += ['', t('merge_reserved_note')]
     if review['verdict'] == 'needs_operator' and native:
         outcome = t('native_open' if native == 'REQUEST_CHANGES' else 'native_none')
         wait = t('native_wait_trust' if trust else 'native_wait')
@@ -1539,6 +1572,9 @@ def render_preflight(record, head, note='', refused=(), language=ENGLISH):
                   + (f' — {reason}' if reason else '')]
     if record.get('security') is True:
         parts += ['', t('preflight_security')]
+    if record.get('merge_reserved') is True:
+        reason = (record.get('merge_reserved_reason') or '').strip()
+        parts += ['', t('preflight_merge_reserved') + (f' — {reason}' if reason else '')]
     if refused:
         parts += ['', f'### {t("refused_title")}', '', *_refused_lines(t, refused)]
     if note:

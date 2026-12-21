@@ -9,7 +9,8 @@ with `strict` or `auto` devloop merges it itself, once every merge directive hol
 CI green, no blocking finding open and the approvals the level requires). A mode set for the
 review level applies when it is stricter than the global one; the PR is merged by a person only
 when the resulting mode is `off`, its diff touches operator-only paths, a reviewer said it
-needs the operator for the trust policy, or it declares actions of the operator that the
+needs the operator for the trust policy, an authorized source explicitly reserves its merge to
+the operator (`merge_reserved`), or it declares actions of the operator that the
 operator has not confirmed yet.
 
 The working directory is a disposable git worktree at the PR head, removed after the review:
@@ -323,6 +324,16 @@ The limit on new findings in later rounds (see "How to classify") does not apply
   in both cases.
 
 Set `operator_reason` to `none` with `approve` and `request_changes`.
+
+**Technical approval vs. merge authorization:** `verdict: "approve"` approves the diff
+technically; it does **not** override an explicit operator merge reservation. When an authorized
+source (an ADR on `origin/$base_branch` cited by the issue, an operator `/devloop approve`
+listed above, or the authorized text of the issue) explicitly reserves the merge of this PR or
+of its step to the operator, set `merge_reserved: true` and cite that source in
+`merge_reserved_reason`, even when your technical verdict is `approve` (including on a faithful
+implementation of an ADR and after a base realignment). Otherwise set `merge_reserved: false`
+and `merge_reserved_reason: ""`. Do not rely on free prose in `summary` alone to reserve a
+merge.
 
 Write every human-readable field in $language. Use `line: 0` and an empty `file` when a finding
 has no precise location. List in `checks_performed` what you actually ran or read.
