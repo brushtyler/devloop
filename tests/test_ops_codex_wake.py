@@ -76,7 +76,8 @@ def _install_fake_tmux(bin_dir, state_dir):
     - ``<session>.env``: ``NAME=VALUE`` lines managed by ``set-environment`` / ``show-environment``;
     - ``pane.<pane_id>``: session name returned for ``display-message -t <pane_id> #{session_name}``;
     - ``<session>.behavior``: TUI behavior on ``send-keys`` (``accept`` default, ``draft_stuck``,
-      ``retry_once``, ``approval_after_literal``, ``ignore``, ``fast_done``);
+      ``retry_once``, ``approval_after_literal``, ``approval_above_draft``, ``ignore``,
+      ``fast_done``);
     - ``<session>.keys``: lines recorded by ``send-keys`` (``LITERAL:<text>`` / ``KEY:<key>``);
     - ``<session>.fail``: if present, ``send-keys`` exits 1.
     """
@@ -196,6 +197,8 @@ case "$cmd" in
                     printf '› %s\\n  ? for shortcuts\\n' "$1" > "$dir/$target.pane" ;;
                 approval_after_literal)
                     printf 'Would you like to run the following command?\\nPress enter to confirm or esc to cancel\\n' > "$dir/$target.pane" ;;
+                approval_above_draft)
+                    printf 'Would you like to run the following command?\\nPress enter to confirm\\n› %s\\n  ? for shortcuts\\n' "$1" > "$dir/$target.pane" ;;
                 ignore) ;;
             esac
         else
@@ -218,7 +221,7 @@ case "$cmd" in
                         ;;
                     fast_done)
                         printf '› %s\\n• Done.\\n› \\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane" ;;
-                    draft_stuck | approval_after_literal | ignore) ;;
+                    draft_stuck | approval_after_literal | approval_above_draft | ignore) ;;
                 esac
             elif [ "$*" = BSpace ]; then
                 case "$behavior" in
@@ -1367,6 +1370,31 @@ esac''')
         self.assertEqual(cursor_path.read_text(), before_cursor)
         self.assertNotIn('[devloop-wake', (self.tmux_dir / f'{session}.pane').read_text())
 
+    def test_approval_dialog_above_draft_aborts_without_enter(self):
+        """Regression for R3-1 (#1121): an approval dialog appearing above the pasted wake draft
+        must classify the pane as ``busy:domanda-interattiva`` and abort with zero Enter keys."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        cursor_path = proj['mine'] / 'events.cursor'
+
+        self.set_behavior(session, 'approval_above_draft')
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '4',
+                             role_session=session, start_id='start-r3-1')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #1125 labels +agent:needs-supervisor'])
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'approval dialog above draft aborted without Enter')
+        self.assertIn('sessione-occupata:domanda-interattiva', failed_marker.read_text())
+        keys = self.sent_keys(session)
+        self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
+        self.assertEqual([k for k in keys if k == 'KEY:Enter'], [], keys)
+        self.assertFalse(delivery_ok.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+
     def test_ops_pane_wake_status_classifies_draft_accepted_busy_and_unchanged(self):
         """Unit test for ``ops_pane_wake_status`` in ``ops/lib.sh`` across Codex TUI layouts."""
         tag = 'wake=1797827000-42'
@@ -1426,6 +1454,39 @@ esac''')
             ('approval dialog below draft',
              f'› {prompt_working}\nWould you like to run the following command?\nPress enter to confirm\n',
              prompt_working, 'busy:domanda-interattiva'),
+            ('approval dialog above draft without prompt arg',
+             f'Would you like to run the following command?\nPress enter to confirm\n'
+             f'› [devloop-wake progetto=a] {tag} msg\n  ? for shortcuts\n',
+             '', 'busy:domanda-interattiva'),
+            ('approval dialog above draft with prompt arg',
+             f'Would you like to run the following command?\nPress enter to confirm\n'
+             f'› {prompt_working}\n  ? for shortcuts\n',
+             prompt_working, 'busy:domanda-interattiva'),
+            ('approval dialog above wrapped draft containing dialog text',
+             'Would you like to run the following command?\nPress enter to confirm\n'
+             f'│ › [devloop-wake progetto=a] {tag} evento: 12:34 new issue #123 │\n'
+             '│   [agent:ready] Correggere Working (12s) e Press enter to confirm nel pannello │\n'
+             '│   (dettaglio: /tmp/last-wake.txt). Agisci secondo il runbook e riarma │\n'
+             '│   role-wait.sh --role supervisor --deliver tmux. │\n'
+             '  ╰───╯\n  ? for shortcuts  80% context left\n',
+             prompt_working, 'busy:domanda-interattiva'),
+            ('approval dialog above draft without prompt glyph on wake line',
+             '› previous prompt\n'
+             'Would you like to run the following command?\nPress enter to confirm\n'
+             f'  [devloop-wake progetto=a] {tag} msg\n  ? for shortcuts\n',
+             prompt_working, 'busy:domanda-interattiva'),
+            ('approval dialog above wrapped draft longer than 12 lines',
+             'Would you like to run the following command?\nPress enter to confirm\n'
+             f'› [devloop-wake progetto=a] {tag}\n'
+             + ''.join(f'  wrapped draft line {i}\n' for i in range(1, 14))
+             + '  ? for shortcuts\n',
+             '', 'busy:domanda-interattiva'),
+            ('approval dialog below draft with ctrl+c to cancel on last line',
+             f'› [devloop-wake progetto=a] {tag} msg\nRun git status?\nPress enter to confirm or ctrl+c to cancel\n',
+             '', 'busy:domanda-interattiva'),
+            ('approval dialog without tag and ctrl+c to cancel on last line',
+             'Run git status?\nPress enter to confirm or ctrl+c to cancel\n',
+             '', 'busy:domanda-interattiva'),
             ('old active indicator in history above new draft is still draft',
              f'› [devloop-wake progetto=a] wake=100-1 old\n• Working (12s • Esc to interrupt)\n'
              f'› [devloop-wake progetto=a] {tag} new\n  ? for shortcuts\n',

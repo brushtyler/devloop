@@ -3002,13 +3002,15 @@ ops_pane_busy_reason() {
 # classificare il turno con ops_pane_text_busy_reason:
 # - accepted: dopo la sveglia marcata TAG (e fuori dal testo della bozza) compare un turno attivo
 #   (ops_pane_text_busy_reason = turno-attivo), un nuovo prompt, oppure output dell'assistente;
-# - busy:<motivo>: domanda interattiva/approvazione fuori dalla bozza, oppure turno attivo non
-#   riferito a TAG (mai inviare Invio);
+# - busy:<motivo>: domanda interattiva/approvazione fuori dalla bozza (prima o dopo TAG), oppure
+#   turno attivo non riferito a TAG (mai inviare Invio);
 # - draft: TAG è ancora nella bozza di input del prompt corrente, senza conferma del turno dopo di
-#   essa;
+#   essa né domande interattive sul resto del pannello;
 # - unchanged: il pannello non mostra né TAG né indicatori di sessione occupata.
 ops_pane_wake_status() {
-    local pane=$1 tag=$2 prompt=${3:-} parsed='' kind='' rest='' busy=''
+    local pane=$1 tag=$2 prompt=${3:-} parsed='' kind='' confirmed='' outside_count=0 after_count=0
+    local outside='' after='' rest='' busy=''
+    local -a parsed_lines=()
     parsed=$(python3 -I -B - "$pane" "$tag" "$prompt" <<'EOF'
 import re, sys
 
@@ -3030,8 +3032,8 @@ footer_re = re.compile(
 )
 box_sep_re = re.compile(r'^\s*[╰└╭┌╯┘╮┐─━═┄┈│┃|]+\s*$')
 assistant_re = re.compile(r'^\s*[•●▪▸]\s+\S')
-# Solo per chiamate a 2 argomenti (senza PROMPT esplicito): righe CLI di stato/dialogo che
-# terminano una bozza multi-riga. Con PROMPT esplicito la bozza è delimitata dal testo inviato.
+# Righe CLI di stato/dialogo: non sono mai footer passivi; nelle chiamate a 2 argomenti (senza
+# PROMPT esplicito) delimitano anche la bozza multi-riga.
 cli_status_re = re.compile(
     r'^\s*(?:[•●▪▸⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s+)?(?:working\s*\(|thinking(?:\.\.\.|…)|running\s+command\b)'
     r'|\b(?:esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt)\b'
@@ -3050,11 +3052,24 @@ def strip_box_edges(text):
     s = re.sub(r'\s*[│┃|]$', '', s)
     return s
 
+def line_candidates(raw, is_first):
+    s = raw.strip()
+    if is_first:
+        s = re.sub(r'^(?:[│┃|]\s*)?[›>]\s*', '', s)
+    cands = [s]
+    s_l = re.sub(r'^[│┃|]\s*', '', s)
+    s_r = re.sub(r'\s*[│┃|]$', '', s)
+    s_lr = re.sub(r'\s*[│┃|]$', '', s_l)
+    for cand in (s_l, s_r, s_lr):
+        if cand not in cands:
+            cands.append(cand)
+    return cands
+
 target_compact = compact(prompt) if prompt else ''
 end = len(lines)
 while end > 0 and footer_re.match(lines[end - 1]):
     candidate = lines[end - 1]
-    if prompt_re.match(candidate) or tag in candidate:
+    if prompt_re.match(candidate) or tag in candidate or cli_status_re.search(candidate):
         break
     if target_compact:
         cand_compact = compact(strip_box_edges(candidate))
@@ -3094,32 +3109,36 @@ def find_last_tag_span(chunk):
 span = find_last_tag_span(body)
 if span is None:
     print('absent')
-    if body:
-        print('\n'.join(body))
+    if lines:
+        print('\n'.join(lines))
     sys.exit(0)
 
 tag_start, tag_end = span
 wake_start = tag_start
 if not prompt_re.match(body[wake_start]):
+    prefix_target = ''
+    if target_compact:
+        tag_compact = compact(tag)
+        t_idx = target_compact.find(tag_compact) if tag_compact else -1
+        if t_idx > 0:
+            prefix_target = target_compact[:t_idx]
     for back in range(tag_start - 1, max(-1, tag_start - 4), -1):
         if assistant_re.match(body[back]) or box_sep_re.match(body[back]):
+            break
+        if target_compact:
+            matched_prefix = False
+            for cand in line_candidates(body[back], bool(prompt_re.match(body[back]))):
+                piece = compact(cand)
+                if piece and piece in prefix_target:
+                    matched_prefix = True
+                    break
+            if not matched_prefix:
+                break
+        elif cli_status_re.search(body[back]):
             break
         if prompt_re.match(body[back]):
             wake_start = back
             break
-
-def line_candidates(raw, is_first):
-    s = raw.strip()
-    if is_first:
-        s = re.sub(r'^(?:[│┃|]\s*)?[›>]\s*', '', s)
-    cands = [s]
-    s_l = re.sub(r'^[│┃|]\s*', '', s)
-    s_r = re.sub(r'\s*[│┃|]$', '', s)
-    s_lr = re.sub(r'\s*[│┃|]$', '', s_l)
-    for cand in (s_l, s_r, s_lr):
-        if cand not in cands:
-            cands.append(cand)
-    return cands
 
 if target_compact:
     target = target_compact
@@ -3172,41 +3191,48 @@ else:
             break
         wake_end += 1
 
+outside = lines[:wake_start] + ['›'] + lines[wake_end:]
 after = body[wake_end:]
-if not after:
-    print('draft')
-    sys.exit(0)
-
-confirmed = any(prompt_re.match(line) or assistant_re.match(line) for line in after)
-print('after-confirmed' if confirmed else 'after')
-print('\n'.join(after))
+confirmed = 1 if any(prompt_re.match(line) or assistant_re.match(line) for line in after) else 0
+print(f'found {confirmed} {len(outside)} {len(after)}')
+if outside:
+    print('\n'.join(outside))
+if after:
+    print('\n'.join(after))
 EOF
     ) || return 1
-    kind=${parsed%%$'\n'*}
-    if [[ $parsed == *$'\n'* ]]; then
-        rest=${parsed#*$'\n'}
-    else
-        rest=''
-    fi
+    mapfile -t parsed_lines <<<"$parsed"
+    read -r kind confirmed outside_count after_count <<<"${parsed_lines[0]:-}"
     case $kind in
         absent)
+            if [ "${#parsed_lines[@]}" -gt 1 ]; then
+                printf -v rest '%s\n' "${parsed_lines[@]:1}"
+            fi
             if [ -n "$rest" ] && busy=$(ops_pane_text_busy_reason "$rest"); then
                 printf 'busy:%s\n' "$busy"
             else
                 printf 'unchanged\n'
             fi
             ;;
-        draft)
-            printf 'draft\n'
-            ;;
-        after | after-confirmed)
-            if [ -n "$rest" ] && busy=$(ops_pane_text_busy_reason "$rest"); then
+        found)
+            if [ "$outside_count" -gt 0 ]; then
+                printf -v outside '%s\n' "${parsed_lines[@]:1:$outside_count}"
+            fi
+            if [ -n "$outside" ] && busy=$(ops_pane_text_busy_reason "$outside") \
+                && [ "$busy" != turno-attivo ]; then
+                printf 'busy:%s\n' "$busy"
+                return 0
+            fi
+            if [ "$after_count" -gt 0 ]; then
+                printf -v after '%s\n' "${parsed_lines[@]:$((1 + outside_count)):$after_count}"
+            fi
+            if [ -n "$after" ] && busy=$(ops_pane_text_busy_reason "$after"); then
                 if [ "$busy" = turno-attivo ]; then
                     printf 'accepted\n'
                 else
                     printf 'busy:%s\n' "$busy"
                 fi
-            elif [ "$kind" = after-confirmed ]; then
+            elif [ "$confirmed" = 1 ]; then
                 printf 'accepted\n'
             else
                 printf 'draft\n'
