@@ -5282,19 +5282,26 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
    `[roles.supervisor]`: `devloop --project <progetto> pin origin/main`. Il pin a mano fa riprendere
    il pin automatico;
 
-5. **la verifica dell'installazione, dello stato e del dry-run**: nessun `ERRORE` di
-   `check-host.sh`, nel passo *Comando devloop* la riga `ok: … coincide con ops/host/devloop-command`,
-   poi `role status`, `--dry-run` e `--check-helpers` (non avviano sessioni né cambiano nulla):
+5. **la verifica dell'installazione, dello stato e dei prerequisiti del profilo** (compatibili con la
+   manutenzione, non avviano sessioni né cambiano nulla): nessun `ERRORE` di `check-host.sh`, nel
+   passo *Comando devloop* la riga `ok: … coincide con ops/host/devloop-command`, poi `role status`
+   e `start-role.sh --check-helpers` con il profilo di prova:
 
    ```bash
    sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
    devloop --project <progetto> role status
-   devloop --project <progetto> role switch supervisor --effort high --dry-run
-   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --check-helpers supervisor
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --check-helpers --effort high supervisor
    ```
 
 6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
-   del loop partito (`systemctl is-active <SERVICE_NAME>`).
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+7. **la verifica del dry-run di `role switch`**, solo dopo `maintenance end` (durante la
+   manutenzione `devloop role switch` rifiuta anche `--dry-run`; non cambia nulla):
+
+   ```bash
+   devloop --project <progetto> role switch supervisor --effort high --dry-run
+   ```
 
 **Verifica sulle CLI reali (solo dall'operatore).** I cambi reali (`role switch`, `role retry`,
 `role rollback`) restano azioni riservate all'operatore: l'agent dell'host esegue solo `--dry-run`,

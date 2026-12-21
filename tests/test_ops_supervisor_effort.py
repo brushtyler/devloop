@@ -33,6 +33,7 @@ import threading
 import time
 import tomllib
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import doc_contracts as docs
@@ -130,7 +131,9 @@ class SupervisorEffortCommandTests(DevloopCommandCase):
         self.action = self.tmp / 'action'
         self.failing = self.tmp / 'failing'
         self.failing.mkdir(exist_ok=True)
-        self.root_rest_files = {p['switch_file'] for p in projects.values()}
+        self.root_rest_files = {p['switch_file'] for p in projects.values()} | {
+            p['rest'] / 'maintenance' for p in projects.values()
+        }
         self.install_stat_shim()
 
         q = shlex.quote
@@ -184,9 +187,14 @@ echo "Sessione avviata"
     d={q(str(self.sessions))}/"$2"
     case "$6" in
         has-session) [ -e "$d/${{8#=}}" ]; exit ;;
-        kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$d/${{8#=}}.stuck" ] || rm -f "$d/${{8#=}}"; exit 0 ;;
-        list-sessions) ls "$d" 2>/dev/null | grep -v '\\.stuck$'; exit 0 ;;
+        kill-session) echo "kill-session $2 $8" >> "$OPS_TEST_CALLS"; [ -e "$d/${{8#=}}.stuck" ] || rm -f "$d/${{8#=}}" "$d/${{8#=}}.created"; exit 0 ;;
+        list-sessions) ls "$d" 2>/dev/null | grep -Ev '\\.(stuck|created)$'; exit 0 ;;
         list-panes) cat "$d/${{9#=}}" 2>/dev/null ;;
+        display-message)
+            if [ "$7" = -p ] && [ "$8" = -t ] && [ "${{10}}" = '#{{session_created}}' ]; then
+                cat "$d/${{9#=}}.created" 2>/dev/null || true
+                exit 0
+            fi ;;
     esac
     exit
 fi
@@ -248,11 +256,16 @@ exec {q(STAT)} "$@"''')
         environ.setdefault('SUDO_USER', 'operatore')
         return self.devloop('--project', project, 'role', *args, **environ)
 
-    def set_session(self, name, pids=''):
+    def set_session(self, name, pids='', *, created=None):
         d = self.sessions / 'supervisor-set'
         d.mkdir(parents=True, exist_ok=True)
         f = d / f'devloop-supervisor-{name}'
         f.write_text(pids)
+        cf = d / f'devloop-supervisor-{name}.created'
+        if created is not None:
+            cf.write_text(f'{int(created)}\n')
+        elif cf.exists():
+            cf.unlink()
         return f
 
     def processes(self, *lines):
@@ -426,18 +439,21 @@ exec {q(STAT)} "$@"''')
         #    and transcript attests model WITHOUT effort -> effective effort is sconosciuto.
         (codex_dir / 'config.toml').unlink()
         (proj_codex / 'config.toml').unlink()
-        self.set_session('widget', '201\n')
-        self.processes('201 1 codex --model gpt-6.1-sol')
         now = int(time.time())
+        start_ts = now - 60
+        start_iso = datetime.fromtimestamp(start_ts + 1, tz=timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%SZ')
+        self.set_session('widget', '201\n', created=start_ts)
+        self.processes('201 1 codex --model gpt-6.1-sol')
         (proj['box'] / 'heartbeat/supervisor.session').write_text(
-            f'{now} devloop-supervisor-widget start-1\n')
+            f'{now} devloop-supervisor-widget 4242-{start_ts}-777\n')
         sess_dir = codex_dir / 'sessions/2026/12/21'
         sess_dir.mkdir(parents=True)
         rollout = sess_dir / 'rollout-1.jsonl'
         rollout.write_text(
             json.dumps({'type': 'session_meta',
                         'payload': {'cwd': str(proj['sup_clone']),
-                                    'timestamp': '2026-12-21T06:00:00Z'}}) + '\n'
+                                    'timestamp': start_iso}}) + '\n'
             + json.dumps({'type': 'turn_context',
                           'payload': {'model': 'gpt-6.1-sol'}}) + '\n'
         )
@@ -445,13 +461,14 @@ exec {q(STAT)} "$@"''')
         self.assertEqual(st_unatt.returncode, 0, st_unatt.stdout + st_unatt.stderr)
         self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort sconosciuto',
                       st_unatt.stdout)
-        self.assertIn('non attestato dalla CLI', st_unatt.stdout)
+        self.assertIn('non attestato dalla CLI (sessione senza effort dichiarato)', st_unatt.stdout)
 
-        # 5. Once Codex transcript attests effort in turn_context, status reports attested effort.
+        # 5. Once Codex transcript attests effort in turn_context (with realistic session_meta
+        #    timestamp), status reports attested effort.
         rollout.write_text(
             json.dumps({'type': 'session_meta',
                         'payload': {'cwd': str(proj['sup_clone']),
-                                    'timestamp': '2099-01-01T00:00:00Z'}}) + '\n'
+                                    'timestamp': start_iso}}) + '\n'
             + json.dumps({'type': 'turn_context',
                           'payload': {'model': 'gpt-6.1-sol', 'effort': 'xhigh'}}) + '\n'
         )
@@ -468,6 +485,161 @@ exec {q(STAT)} "$@"''')
         self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort high '
                       '(origine: opzione CLI della sessione (da overlay [roles.supervisor]))',
                       st_arg.stdout)
+
+    def test_active_session_on_disk_config_does_not_attest_effective_effort(self):
+        # Active session without runtime attestation or CLI effort arg must keep effective effort
+        # as sconosciuto even when the CLI config file exists and is modified after startup.
+        legacy = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "codex-supervisor"
+            kind = "codex"
+            provider = "openai"
+            model = "gpt-6.1-sol"
+            ''')
+        proj = self.setup_project('widget', overlay_text=legacy)
+        self.install_host_shims({'widget': proj})
+        codex_dir = proj['sup_home'] / '.codex'
+        codex_dir.mkdir(parents=True)
+        cfg = codex_dir / 'config.toml'
+        cfg.write_text('model_reasoning_effort = "medium"\n')
+        self.set_session('widget', '201\n', created=int(time.time()) - 30)
+        self.processes('201 1 codex --model gpt-6.1-sol')
+
+        st1 = self.role('widget', 'status')
+        self.assertEqual(st1.returncode, 0, st1.stdout + st1.stderr)
+        self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort sconosciuto',
+                      st1.stdout)
+        self.assertIn('non attestato dalla CLI', st1.stdout)
+        self.assertIn('configurazione su disco (al prossimo avvio): medium da '
+                      '~/.codex/config.toml (model_reasoning_effort)', st1.stdout)
+        self.assertNotIn('effort medium', st1.stdout)
+
+        # Modifying ~/.codex/config.toml without restarting the process must NOT make status
+        # claim xhigh as effective effort.
+        cfg.write_text('model_reasoning_effort = "xhigh"\n')
+        st2 = self.role('widget', 'status')
+        self.assertEqual(st2.returncode, 0, st2.stdout + st2.stderr)
+        self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort sconosciuto',
+                      st2.stdout)
+        self.assertIn('configurazione su disco (al prossimo avvio): xhigh da '
+                      '~/.codex/config.toml (model_reasoning_effort)', st2.stdout)
+        self.assertNotIn('effort xhigh', st2.stdout)
+
+    def test_codex_runtime_attestation_survives_subsequent_heartbeats(self):
+        # Heartbeat updates in heartbeat/supervisor.session must NOT invalidate a Codex session
+        # transcript created at session startup; stale transcripts from earlier sessions are still
+        # ignored.
+        ov = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "codex-supervisor"
+            kind = "codex"
+            provider = "openai"
+            model = "gpt-6.1-sol"
+            effort = "high"
+            ''')
+        proj = self.setup_project('widget', overlay_text=ov)
+        self.install_host_shims({'widget': proj})
+        now = int(time.time())
+        start_ts = now - 60
+        start_iso = datetime.fromtimestamp(start_ts + 1, tz=timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%SZ')
+        start_id = f'4242-{start_ts}-777'
+
+        sess_dir = proj['sup_home'] / '.codex/sessions/2026/12/21'
+        sess_dir.mkdir(parents=True)
+        rollout = sess_dir / 'rollout-current.jsonl'
+        rollout.write_text(
+            json.dumps({'type': 'session_meta',
+                        'payload': {'cwd': str(proj['sup_clone']),
+                                    'timestamp': start_iso}}) + '\n'
+            + json.dumps({'type': 'turn_context',
+                          'payload': {'model': 'gpt-6.1-sol', 'effort': 'xhigh'}}) + '\n'
+        )
+        self.processes('201 1 codex --model gpt-6.1-sol -c model_reasoning_effort="high"')
+
+        # 1. Without tmux #{session_created}, using immutable epoch from DEVLOOP_ROLE_START_ID in
+        #    heartbeat/supervisor.session (and surviving later beat() timestamp updates).
+        self.set_session('widget', '201\n')
+        beat_sess = proj['box'] / 'heartbeat/supervisor.session'
+        beat_sess.write_text(f'{start_ts + 5} devloop-supervisor-widget {start_id}\n')
+        st_init = self.role('widget', 'status')
+        self.assertEqual(st_init.returncode, 0, st_init.stdout + st_init.stderr)
+        self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort xhigh '
+                      '(origine: attestato dalla CLI (codex); opzione CLI della sessione da '
+                      'overlay [roles.supervisor])', st_init.stdout)
+
+        # Simulate subsequent heartbeats updating only field 1 (now, then now + 120).
+        for beat_ts in (now, now + 120):
+            beat_sess.write_text(f'{beat_ts} devloop-supervisor-widget {start_id}\n')
+            st_later = self.role('widget', 'status')
+            self.assertEqual(st_later.returncode, 0, st_later.stdout + st_later.stderr)
+            self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort xhigh '
+                          '(origine: attestato dalla CLI (codex);', st_later.stdout)
+
+        # 2. With tmux #{session_created}, attestation also survives later beats even when
+        #    start_id is an opaque non-timestamped token.
+        self.set_session('widget', '201\n', created=start_ts)
+        beat_sess.write_text(f'{now} devloop-supervisor-widget start-opaque\n')
+        st_tmux = self.role('widget', 'status')
+        self.assertEqual(st_tmux.returncode, 0, st_tmux.stdout + st_tmux.stderr)
+        self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort xhigh '
+                      '(origine: attestato dalla CLI (codex);', st_tmux.stdout)
+
+        # 3. A stale transcript from an earlier session (before start_ts) is ignored.
+        old_iso = datetime.fromtimestamp(start_ts - 300, tz=timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%SZ')
+        rollout.write_text(
+            json.dumps({'type': 'session_meta',
+                        'payload': {'cwd': str(proj['sup_clone']),
+                                    'timestamp': old_iso}}) + '\n'
+            + json.dumps({'type': 'turn_context',
+                          'payload': {'model': 'gpt-6.1-sol', 'effort': 'xhigh'}}) + '\n'
+        )
+        st_old = self.role('widget', 'status')
+        self.assertEqual(st_old.returncode, 0, st_old.stdout + st_old.stderr)
+        self.assertIn('profilo effettivo: CLI codex, modello gpt-6.1-sol, effort high '
+                      '(origine: opzione CLI della sessione (da overlay [roles.supervisor]))',
+                      st_old.stdout)
+
+    def test_migration_sequence_maintenance_blocks_dry_run_until_end(self):
+        # During maintenance, role status works while role switch --dry-run is refused; after
+        # maintenance ends, role switch --dry-run succeeds without mutating anything.
+        legacy = textwrap.dedent('''\
+            [run]
+            rest_dir = "/coordination/rest"
+
+            [roles.supervisor]
+            name = "codex-supervisor"
+            kind = "codex"
+            provider = "openai"
+            model = "gpt-6.1-sol"
+            ''')
+        proj = self.setup_project('widget', overlay_text=legacy)
+        self.install_host_shims({'widget': proj})
+        now = int(time.time())
+        maint = proj['rest'] / 'maintenance'
+        maint.write_text(f'{now} manutenzione {now + 3600} Effort esplicito (#1117)\n')
+        maint.chmod(0o644)
+
+        st = self.role('widget', 'status')
+        self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
+
+        dr_maint = self.role('widget', 'switch', 'supervisor', '--effort', 'high', '--dry-run')
+        self.assertEqual(dr_maint.returncode, 2, dr_maint.stdout + dr_maint.stderr)
+        self.assertIn('il progetto widget è in manutenzione', dr_maint.stderr)
+
+        # After maintenance end, role switch --dry-run succeeds.
+        maint.unlink()
+        dr_after = self.role('widget', 'switch', 'supervisor', '--effort', 'high', '--dry-run')
+        self.assertEqual(dr_after.returncode, 0, dr_after.stdout + dr_after.stderr)
+        self.assertIn('[dry-run] profilo richiesto: CLI codex, modello gpt-6.1-sol, effort high',
+                      dr_after.stdout)
 
     def test_two_projects_same_user_isolated_switch_retry_and_rollback(self):
         shared_home = self.tmp / 'shared-supervisor-home'
@@ -610,10 +782,12 @@ exit 2''')
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, self.checkout / name)
         self.state = self.tmp / 'state'
-        self.state.mkdir()
+        (self.state / 'events').mkdir(parents=True)
         self.overlay = self.state / 'config.local.toml'
         self.clone = self.home / 'supervisor' / 'devloop'
         (self.clone / '.git').mkdir(parents=True)
+        (self.clone / 'scripts').mkdir(parents=True)
+        (self.clone / 'scripts/supervisor-token.py').write_text('#!/usr/bin/env python3\n')
         self.sup_home = self.home / 'supervisor'
         for cli in ('claude', 'codex'):
             p = self.sup_home / '.local/bin' / cli
@@ -730,6 +904,12 @@ exit 2''')
                       ok2.stdout)
         self.assertIn('prevale su ~/.claude/settings.json (effortLevel)', ok2.stdout)
 
+        # --check-helpers with --effort high (used during maintenance in migrate.md step 5).
+        ok_helpers = self.start('--check-helpers', '--effort', 'high', 'supervisor')
+        self.assertEqual(ok_helpers.returncode, 0, ok_helpers.stdout + ok_helpers.stderr)
+        self.assertIn('profilo effettivo previsto: CLI claude, modello claude-opus-5-5, effort high',
+                      ok_helpers.stdout)
+
         # Unsupported effort in --check fails cleanly.
         bad = self.start('--check', '--cli', 'codex', '--model', 'gpt-6.1-sol',
                          '--effort', 'max', 'supervisor')
@@ -763,9 +943,24 @@ class SupervisorEffortDocsTests(unittest.TestCase):
             'setup-supervisor.sh --params <parametri> --dry-run',
             '**il pin a mano**',
             'role status',
+            'start-role.sh --params <parametri> --check-helpers --effort high supervisor',
+            'maintenance end',
+            'role switch supervisor --effort high --dry-run',
             'Verifica sulle CLI reali (solo dall\'operatore)',
             '**Rollback**',
         ))
+        # Verify the documented order: compatible checks during maintenance, then maintenance end,
+        # and role switch --dry-run only after maintenance end.
+        ordered = (
+            'maintenance start "Effort esplicito del supervisore per progetto (#1117)"',
+            'check-host.sh --params <parametri> --no-apps',
+            'devloop --project <progetto> role status',
+            'start-role.sh --params <parametri> --check-helpers --effort high supervisor',
+            'devloop --project <progetto> maintenance end',
+            'devloop --project <progetto> role switch supervisor --effort high --dry-run',
+        )
+        positions = [mig.text.index(docs.normalize(step)) for step in ordered]
+        self.assertEqual(positions, sorted(positions), ordered)
         ref = docs.plan_section('docs/devloop/reference.md', 'The supervisor app')
         docs.assert_documented(self, ref, phrases=(
             'effort', 'model_reasoning_effort', '--effort',

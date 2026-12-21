@@ -1527,7 +1527,7 @@ EOF
 # passati su stdin), senza avviare la CLI né leggere credenziali.
 role_profile_report() {
     local mode=$1 role=$2 r_cli=$3 r_model=$4 r_prov=$5 r_effort=$6 sess_open=$7 req_origin=${8:-overlay [roles.$2]}
-    local user session spids='' proc_lines='' sess_start='' beat_sess='' bs_at='' bs_sess=''
+    local user session spids='' spid='' proc_lines='' sess_start='' beat_sess='' bs_at='' bs_sess='' bs_start_id=''
     user=$(role_user "$role")
     session=$(role_session "$role")
     if [ "$sess_open" = 1 ]; then
@@ -1536,11 +1536,26 @@ role_profile_report() {
             proc_lines=$({ ps -u "$user" -o pid=,args= 2>/dev/null || true; } \
                 | awk -v want=" $spids " '{ pid = $1 } index(want, " " pid " ") { print }')
         fi
-        beat_sess=$COORDINATION_DIR/heartbeat/$role.session
-        if [ -f "$beat_sess" ] && ! [ -L "$beat_sess" ] \
-            && read -r bs_at bs_sess _ <"$beat_sess" 2>/dev/null \
-            && [[ $bs_at =~ ^[0-9]{1,12}$ ]] && [ "$bs_sess" = "$session" ]; then
-            sess_start=$bs_at
+        # Riferimento immutabile all'avvio della sessione (#1117): mai il timestamp dell'ultimo
+        # battito in heartbeat/<ruolo>.session, che role-wait.sh aggiorna a ogni beat().
+        # 1. #{session_created} di tmux (immutabile per tutta la durata della sessione);
+        # 2. epoca codificata in DEVLOOP_ROLE_START_ID (<pid>-<epoch>-<rand>, start-role.sh),
+        #    nell'ambiente di un processo della sessione o nel campo 3 di heartbeat/<ruolo>.session.
+        sess_start=$(session_created "$user" "$session")
+        if [ -z "$sess_start" ] && [ -n "$spids" ]; then
+            for spid in $spids; do
+                bs_start_id=$(proc_start_id "$spid")
+                sess_start=$(start_id_epoch "$bs_start_id")
+                [ -z "$sess_start" ] || break
+            done
+        fi
+        if [ -z "$sess_start" ]; then
+            beat_sess=$COORDINATION_DIR/heartbeat/$role.session
+            if [ -f "$beat_sess" ] && ! [ -L "$beat_sess" ] \
+                && read -r bs_at bs_sess bs_start_id _ <"$beat_sess" 2>/dev/null \
+                && [ "$bs_sess" = "$session" ]; then
+                sess_start=$(start_id_epoch "$bs_start_id")
+            fi
         fi
     fi
     local pfile=${params:-${WATCHDOG_OPS_DIR:+$WATCHDOG_OPS_DIR/params.env}}
@@ -1756,11 +1771,13 @@ def parse_iso_epoch(ts):
 
 def cli_runtime_attestation(cli):
     """Read (model, effort, seen_transcript) attested by the CLI's newest session transcript for
-    workdir since sess_start, if present locally."""
-    if not home or not workdir:
+    workdir since the immutable sess_start, if present locally."""
+    if not home or not workdir or not sess_start.isdigit():
+        return '', '', False
+    min_ts = int(sess_start)
+    if min_ts <= 0:
         return '', '', False
     real_wd = os.path.realpath(workdir)
-    min_ts = int(sess_start) if sess_start.isdigit() else 0
     if cli == 'codex':
         root = os.path.join(home, '.codex/sessions')
         if not os.path.isdir(root):
@@ -1921,18 +1938,18 @@ if att_effort:
     if run_effort:
         eff_origin += '; opzione CLI della sessione da overlay [roles.supervisor]'
     elif cfg_src:
-        eff_origin += f'; configurazione: {cfg_src}'
+        eff_origin += f'; configurazione su disco: {cfg_src}'
 elif run_effort:
     eff_effort = run_effort
     eff_origin = 'opzione CLI della sessione (da overlay [roles.supervisor])'
-elif run_cli and cfg_effort:
-    eff_effort = cfg_effort
-    eff_origin = cfg_src
 else:
     eff_effort = 'sconosciuto'
-    eff_origin = 'non attestato dalla CLI'
     if has_att:
         eff_origin = 'non attestato dalla CLI (sessione senza effort dichiarato)'
+    else:
+        eff_origin = 'non attestato dalla CLI'
+    if cfg_effort:
+        eff_origin += f'; configurazione su disco (al prossimo avvio): {cfg_effort} da {cfg_src}'
 
 print(f'devloop: {role}: profilo richiesto: {req_desc}; '
       f'profilo effettivo: CLI {eff_cli}, modello {eff_model}, effort {eff_effort} '
@@ -1956,15 +1973,40 @@ has_session() {
     sudo -u "$1" -H -- tmux has-session -t "=$2" >/dev/null 2>&1
 }
 
+# session_created UTENTE SESSIONE: l'istante immutabile (epoca Unix) di creazione della sessione
+# tmux SESSIONE di UTENTE (#1101, #1117); nulla se non si legge.
+session_created() {
+    local ts=''
+    ts=$(sudo -u "$1" -H -- tmux display-message -p -t "=$2" '#{session_created}' 2>/dev/null || true)
+    if [[ $ts =~ ^[1-9][0-9]{0,11}$ ]]; then
+        printf '%s' "$ts"
+    fi
+}
+
+# start_id_epoch START_ID: l'epoca Unix di avvio codificata in DEVLOOP_ROLE_START_ID
+# (<pid>-<epoch>-<rand>, start-role.sh #1098); nulla se assente o in altra forma.
+start_id_epoch() {
+    if [[ ${1:-} =~ ^[0-9]+-([1-9][0-9]{8,11})-[0-9]+$ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+    fi
+}
+
+# proc_env PID VAR: il valore di VAR nell'ambiente di PID (ROLE_PROC/PID/environ); nulla se non ce
+# l'ha o non si legge.
+proc_env() {
+    local file=$ROLE_PROC/$1/environ var=$2
+    [ -r "$file" ] || return 0
+    { tr '\0' '\n' <"$file" 2>/dev/null \
+        | awk -v key="$var=" 'index($0, key) == 1 { print substr($0, length(key) + 1); exit }'; } || true
+}
+
 # proc_session PID: la sessione dei ruoli da cui viene il processo PID, DEVLOOP_ROLE_SESSION del
 # suo ambiente (ROLE_PROC/PID/environ), che start-role.sh mette nella sessione e che la CLI e i
 # suoi demoni ereditano; nulla se non ce l'ha o non si legge.
-proc_session() {
-    local file=$ROLE_PROC/$1/environ
-    [ -r "$file" ] || return 0
-    { tr '\0' '\n' <"$file" 2>/dev/null \
-        | awk '/^DEVLOOP_ROLE_SESSION=/ { sub(/^[^=]*=/, ""); print; exit }'; } || true
-}
+proc_session() { proc_env "$1" DEVLOOP_ROLE_SESSION; }
+
+# proc_start_id PID: l'identificativo di avvio DEVLOOP_ROLE_START_ID del processo PID (#1098).
+proc_start_id() { proc_env "$1" DEVLOOP_ROLE_START_ID; }
 
 # other_session_pids UTENTE SESSIONE: i processi di tutte le altre sessioni tmux aperte di
 # UTENTE (diverse da SESSIONE), pannelli e discendenti, separati da spazi (#1098). Su un utente
