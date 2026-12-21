@@ -1933,10 +1933,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _queue_notices(self, snap, active):
         """At each tick (#1051): the stopped queue, with the ``snap`` of the plan and whether an
         action runs or starts (``active``), and the end of the cap of the authorizations of the
-        supervisor, with those of today in the journal (None without it)."""
+        supervisor, with those of today in the journal (None without it); and the blocked backlog
+        (#1127), with the issues escalated to the operator or to the supervisor and whether the
+        operator paused devloop or the host is in maintenance."""
         if self.queue_notices is None:
             return
         self._queue_notice('queue', snap, self.cfg, active)
+        rest = self.rest
+        intentional = rest is not None and (rest.paused() is not None
+                                             or rest.maintenance() is not None)
+        self._queue_notice('blocked', snap, self.cfg, active, self._escalated_issues,
+                           intentional)
         journal = getattr(self.ledger, 'journal', None)
         try:
             count = len(journal.authorizations()) if journal is not None else None
@@ -1944,6 +1951,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             count = None
         self._queue_notice('cap_check', count,
                            self.cfg.delegations.authorizations_cap(self.clock()), self.cfg)
+
+    def _escalated_issues(self):
+        """The open issues escalated to the operator or to the supervisor (#1127), with their
+        labels of escalation: ``{number: labels}``."""
+        lb = self.cfg.labels
+        found = {}
+        for label in sorted(lb.operator() | {lb.needs_supervisor}):
+            for raw in self.gh.issues_with_label(label):
+                found.setdefault(raw['number'], set()).add(label)
+        return found
 
     def _do_unauthorized(self, number):
         """The restart of issue ``number``, whose implementation waited for the base branch

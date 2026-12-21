@@ -255,7 +255,7 @@ class NotifyPolicy:
     is not sent again; ``mailbox`` (#1050), of the backend ``mailbox``, the absolute path of
     ``host/mailbox.sh`` in the root copy of ``ops/`` of the supervisor. The thresholds of the
     notices of the queue (#1051, ``queuenotice``): ``queue_stopped_minutes``, the minutes of a
-    stopped queue before its notice, and ``authorization_cap_notices_per_day``, the notices of
+    stopped queue, and of a blocked backlog (#1127), before its notice, and ``authorization_cap_notices_per_day``, the notices of
     the cap of the authorizations of the supervisor (activation and reopening) per UTC day.
     ``escalation_hours`` and ``host_step_hours`` (#1052) are the hours beyond which an escalation
     to the operator, and a step on the host that holds the auto-pin, are told in the mailbox

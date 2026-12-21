@@ -3675,7 +3675,7 @@ word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailb
 
 ### The notices of the queue
 
-The dispatcher tells the operator two conditions of the queue by itself (#1051, [decision of
+The dispatcher tells the operator three conditions of the queue by itself (#1051, #1127, [decision of
 the operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), in
 the mailbox only (`[notify] backend = "mailbox"`), with the contract of the message of the
 [mailbox channel](#the-mailbox-channel); both of the class ordinary, without mentions nor
@@ -3686,23 +3686,34 @@ without `[notify]` too.
 |---|---|---|---|
 | **The stopped queue** (`queue-stopped`) | ready issues that nothing blocks (admitted; without `blocked_labels`, `agent:needs-operator`, `agent:needs-supervisor` or `agent:working`, an open prerequisite, a dependency cycle or a merged PR) and no turn nor PR in progress (no action planned or running, no issue being worked on, no open PR) | **2 hours**, `queue_stopped_minutes` (default `120`) | not known: the notice names the ready issues and asks to find the cause (`devloop status`, the log of the loop) |
 | **The cap of the authorizations of the supervisor** (`authorization-cap`) | an issue the supervisor opened and authorized refused because its authorizations of the UTC day reached `[delegations] max_authorizations_per_day` ([above](#authorization-by-the-supervisor)) | **once per UTC day** and project, `authorization_cap_notices_per_day` (default `1`), however many issues are refused | yes, at midnight UTC; before it, `agent:ready` of a trusted user on the refused issue, or the operator raises the cap |
+| **The blocked backlog** (`queue-blocked`, #1127) | no turn in progress (no action planned or running, no issue being worked on, no PR but those on hold) and no ready issue that may start, while admitted work waits blocked: ready issues held by a label, an open prerequisite, a dependency cycle or a merged PR; issues in `agent:needs-operator` or `agent:needs-supervisor`; PRs in `agent:needs-operator`, `agent:needs-supervisor` or `agent:merge-hold`, or ready for a merge devloop does not do. Not an empty queue, not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes` (the default accepted on #1127); **at most once per UTC day for the same block** | not known: the notice names the blocked work, each item with its reason, for the supervisor to split out the independent work or unblock it |
 
 - **Episodes.** A condition is told once per episode: the activation, then nothing while the
   state does not change (its age alone never repeats the notice), then the **resolution**, a
   distinct event, once the queue moves again (a turn or a PR in progress, or no ready issue
-  left) or, for the cap, once the UTC day ends or the authorizations of the day are below the
-  cap in force. A new episode on the UTC day the previous one began is a **reopening**.
-- **The stopped queue** counts from the first tick that sees it, in ticks not farther apart
-  than the threshold or than twice the wait of the loop (`--idle-timeout`, 15 minutes by
-  default), whichever is longer: the normal wait between two ticks never starts the count
-  again, however short the threshold, while after a longer stop of the loop (a pause, a
-  restart) the count starts again.
+  left; for the blocked backlog, a turn or a PR in progress, a ready issue that may start, no
+  blocked work left, or the pause or the maintenance) or, for the cap, once the UTC day ends or
+  the authorizations of the day are below the cap in force. A new episode on the UTC day the
+  previous one began is a **reopening**.
+- **The stopped queue and the blocked backlog** count from the first tick that sees them, in
+  ticks not farther apart than the threshold or than twice the wait of the loop
+  (`--idle-timeout`, 15 minutes by default), whichever is longer: the normal wait between two
+  ticks never starts the count again, however short the threshold, while after a longer stop
+  of the loop (a pause, a maintenance, a restart) the count starts again.
 - **The daily limit of the cap** holds for the activations and the reopenings; the resolution
   is always sent, outside the limit. A reopening whose notice the limit suppresses is still a
   new episode, with a line in the log. The next UTC day the block, if it comes again, is told
   again.
+- **The daily limit of the blocked backlog** holds for the same block, the same work with the
+  same reasons: its reopening on the UTC day it was told is a new episode, with a line in the
+  log alone, and so is the resolution of that episode. A block with other work or other reasons
+  is told. The blocked backlog never changes labels, priorities, decisions nor the admission:
+  the escalated issues are read from GitHub (`agent:needs-operator`, `agent:needs-supervisor`)
+  only at the ticks when nothing else moves. A ready issue that may start stays the stopped
+  queue, as before.
 - **The state** is `queue-notices.json` in the state_dir, so that a restart of the dispatcher
-  neither repeats nor forgets an episode. The two thresholds are read again by `devloop run`
+  neither repeats nor forgets an episode, nor tells the same block twice in a day. The two
+  thresholds are read again by `devloop run`
   before each tick ([reference](reference.md#notify)).
 
 ### The waits of the operator
