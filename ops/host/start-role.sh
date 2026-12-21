@@ -464,13 +464,19 @@ command -v tmux >/dev/null 2>&1 || die 'manca tmux: installarlo (apt-get install
 # runbook dice che vale sempre la sua sezione "Without the coordinator". Anche i valori dei token
 # della sua app (#565, #643: legge GitHub con la sua app): la key_dir e il clone da cui lancia lo
 # script dei token, così il runbook non contiene percorsi di un host.
+# Identificativo univoco di questo avvio (#1098, #1121): passato nell'ambiente della sessione,
+# nell'ambiente tmux della sessione e (per Codex) in --start-id del comando di risveglio così
+# arriva a role-wait.sh anche se la shell della CLI filtra le variabili d'ambiente. Non usa `date`
+# per lasciare a STARTED il primo `date +%s` dello script.
+START_ID="$$-${EPOCHSECONDS:-0}-${RANDOM:-0}"
 CHANNEL=''
 if [ "$ROLE" = supervisor ]; then
     WAKE_CMD="bash $SUPERVISOR_OPS_DIR/host/role-wait.sh --role supervisor"
-    # Con Codex (#1101) la chiusura di un turno non risveglia automaticamente un comando in
-    # background: role-wait.sh --deliver tmux stacca l'attesa e consegna alla sessione tmux del
-    # solo progetto conservando sandbox e perimetro di approvazione.
-    [ "$CLI" != codex ] || WAKE_CMD="$WAKE_CMD --deliver tmux"
+    # Con Codex (#1101, #1121) la chiusura di un turno non risveglia automaticamente un comando in
+    # background: role-wait.sh --deliver tmux --start-id <ID> stacca l'attesa, consegna alla
+    # sessione tmux del solo progetto conservando sandbox e perimetro di approvazione, e propaga
+    # l'identità dell'avvio anche se la shell della CLI filtra l'ambiente.
+    [ "$CLI" != codex ] || WAKE_CMD="$WAKE_CMD --deliver tmux --start-id $START_ID"
     TOKENS=" For the section \"GitHub\": the key_dir of your app (DEVLOOP_APP_KEY_DIR) is $ROLE_KEY_DIR; you work in your clone $ROLE_DIR, and you run scripts/$ROLE-token.py from the clone $TOKEN_CLONE (cd there for each command)."
     CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox of the roles is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/to-supervisor/, yours to the operator go in $COORDINATION_DIR/to-operator/; the script of the mailboxes (send, list, show, done) is bash $SUPERVISOR_OPS_DIR/host/mailbox.sh; your wake-up is $WAKE_CMD.$TOKENS Start now with the section \"At startup\".
 
@@ -586,10 +592,9 @@ SESSION_ENV=("PATH=$ROLE_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")
 # legge nel loro ambiente per terminare i processi residui di questo ruolo di questo progetto, e
 # solo quelli: l'utente di un ruolo può servire più progetti.
 SESSION_ENV+=("DEVLOOP_ROLE_SESSION=$SESSION")
-# Identificativo univoco di questo avvio (#1098): ereditato da role-wait.sh e scritto in
+# Identificativo univoco di questo avvio (#1098, #1121): ereditato da role-wait.sh e scritto in
 # heartbeat/<ruolo>.session così la verifica dell'avvio attribuisce il battito alla nuova
-# sessione. Non usa `date` per lasciare a STARTED il primo `date +%s` dello script.
-START_ID="$$-${EPOCHSECONDS:-0}-${RANDOM:-0}"
+# sessione.
 if [ "$ROLE" != host ]; then
     SESSION_ENV+=("DEVLOOP_ROLE_START_ID=$START_ID")
 fi
@@ -645,22 +650,27 @@ if [ "$ROLE" = host ]; then
     say "Sessione tmux avviata; l'avvio dell'agent dell'host non si verifica (non scrive battiti). Per entrarci: $ATTACH"
     exit 0
 fi
+# Propaga identità di sessione e di avvio anche nell'ambiente tmux della sessione (#1121):
+# role-wait.sh vi accede solo quando è provato dentro la stessa sessione tmux.
+"${AS_ROLE[@]}" tmux set-environment -t "=$SESSION" DEVLOOP_ROLE_SESSION "$SESSION" >/dev/null 2>&1 || true
+"${AS_ROLE[@]}" tmux set-environment -t "=$SESSION" DEVLOOP_ROLE_START_ID "$START_ID" >/dev/null 2>&1 || true
 
-# beat_attributable: richiede che role-wait.sh scriva un marker nuovo in
-# heartbeat/<ruolo>.session (#1098) con lo stesso SESSION, lo stesso START_ID (mai '-') e ora non
-# precedente all'avvio, così un helper residuo o un marker precedente non può essere attribuito
-# alla nuova sessione.
+# beat_attributable [MIN_AT] [BEFORE_MARK]: richiede che role-wait.sh scriva un marker nuovo in
+# heartbeat/<ruolo>.session (#1098, #1121) con lo stesso SESSION, lo stesso START_ID (mai '-') e
+# ora non precedente a MIN_AT (default STARTED), così un helper residuo o un marker precedente non
+# può essere attribuito alla nuova sessione.
 SAW_FOREIGN_BEAT=0
 beat_attributable() {
+    local min_at=${1:-$STARTED} before_mark=${2:-$SESSION_MARK_BEFORE}
     local mark_id='' line='' m_at='' m_sess='' m_start=''
     mark_id=$(signal_id "$SESSION_MARK_FILE")
-    if [ -z "$mark_id" ] || [ "$mark_id" = "$SESSION_MARK_BEFORE" ]; then
+    if [ -z "$mark_id" ] || [ "$mark_id" = "$before_mark" ]; then
         SAW_FOREIGN_BEAT=1
         return 1
     fi
     if line=$(ops_beat_session "$ROLE"); then
         read -r m_at m_sess m_start <<<"$line"
-        if [ "$m_at" -ge "$STARTED" ] && [ "$m_sess" = "$SESSION" ] \
+        if [ "$m_at" -ge "$min_at" ] && [ "$m_sess" = "$SESSION" ] \
             && [ "$m_start" = "$START_ID" ]; then
             return 0
         fi
@@ -786,7 +796,7 @@ startup_failed() {
 # archiviazione del messaggio e riarmo dell'attesa con lock vivo.
 verify_post_turn_delivery() {
     local inbox=$COORDINATION_DIR/to-$ROLE tmp probe probe_name probe_at
-    local beat_before rest_before delivery_ok_before
+    local beat_before rest_before delivery_ok_before session_mark_before
     local d_fail='' d_why='' d_ok='' ok_at='' ok_mode='' ok_tag='' busy=''
     local at='' period='' id saw_delivery=0 delivered_at=0 probe_gone=0
     [ -d "$inbox" ] && [ -w "$inbox" ] \
@@ -815,13 +825,14 @@ verify_post_turn_delivery() {
     beat_before=$(signal_id "$BEAT_FILE")
     rest_before=$(signal_id "$REST_FILE")
     delivery_ok_before=$(signal_id "$BEAT_FILE.delivery-ok")
+    session_mark_before=$(signal_id "$SESSION_MARK_FILE")
     probe_at=$(date +%s)
     tmp=$(mktemp "$inbox/.tmp-probe-XXXXXX") \
         || startup_failed "sessione $SESSION aperta e attesa viva, ma non scrivo la sonda di verifica della consegna."
     probe_name="$(date -u +%Y%m%dT%H%M%SZ)-startup-probe-${tmp##*.tmp-probe-}.txt"
     probe="$inbox/$probe_name"
-    if ! { printf 'Da: root (verifica avvio start-role.sh), progetto %s\n\nVerifica consegna sveglia dopo la fine del turno (#1101): archivia questo messaggio con mailbox.sh done %s e riarma role-wait.sh.\n' \
-        "$REPO" "$probe_name" >"$tmp" \
+    if ! { printf 'Da: root (verifica avvio start-role.sh), progetto %s\n\nVerifica consegna sveglia dopo la fine del turno (#1101): archivia questo messaggio con mailbox.sh done %s e riarma %s.\n' \
+        "$REPO" "$probe_name" "$WAKE_CMD" >"$tmp" \
         && chmod 640 "$tmp" && mv -f "$tmp" "$probe"; }; then
         rm -f "$tmp"
         startup_failed "sessione $SESSION aperta e attesa viva, ma non pubblico la sonda di verifica della consegna."
@@ -856,12 +867,14 @@ verify_post_turn_delivery() {
             if [ -n "$id" ] && [ "$id" != "$beat_before" ] && [ -f "$BEAT_FILE" ] \
                 && read -r at period <"$BEAT_FILE" 2>/dev/null \
                 && [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -ge "$delivered_at" ] \
+                && beat_attributable "$delivered_at" "$session_mark_before" \
                 && ops_lock_held "$BEAT_FILE.lock"; then
                 return 0
             fi
             id=$(signal_id "$REST_FILE")
             if [ -n "$id" ] && [ "$id" != "$rest_before" ] \
                 && at=$(ops_rest_start "$ROLE") && [ "$at" -ge "$delivered_at" ] \
+                && beat_attributable "$delivered_at" "$session_mark_before" \
                 && ops_lock_held "$REST_FILE.lock"; then
                 return 0
             fi

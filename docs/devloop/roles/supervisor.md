@@ -236,32 +236,40 @@ without `--rest`, takes it away: launch it again as soon as you have acted on th
 writes `heartbeat/supervisor.wait` (#1101), so if the wait stops unexpectedly after writing a
 heartbeat, the watchdog reports it at once.
 
-**Codex (`--deliver tmux`, #1101).** Unlike Claude Code's `run_in_background`, an interactive
+**Codex (`--deliver tmux`, #1101, #1121).** Unlike Claude Code's `run_in_background`, an interactive
 Codex session in tmux does not automatically start a new turn when a background shell finishes
 after the current turn ends (and Codex exposes no separate external session wake-up tool for an
-open interactive TUI). When running on Codex, arm the wake-up with `--deliver tmux` (as the first
-message of `start-role.sh` indicates), both for the normal wait and with `--rest`:
+open interactive TUI). When running on Codex, arm the wake-up with `--deliver tmux` and the
+`--start-id <id>` given in the first message of `start-role.sh` (so the launch identity reaches
+`role-wait.sh` even if the CLI shell filters environment variables), both for the normal wait and
+with `--rest`:
 
 ```bash
-bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux
-bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux --rest
+bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux --start-id <id>
+bash /usr/local/lib/devloop-supervisor/host/role-wait.sh --role supervisor --deliver tmux --rest --start-id <id>
 ```
 
 If events or messages are already pending when you run it, it prints them right away without
 detaching: handle them in the current turn and run it again. Otherwise it detaches a waiter
 process scoped strictly to this project's tmux session (`devloop-supervisor` or
 `devloop-supervisor-<project>`), acquires the wait or rest lock, writes the heartbeat or rest
-state, and returns immediately so you can finish your turn. When new events or messages arrive
-after your turn ends, the waiter coalesces close events (`--coalesce`, 3 seconds by default),
-respects pause, maintenance, operator stop and rest (no model turns during quiet periods), saves
-the verbatim lines in `~/.local/state/devloop-supervisor-wait/<project>/last-wake.txt`, and
-delivers a single-line wake prompt to your tmux session only when the pane is idle — never while
-the pane is in copy-mode, mid-turn, or showing an approval or trust prompt (preserving the role's
-approval perimeter and sandbox). If delivery fails (closed session, tmux error, or pane busy
-beyond `--delivery-timeout`), the waiter restores its cursor so no events are lost and records
-`heartbeat/supervisor.delivery-failed` so the watchdog alerts the operator at once. After each
-delivered wake, handle the items (check `last-wake.txt` for the full lines) and re-arm
-`role-wait.sh --role supervisor --deliver tmux` (or with `--rest` when nothing is to do).
+state (attributed with your session and `--start-id`), and returns immediately so you can finish
+your turn. When new events or messages arrive after your turn ends, the waiter coalesces close
+events (`--coalesce`, 3 seconds by default), respects pause, maintenance, operator stop and rest
+(no model turns during quiet periods), saves the verbatim lines in
+`~/.local/state/devloop-supervisor-wait/<project>/last-wake.txt`, and delivers a single-line wake
+prompt to your tmux session only when the pane is idle — never while the pane is in copy-mode,
+mid-turn, or showing an approval or trust prompt (preserving the role's approval perimeter and
+sandbox). After typing the literal wake line, the waiter waits past Codex's paste-burst window
+before sending `Enter` and verifies on the pane that the turn actually accepted the prompt
+(retrying `Enter` safely only while the wake remains in the input draft with no interactive
+prompt or copy-mode). If delivery fails or the CLI leaves the wake unaccepted in the input draft
+(closed session, tmux error, pane busy beyond `--delivery-timeout`, `bozza-non-inviata`, or
+`turno-non-avviato`), the waiter does not record `delivery-ok`, restores its cursor so no events
+are lost, and records `heartbeat/supervisor.delivery-failed` so the watchdog alerts the operator
+at once. After each delivered wake, handle the items (check `last-wake.txt` for the full lines)
+and re-arm `role-wait.sh --role supervisor --deliver tmux --start-id <id>` (or with `--rest` when
+nothing is to do).
 
 ## Rest
 

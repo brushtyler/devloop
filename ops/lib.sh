@@ -2997,6 +2997,253 @@ ops_pane_busy_reason() {
     ops_pane_text_busy_reason "$pane"
 }
 
+# ops_pane_wake_status TESTO TAG [PROMPT]: classifica il pannello tmux dopo l'invio di una sveglia
+# marcata TAG (#1121), separando il contenuto della bozza dagli indicatori della CLI prima di
+# classificare il turno con ops_pane_text_busy_reason:
+# - accepted: dopo la sveglia marcata TAG (e fuori dal testo della bozza) compare un turno attivo
+#   (ops_pane_text_busy_reason = turno-attivo), un nuovo prompt, oppure output dell'assistente;
+# - busy:<motivo>: domanda interattiva/approvazione fuori dalla bozza (prima o dopo TAG), oppure
+#   turno attivo non riferito a TAG (mai inviare Invio);
+# - draft: TAG è ancora nella bozza di input del prompt corrente, senza conferma del turno dopo di
+#   essa né domande interattive sul resto del pannello;
+# - unchanged: il pannello non mostra né TAG né indicatori di sessione occupata.
+ops_pane_wake_status() {
+    local pane=$1 tag=$2 prompt=${3:-} parsed='' kind='' confirmed='' outside_count=0 after_count=0
+    local outside='' after='' rest='' busy=''
+    local -a parsed_lines=()
+    parsed=$(python3 -I -B - "$pane" "$tag" "$prompt" <<'EOF'
+import re, sys
+
+pane, tag, prompt = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [line.rstrip() for line in pane.splitlines() if line.strip()]
+if not lines or not tag:
+    print('absent')
+    if lines:
+        print('\n'.join(lines))
+    sys.exit(0)
+
+prompt_re = re.compile(r'^\s*(?:[│┃|]\s*)?[›>](?:\s|$)')
+footer_re = re.compile(
+    r'^\s*(?:[╰└╭┌╯┘╮┐─━═┄┈│┃|]+$'
+    r'|\?\s*for shortcuts\b'
+    r'|.*\bcontext left\b'
+    r'|.*\b(?:shift\+tab|tab to queue|ctrl\+c to (?!interrupt\b))\b)',
+    re.IGNORECASE,
+)
+box_sep_re = re.compile(r'^\s*[╰└╭┌╯┘╮┐─━═┄┈│┃|]+\s*$')
+assistant_re = re.compile(r'^\s*[•●▪▸]\s+\S')
+# Righe CLI di stato/dialogo: non sono mai footer passivi; nelle chiamate a 2 argomenti (senza
+# PROMPT esplicito) delimitano anche la bozza multi-riga.
+cli_status_re = re.compile(
+    r'^\s*(?:[•●▪▸⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s+)?(?:working\s*\(|thinking(?:\.\.\.|…)|running\s+command\b)'
+    r'|\b(?:esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt)\b'
+    r'|\b(?:quick\s+safety\s+check|one\s+you\s+trust|trust\s+this\s+folder|trust\s+the\s+files'
+    r'|do\s+you\s+trust|would\s+you\s+like\s+to\s+run|press\s+enter\s+to\s+confirm'
+    r'|allow\s+once|approve\s+this|yes,\s*proceed|no,\s*exit)\b',
+    re.IGNORECASE,
+)
+
+def compact(text):
+    return re.sub(r'\s+', '', text)
+
+def strip_box_edges(text):
+    s = text.strip()
+    s = re.sub(r'^[│┃|]\s*', '', s)
+    s = re.sub(r'\s*[│┃|]$', '', s)
+    return s
+
+def line_candidates(raw, is_first):
+    s = raw.strip()
+    if is_first:
+        s = re.sub(r'^(?:[│┃|]\s*)?[›>]\s*', '', s)
+    cands = [s]
+    s_l = re.sub(r'^[│┃|]\s*', '', s)
+    s_r = re.sub(r'\s*[│┃|]$', '', s)
+    s_lr = re.sub(r'\s*[│┃|]$', '', s_l)
+    for cand in (s_l, s_r, s_lr):
+        if cand not in cands:
+            cands.append(cand)
+    return cands
+
+target_compact = compact(prompt) if prompt else ''
+end = len(lines)
+while end > 0 and footer_re.match(lines[end - 1]):
+    candidate = lines[end - 1]
+    if prompt_re.match(candidate) or tag in candidate or cli_status_re.search(candidate):
+        break
+    if target_compact:
+        cand_compact = compact(strip_box_edges(candidate))
+        if len(cand_compact) >= 8 and cand_compact in target_compact:
+            break
+    end -= 1
+body = lines[:end]
+
+def find_last_tag_span(chunk):
+    tag_compact = compact(tag)
+    if not tag_compact:
+        return None
+    parts = []
+    spans = []
+    offset = 0
+    for idx, line in enumerate(chunk):
+        piece = compact(strip_box_edges(line))
+        parts.append(piece)
+        spans.append((idx, offset, offset + len(piece)))
+        offset += len(piece)
+    joined = ''.join(parts)
+    pos = joined.rfind(tag_compact)
+    if pos < 0:
+        return None
+    end_pos = pos + len(tag_compact)
+    start_line = end_line = None
+    for idx, s, e in spans:
+        if start_line is None and e > pos:
+            start_line = idx
+        if s < end_pos <= e:
+            end_line = idx
+            break
+    if start_line is None or end_line is None:
+        return None
+    return start_line, end_line
+
+span = find_last_tag_span(body)
+if span is None:
+    print('absent')
+    if lines:
+        print('\n'.join(lines))
+    sys.exit(0)
+
+tag_start, tag_end = span
+wake_start = tag_start
+if not prompt_re.match(body[wake_start]):
+    prefix_target = ''
+    if target_compact:
+        tag_compact = compact(tag)
+        t_idx = target_compact.find(tag_compact) if tag_compact else -1
+        if t_idx > 0:
+            prefix_target = target_compact[:t_idx]
+    for back in range(tag_start - 1, max(-1, tag_start - 4), -1):
+        if assistant_re.match(body[back]) or box_sep_re.match(body[back]):
+            break
+        if target_compact:
+            matched_prefix = False
+            for cand in line_candidates(body[back], bool(prompt_re.match(body[back]))):
+                piece = compact(cand)
+                if piece and piece in prefix_target:
+                    matched_prefix = True
+                    break
+            if not matched_prefix:
+                break
+        elif cli_status_re.search(body[back]):
+            break
+        if prompt_re.match(body[back]):
+            wake_start = back
+            break
+
+if target_compact:
+    target = target_compact
+    tag_compact = compact(tag)
+    pos = -1
+    wake_end = tag_end + 1
+    for cand in line_candidates(body[wake_start], True):
+        piece = compact(cand)
+        if not piece:
+            continue
+        if target.startswith(piece):
+            pos = len(piece)
+            wake_end = wake_start + 1
+            break
+        idx = target.find(piece)
+        if idx >= 0:
+            pos = idx + len(piece)
+            wake_end = wake_start + 1
+            break
+        if tag_compact and tag_compact in piece and tag_compact in target:
+            p_idx = piece.find(tag_compact)
+            t_idx = target.find(tag_compact)
+            sub = piece[p_idx:]
+            if target.startswith(sub, t_idx):
+                pos = t_idx + len(sub)
+                wake_end = wake_start + 1
+                break
+    if pos >= 0:
+        while pos < len(target) and wake_end < len(body):
+            matched = 0
+            for cand in line_candidates(body[wake_end], False):
+                piece = compact(cand)
+                if piece and target.startswith(piece, pos):
+                    matched = len(piece)
+                    break
+            if not matched:
+                break
+            pos += matched
+            wake_end += 1
+    if wake_end <= tag_end:
+        wake_end = tag_end + 1
+else:
+    wake_end = tag_end + 1
+    while wake_end < len(body):
+        line = body[wake_end]
+        if prompt_re.match(line) or assistant_re.match(line) or cli_status_re.search(line):
+            break
+        if box_sep_re.match(line):
+            wake_end += 1
+            break
+        wake_end += 1
+
+outside = lines[:wake_start] + ['›'] + lines[wake_end:]
+after = body[wake_end:]
+confirmed = 1 if any(prompt_re.match(line) or assistant_re.match(line) for line in after) else 0
+print(f'found {confirmed} {len(outside)} {len(after)}')
+if outside:
+    print('\n'.join(outside))
+if after:
+    print('\n'.join(after))
+EOF
+    ) || return 1
+    mapfile -t parsed_lines <<<"$parsed"
+    read -r kind confirmed outside_count after_count <<<"${parsed_lines[0]:-}"
+    case $kind in
+        absent)
+            if [ "${#parsed_lines[@]}" -gt 1 ]; then
+                printf -v rest '%s\n' "${parsed_lines[@]:1}"
+            fi
+            if [ -n "$rest" ] && busy=$(ops_pane_text_busy_reason "$rest"); then
+                printf 'busy:%s\n' "$busy"
+            else
+                printf 'unchanged\n'
+            fi
+            ;;
+        found)
+            if [ "$outside_count" -gt 0 ]; then
+                printf -v outside '%s\n' "${parsed_lines[@]:1:$outside_count}"
+            fi
+            if [ -n "$outside" ] && busy=$(ops_pane_text_busy_reason "$outside") \
+                && [ "$busy" != turno-attivo ]; then
+                printf 'busy:%s\n' "$busy"
+                return 0
+            fi
+            if [ "$after_count" -gt 0 ]; then
+                printf -v after '%s\n' "${parsed_lines[@]:$((1 + outside_count)):$after_count}"
+            fi
+            if [ -n "$after" ] && busy=$(ops_pane_text_busy_reason "$after"); then
+                if [ "$busy" = turno-attivo ]; then
+                    printf 'accepted\n'
+                else
+                    printf 'busy:%s\n' "$busy"
+                fi
+            elif [ "$confirmed" = 1 ]; then
+                printf 'accepted\n'
+            else
+                printf 'draft\n'
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # ops_roles_closing: i ruoli spenti (ops_roles_off) o in chiusura (ruoli-in-chiusura di
 # `pause --roles-off`, #748, #1101): un file regolare di root, solo durante la pausa.
 ops_roles_closing() {

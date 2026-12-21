@@ -5421,6 +5421,125 @@ chiavi sconosciute), poi dal checkout della versione di prima eseguire `setup-de
 [#916](#le-versioni-dei-file-condivisi-dellhost-916)), quindi il pin della versione di prima e
 l'eventuale riavvio della sessione del supervisore.
 
+## Propagazione dell'ID di avvio e conferma del risveglio Codex (#1121)
+
+Con #1121 si risolvono i due difetti emersi nel collaudo reale di `v0.9.0` su Sicurgest che
+bloccavano il rollout della sezione [Distribuzione del risveglio dei supervisori Codex ai progetti
+su v0.8.0 (#1114)](#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114):
+
+- **Propagazione dell'identità di avvio launcher–shell–waiter**: `host/start-role.sh` continua a
+  esigere un battito attribuito alla nuova sessione (`heartbeat/supervisor.session` con sessione e
+  `START_ID` esatti, mai `-`, sia al primo battito sia al riarmo dopo la sonda), ma oltre a
+  `DEVLOOP_ROLE_START_ID` nell'ambiente della CLI imposta `DEVLOOP_ROLE_SESSION` e
+  `DEVLOOP_ROLE_START_ID` nell'ambiente tmux della sessione e passa `--start-id <ID>` nel comando
+  di risveglio Codex (`role-wait.sh --role supervisor --deliver tmux --start-id <ID>`).
+  `host/role-wait.sh` accetta `--start-id` (propagandolo al processo staccato e al prompt di
+  riarmo), conserva il fallback sull'ambiente tmux della sessione **solo** quando il processo è
+  provato dentro la sessione del progetto (`TMUX_PANE` o discendenza da `#{pane_pid}`) e rifiuta
+  comunque un pannello appartenente a un altro progetto; un helper esterno o residuo continua a
+  scrivere `-` ed è rifiutato.
+- **Conferma effettiva del turno e tutela contro la bozza non inviata**: `host/role-wait.sh
+  --deliver tmux` attende oltre la finestra di paste-burst di Codex prima di inviare `Enter`,
+  classifica lo stato del pannello con `ops_pane_wake_status` in `ops/lib.sh` (riutilizzando
+  `ops_pane_text_busy_reason`), ritenta `Enter` in sicurezza solo se la sveglia resta nella bozza
+  di input senza domande di approvazione né `copy-mode`, e registra `heartbeat/supervisor.delivery-ok`
+  solo dopo conferma effettiva del turno. Se la CLI non accetta la sveglia (`bozza-non-inviata`,
+  `turno-non-avviato`, `sessione-occupata:domanda-interattiva` o `sessione-chiusa`), non scrive
+  `delivery-ok`, ripristina il cursore degli eventi per il recupero al riarmo successivo e scrive
+  `heartbeat/supervisor.delivery-failed` così `role-watchdog.sh`, `check-host.sh` e `start-role.sh
+  --verify-delivery` segnalano subito l'anomalia.
+
+Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS_DIR` e
+`WATCHDOG_OPS_DIR`: `lib.sh`, `host/role-wait.sh` e `SUPERVISOR_OPS_DIR/roles/supervisor.md`) e
+`host/start-role.sh` eseguito dal checkout. Nessuna unità systemd, utente, sudoers, ACL, versione
+del comando condiviso o chiave di configurazione nuova.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1121), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666) e la sezione
+`#1114`); `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Propagazione ID avvio e
+   conferma risveglio Codex (#1121)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md` e `WATCHDOG_OPS_DIR/lib.sh` (le righe `systemctl enable
+   --now` di watchdog e sentinella ci sono a ogni esecuzione). Un'altra azione inattesa ferma il
+   passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`
+   (oppure `devloop --project <progetto> pin <tag nuovo>` per i progetti fissati a un tag con
+   `#1114`). Il pin a mano fa riprendere il pin automatico dove attivo;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`).
+
+6. **la verifica reale post-merge con la CLI Codex** (per i progetti il cui `[roles.supervisor]`
+   usa `kind = "codex"`, prima su un solo progetto pilota come Sicurgest prima di procedere a
+   FormaGest con `#1114`):
+
+   - **passaggio dell'ID di avvio e consegna della sonda a fine turno**: fermare la sessione
+     corrente e riavviarla con `--verify-delivery` (conservando `--sandbox workspace-write
+     --ask-for-approval on-request`):
+
+     ```bash
+     devloop --project <progetto> role stop supervisor --reason "Verifica risveglio Codex (#1121)"
+     rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+     sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor
+     devloop --project <progetto> measure close role-stop:supervisor
+     ```
+
+     Il comando deve uscire con codice 0 e stampare `Sessione avviata: sessione <sessione> aperta,
+     attesa viva, consegna riuscita.`. Verificare sullo stato del progetto (senza riportare
+     percorsi reali dell'host nei testi pubblici) che:
+     - `<COORDINATION_DIR>/heartbeat/supervisor.session` riporti `<sessione>` e un `START_ID`
+       non `-` sia al primo battito sia dopo il riarmo post-sonda;
+     - la sonda `*-startup-probe-*.txt` sia archiviata in `<COORDINATION_DIR>/to-supervisor/done/`,
+       `<COORDINATION_DIR>/heartbeat/supervisor.delivery-ok` registri `tmux probe=<nome-sonda>`,
+       `<COORDINATION_DIR>/heartbeat/supervisor.delivery-failed` sia assente e nessun messaggio di
+       sveglia resti fermo nella bozza di input di Codex;
+     - `<COORDINATION_DIR>/heartbeat/supervisor.lock` (o `rest/supervisor.lock` se a riposo) sia
+       tenuto e `<COORDINATION_DIR>/heartbeat/supervisor.delivered` sia rimosso.
+
+   - **scadenza ordinaria del periodo a casella vuota**: verificare (alla prima scadenza reale o
+     con prova controllata a periodo breve concordata con l'operatore) che `last-wake.txt` registri
+     `periodo: … senza eventi del supervisore: il controllo periodico`, che Codex accetti il turno
+     senza lasciare il testo nella bozza, rinnovi `heartbeat/supervisor` e `supervisor.session` (con
+     `START_ID` non `-`) e riarmi il lock entro `WAKE_ANSWER_TIMEOUT` (900 s).
+
+   - **watchdog e stato dell'host**:
+
+     ```bash
+     systemctl start devloop-role-watchdog@<progetto>.service
+     journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+     sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+     ```
+
+     Il watchdog deve riportare `supervisore ok` o `a riposo` senza anomalie (`bozza-non-inviata`,
+     `turno-non-avviato` o attesa persa). Se `--verify-delivery` esce con 1, lasciare aperta la
+     sessione per la diagnosi, non scrivere nella sessione del ruolo e riportare all'operatore
+     l'esito e le righe del pannello (senza percorsi reali dell'host).
+
+**Rollback**: dal checkout della versione precedente, `setup-supervisor.sh --params <parametri>`
+(che rimette `lib.sh`, `role-wait.sh` e la copia del runbook precedenti) e il pin della versione
+precedente (o `v0.8.0` seguendo la sezione 4 di `#1114`).
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

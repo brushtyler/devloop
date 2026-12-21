@@ -119,12 +119,20 @@ POLL=1
 STREAM_POLL=5
 LOCAL_POLL=60
 SESSION_POLL=2
+# Tempi della consegna tmux (#1121): pausa tra testo letterale e Invio oltre la finestra di
+# paste-burst di Codex, finestra massima di conferma del turno (limitata da DELIVERY_TIMEOUT),
+# intervallo di poll, numero massimo di retry sicuri di Invio su bozza e poll tra retry.
+DELIVER_ENTER_DELAY=0.8
+DELIVER_CONFIRM_TIMEOUT=10
+DELIVER_CONFIRM_POLL=0.2
+DELIVER_ENTER_RETRIES=2
+DELIVER_RETRY_POLLS=5
 # Il riposo più lungo senza segnale della sentinella (#684): un giorno e un'ora, oltre il
 # controllo giornaliero.
 REST_MAX_WAIT=90000
 
 usage() {
-    say "Uso: bash $0 --role supervisor [--params FILE] [--period SECONDI] [--rest] [--deliver stdout|tmux] [--coalesce SECONDI] [--delivery-timeout SECONDI]"
+    say "Uso: bash $0 --role supervisor [--params FILE] [--period SECONDI] [--rest] [--deliver stdout|tmux] [--coalesce SECONDI] [--delivery-timeout SECONDI] [--start-id ID]"
     say
     say '  --role RUOLO      il ruolo che aspetta: supervisor, il solo servito (#991)'
     say '  --period SECONDI  il controllo periodico (default: ROLE_WAIT_PERIOD, 3600)'
@@ -133,6 +141,7 @@ usage() {
     say '  --deliver MODO    stdout (default) o tmux: stacca la sveglia e consegna alla sessione tmux del progetto (#1101)'
     say '  --coalesce SEC    finestra di accorpamento degli eventi ravvicinati (default: 3 con --deliver tmux, 0 con stdout)'
     say '  --delivery-timeout SEC  attesa massima se la sessione tmux è occupata (default: 120)'
+    say "  --start-id ID     identificativo univoco dell'avvio passato da start-role.sh (#1121)"
 }
 
 ROLE=''
@@ -141,6 +150,8 @@ REST=0
 DELIVER=stdout
 COALESCE=''
 DELIVERY_TIMEOUT=120
+EXPLICIT_START_ID=''
+START_ID_GIVEN=0
 DETACHED_READY=''
 TARGET_SESSION_ID=''
 while [ $# -gt 0 ]; do
@@ -177,6 +188,12 @@ while [ $# -gt 0 ]; do
             DELIVERY_TIMEOUT=$2
             shift 2
             ;;
+        --start-id)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            EXPLICIT_START_ID=$2
+            START_ID_GIVEN=1
+            shift 2
+            ;;
         --detached-child)
             [ $# -ge 2 ] || { usage >&2; exit 2; }
             DETACHED_READY=$2
@@ -200,6 +217,10 @@ case $DELIVER in
     stdout | tmux) ;;
     *) printf '%s: --deliver vuole stdout o tmux: %s\n' "$(basename "$0")" "$DELIVER" >&2; exit 2 ;;
 esac
+if [ "$START_ID_GIVEN" = 1 ]; then
+    [[ $EXPLICIT_START_ID =~ ^[A-Za-z0-9._-]+$ ]] && [ "$EXPLICIT_START_ID" != - ] \
+        || { say "--start-id non valido: '$EXPLICIT_START_ID'" >&2; exit 2; }
+fi
 if [ -z "$COALESCE" ]; then
     if [ "$DELIVER" = tmux ]; then COALESCE=3; else COALESCE=0; fi
 fi
@@ -245,12 +266,81 @@ write_heartbeat_file() {
     return 1
 }
 
+ROLE_START_ID=-
+PANE_SESSION=''
+
+# pid_descends_from PID ANCESTOR: vero (0) se PID discende da ANCESTOR nella tabella /proc.
+pid_descends_from() {
+    local cur=$1 ancestor=$2 stat_line='' rest='' ppid='' depth=0
+    [[ $ancestor =~ ^[1-9][0-9]*$ ]] || return 1
+    while [[ $cur =~ ^[1-9][0-9]*$ ]] && [ "$depth" -lt 64 ]; do
+        [ "$cur" = "$ancestor" ] && return 0
+        [ "$cur" -le 1 ] && return 1
+        [ -r "/proc/$cur/stat" ] || return 1
+        stat_line=$(cat "/proc/$cur/stat" 2>/dev/null) || return 1
+        rest=${stat_line##*) }
+        read -r _ ppid _ <<<"$rest"
+        [ "$ppid" != "$cur" ] || return 1
+        cur=$ppid
+        depth=$((depth + 1))
+    done
+    return 1
+}
+
+# resolve_role_identity: risolve l'identificativo dell'avvio (#1098, #1121) e l'eventuale sessione
+# tmux del pannello corrente senza mai permettere a un helper esterno/residuo di appropriarsi
+# dell'identità della nuova sessione:
+# 1. --start-id esplicito (passato da start-role.sh nel comando di risveglio della sessione);
+# 2. DEVLOOP_ROLE_START_ID nell'ambiente ereditato dal processo;
+# 3. solo se il processo è provato dentro =$TARGET_SESSION (via TMUX_PANE o discendenza da
+#    #{pane_pid}), DEVLOOP_ROLE_START_ID dall'ambiente tmux della sessione; altrimenti '-'.
+resolve_role_identity() {
+    local in_target=0 pane_pid='' env_line='' val=''
+    PANE_SESSION=''
+    if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+        PANE_SESSION=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null) || PANE_SESSION=''
+    fi
+    if [ -n "$EXPLICIT_START_ID" ]; then
+        ROLE_START_ID=$EXPLICIT_START_ID
+        return 0
+    fi
+    if [ -n "${DEVLOOP_ROLE_START_ID:-}" ]; then
+        if [[ $DEVLOOP_ROLE_START_ID =~ ^[A-Za-z0-9._-]+$ ]] && [ "$DEVLOOP_ROLE_START_ID" != - ]; then
+            ROLE_START_ID=$DEVLOOP_ROLE_START_ID
+        else
+            ROLE_START_ID=-
+        fi
+        return 0
+    fi
+    if [ "$DETACHED" = 0 ] && command -v tmux >/dev/null 2>&1; then
+        if [ -n "${TMUX_PANE:-}" ]; then
+            [ "$PANE_SESSION" = "$TARGET_SESSION" ] && in_target=1
+        else
+            pane_pid=$(tmux display-message -p -t "=$TARGET_SESSION:" '#{pane_pid}' 2>/dev/null) || pane_pid=''
+            if [ -n "$pane_pid" ] && pid_descends_from "$$" "$pane_pid"; then
+                in_target=1
+            fi
+        fi
+        if [ "$in_target" = 1 ]; then
+            env_line=$(tmux show-environment -t "=$TARGET_SESSION" DEVLOOP_ROLE_START_ID 2>/dev/null) || env_line=''
+            if [[ $env_line == DEVLOOP_ROLE_START_ID=* ]]; then
+                val=${env_line#DEVLOOP_ROLE_START_ID=}
+                if [[ $val =~ ^[A-Za-z0-9._-]+$ ]] && [ "$val" != - ]; then
+                    ROLE_START_ID=$val
+                fi
+            fi
+        fi
+    fi
+}
+
 record_beat_session() {
-    local now=$1 sess=${DEVLOOP_ROLE_SESSION:-$TARGET_SESSION} start_id=${DEVLOOP_ROLE_START_ID:--}
+    local now=$1 sess=${DEVLOOP_ROLE_SESSION:-$TARGET_SESSION} start_id=${ROLE_START_ID:--}
     [[ $sess =~ ^[A-Za-z0-9._-]+$ ]] || sess=$TARGET_SESSION
     [[ $start_id =~ ^[A-Za-z0-9._-]+$ ]] || start_id=-
     write_heartbeat_file "$BEAT_SESSION" "$now $sess $start_id" 2>/dev/null || true
 }
+
+resolve_role_identity
 
 beat() {
     local now
@@ -437,6 +527,9 @@ cleanup_stale_waiter() {
 if [ "$DELIVER" = tmux ] && [ "$DETACHED" = 0 ]; then
     if [ -n "${DEVLOOP_ROLE_SESSION:-}" ] && [ "$DEVLOOP_ROLE_SESSION" != "$TARGET_SESSION" ]; then
         die "isolamento fra progetti: DEVLOOP_ROLE_SESSION è '$DEVLOOP_ROLE_SESSION', ma questo progetto usa '$TARGET_SESSION'"
+    fi
+    if [ -n "$PANE_SESSION" ] && [ "$PANE_SESSION" != "$TARGET_SESSION" ]; then
+        die "isolamento fra progetti: la sessione tmux corrente è '$PANE_SESSION', ma questo progetto usa '$TARGET_SESSION'"
     fi
     command -v tmux >/dev/null 2>&1 || die 'manca tmux: --deliver tmux richiede tmux'
     TARGET_SESSION_ID=$(session_identity) \
@@ -776,16 +869,22 @@ pane_busy_reason() {
 }
 
 format_tmux_prompt() {
-    python3 -I -B - "$OPS_INSTANCE" "$LAST_WAKE" "$1" <<'EOF'
+    local payload=$1 wake_tag=${2:-} start_id=${ROLE_START_ID:--}
+    python3 -I -B - "$OPS_INSTANCE" "$LAST_WAKE" "$payload" "$wake_tag" "$start_id" <<'EOF'
 import re, sys
-instance, path, text = sys.argv[1], sys.argv[2], sys.argv[3]
+instance, path, text, wake_tag, start_id = sys.argv[1:6]
 lines = [re.sub(r'[\x00-\x1f\x7f]+', ' ', line).strip() for line in text.splitlines()]
 lines = [line for line in lines if line]
 summary = ' | '.join(lines)
-if len(summary) > 380:
-    summary = summary[:377] + '...'
-print(f'[devloop-wake progetto={instance}] {summary} (dettaglio: {path}). '
-      'Agisci secondo il runbook e riarma role-wait.sh --role supervisor --deliver tmux.')
+if len(summary) > 360:
+    summary = summary[:357] + '...'
+prefix = f'[devloop-wake progetto={instance}]'
+if wake_tag:
+    prefix = f'{prefix} {wake_tag}'
+rearm = 'role-wait.sh --role supervisor --deliver tmux'
+if start_id and start_id != '-':
+    rearm = f'{rearm} --start-id {start_id}'
+print(f'{prefix} {summary} (dettaglio: {path}). Agisci secondo il runbook e riarma {rearm}.')
 EOF
 }
 
@@ -832,13 +931,67 @@ maintenance_active_or_pending() {
     [ -n "$seen_start" ] && [ "$seen_phase" != finita ]
 }
 
-# check_delivery_interrupts TIPO: ricontrolla sessione, stop dell'operatore, manutenzione e pausa
-# durante l'accorpamento, l'attesa del pannello libero e immediatamente prima dell'invio tmux
-# (#1101). TIPO è normal, period, rest, pause_wake o maintenance. Torna 0 se la consegna può
-# proseguire, 1 se lo stato è stato ripristinato perché la manutenzione è scomparsa fra i due
-# controlli.
+# clear_tmux_draft TAG PROMPT: prova a svuotare una bozza non inviata senza mai inviare Invio né
+# toccare domande interattive o copy-mode (#1121). Aggiorna WAKE_STATUS; torna 0 quando la bozza
+# non è più sul pannello, 1 altrimenti (WAKE_STATUS conserva lo stato rilevato).
+clear_tmux_draft() {
+    local tag=$1 prompt=$2 attempt
+    [ "$WAKE_STATUS" = draft ] || return 0
+    for attempt in 1 2 3; do
+        if [ "$attempt" = 1 ]; then
+            tmux send-keys -t "=$TARGET_SESSION:" C-u 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+        else
+            tmux send-keys -t "=$TARGET_SESSION:" BSpace 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+            tmux send-keys -t "=$TARGET_SESSION:" C-u 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+        fi
+        sleep 0.1
+        inspect_tmux_wake "$tag" "$prompt"
+        case $WAKE_STATUS in
+            draft) ;;
+            accepted | busy:*) return 1 ;;
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# prepare_interrupt_abort TAG PROMPT PAYLOAD STOP_OK: prima di cedere a stop, manutenzione o pausa
+# dopo l'invio del testo letterale (#1121), svuota l'eventuale bozza senza avviare il turno. Con
+# TAG vuoto non fa nulla.
+prepare_interrupt_abort() {
+    local tag=$1 prompt=$2 payload=$3 stop_ok=${4:-0}
+    [ -n "$tag" ] || return 0
+    if clear_tmux_draft "$tag" "$prompt"; then
+        return 0
+    fi
+    case $WAKE_STATUS in
+        accepted)
+            record_delivery_ok tmux "$payload"
+            woke
+            ;;
+        busy:*)
+            [ "$stop_ok" = 1 ] && return 0
+            fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
+            ;;
+        *)
+            [ "$stop_ok" = 1 ] && return 0
+            fail_tmux_delivery 'bozza-non-inviata'
+            ;;
+    esac
+}
+
+# check_delivery_interrupts TIPO [TAG PROMPT PAYLOAD]: ricontrolla sessione, stop dell'operatore,
+# manutenzione e pausa durante l'accorpamento, l'attesa del pannello libero, prima di ogni Invio
+# e durante la conferma (#1101, #1121). TIPO è normal, period, rest, pause_wake o maintenance. Con
+# TAG valorizzato, prima di interrompere una sveglia già incollata nella bozza la svuota senza
+# inviare Invio. Torna 0 se la consegna può proseguire, 1 se lo stato è stato ripristinato perché
+# la manutenzione è scomparsa fra i due controlli, 2 se in pausa è stata scartata la parte
+# ordinaria di una bozza mista (casella + eventi) e va reinviata la sola casella.
 check_delivery_interrupts() {
-    local kind=$1 cur=''
+    local kind=$1 tag=${2:-} prompt=${3:-} payload=${4:-} cur=''
     cur=$(session_identity) || cur=''
     if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
         restore_state
@@ -851,11 +1004,13 @@ check_delivery_interrupts() {
         exit 1
     fi
     if operator_stopped_now; then
+        prepare_interrupt_abort "$tag" "$prompt" "$payload" 1
         restore_state
         release_wait_lock
         exit 0
     fi
     if [ "$kind" != maintenance ] && maintenance_active_or_pending; then
+        prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
         restore_event_state
         if maintenance_check; then
             maintenance_wait
@@ -866,14 +1021,18 @@ check_delivery_interrupts() {
         case $kind in
             normal)
                 if [ -z "$ACCUM_INBOX" ]; then
+                    prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                     restore_state
                     rest_wait
                 elif [ -n "$ACCUM_OTHER" ]; then
+                    prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                     restore_event_state
                     ACCUM_OTHER=''
+                    [ -z "$tag" ] || return 2
                 fi
                 ;;
             period | rest)
+                prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                 restore_state
                 rest_wait
                 ;;
@@ -882,13 +1041,55 @@ check_delivery_interrupts() {
     return 0
 }
 
-# deliver_to_tmux TESTO [TIPO]: consegna TESTO alla sessione tmux del progetto (#1101).
+# fail_tmux_delivery MOTIVO: ripristina lo stato locale, registra delivery-failed, rilascia il
+# lock ed esce con 1 (o con 0 se l'operatore ha fermato il ruolo).
+fail_tmux_delivery() {
+    local reason=$1
+    restore_state
+    if operator_stopped_now; then
+        release_wait_lock
+        exit 0
+    fi
+    record_delivery_failed "$reason"
+    release_wait_lock
+    exit 1
+}
+
+# inspect_tmux_wake TAG [PROMPT]: controlla che la sessione sia ancora la stessa e aperta, non in
+# copy-mode, e imposta WAKE_STATUS con l'esito di ops_pane_wake_status per TAG (#1121). Esce
+# tramite fail_tmux_delivery se la sessione è chiusa, in copy-mode o tmux fallisce.
+WAKE_STATUS=''
+inspect_tmux_wake() {
+    local tag=$1 prompt=${2:-} cur='' in_mode='' pane=''
+    cur=$(session_identity) || cur=''
+    if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
+        fail_tmux_delivery 'sessione-chiusa'
+    fi
+    in_mode=$(tmux display-message -p -t "=$TARGET_SESSION:" '#{pane_in_mode}' 2>/dev/null) \
+        || fail_tmux_delivery 'errore-tmux'
+    if [ "$in_mode" != 0 ]; then
+        fail_tmux_delivery 'sessione-occupata:copy-mode'
+    fi
+    pane=$(tmux capture-pane -p -t "=$TARGET_SESSION:" 2>/dev/null) \
+        || fail_tmux_delivery 'errore-tmux'
+    WAKE_STATUS=$(ops_pane_wake_status "$pane" "$tag" "$prompt") || fail_tmux_delivery 'errore-tmux'
+}
+
+# deliver_to_tmux TESTO [TIPO]: consegna TESTO alla sessione tmux del progetto (#1101, #1121).
 # Se la sessione è occupata aspetta fino a DELIVERY_TIMEOUT secondi (ricontrollando gli stati
 # operativi e accorpando eventuali nuovi eventi normali); ricontrolla gli stati operativi e il
-# pannello anche immediatamente prima dell'invio. Se chiusa o ancora occupata al termine,
-# ripristina lo stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
+# pannello anche immediatamente prima dell'invio, prima di ogni Invio e durante la conferma. Dopo
+# il testo letterale attende oltre la finestra di paste-burst di Codex prima di inviare Invio
+# (solo se non è comparsa una domanda interattiva, copy-mode o pausa/manutenzione/stop), poi
+# conferma dal pannello che il turno abbia davvero accettato la sveglia (ritentando Invio in
+# sicurezza se il messaggio resta nella bozza e svuotando la bozza senza avviare il turno se uno
+# stato operativo impedisce la consegna). Se la CLI non accetta il turno (bozza non inviata, turno
+# non avviato, domanda interattiva o sessione chiusa), non registra delivery-ok, ripristina lo
+# stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
 deliver_to_tmux() {
     local payload=$1 kind=${2:-maintenance} deadline busy prompt tmp prev_payload
+    local wake_tag wake_seq=0 confirm_limit confirm_deadline retries polls_since_enter
+    local last_status rc redeliver
     if [ "$kind" = normal ]; then
         split_events "$payload"
     fi
@@ -900,10 +1101,7 @@ deliver_to_tmux() {
         fi
         if busy=$(pane_busy_reason); then
             if [ "$SECONDS" -ge "$deadline" ]; then
-                restore_state
-                record_delivery_failed "sessione-occupata:$busy"
-                release_wait_lock
-                exit 1
+                fail_tmux_delivery "sessione-occupata:$busy"
             fi
             sleep "$POLL"
             check_delivery_interrupts "$kind" || return 0
@@ -917,12 +1115,14 @@ deliver_to_tmux() {
             fi
             continue
         fi
+        wake_seq=$((wake_seq + 1))
+        wake_tag="wake=$(date +%s)-${RANDOM:-0}-${wake_seq}"
         prev_payload=$payload
-        prompt=$(format_tmux_prompt "$payload")
+        prompt=$(format_tmux_prompt "$payload" "$wake_tag")
         check_delivery_interrupts "$kind" || return 0
         if [ "$kind" = normal ]; then
             payload="${ACCUM_INBOX}${ACCUM_OTHER}"
-            [ "$payload" = "$prev_payload" ] || prompt=$(format_tmux_prompt "$payload")
+            [ "$payload" = "$prev_payload" ] || prompt=$(format_tmux_prompt "$payload" "$wake_tag")
         fi
         if busy=$(pane_busy_reason); then
             continue
@@ -932,16 +1132,75 @@ deliver_to_tmux() {
             chmod 600 "$tmp" 2>/dev/null || true
             printf '%s' "$payload" >"$tmp" && mv -f "$tmp" "$LAST_WAKE" || rm -f "$tmp"
         fi
-        if tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
-            && sleep 0.2 \
-            && tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null; then
-            record_delivery_ok tmux "$payload"
-            woke
+        tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
+            || fail_tmux_delivery 'errore-tmux'
+        sleep "$DELIVER_ENTER_DELAY"
+        inspect_tmux_wake "$wake_tag" "$prompt"
+        case $WAKE_STATUS in
+            accepted)
+                record_delivery_ok tmux "$payload"
+                woke
+                ;;
+            busy:*)
+                fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
+                ;;
+        esac
+        check_delivery_interrupts "$kind" "$wake_tag" "$prompt" "$payload"
+        rc=$?
+        if [ "$rc" = 1 ]; then
+            return 0
+        elif [ "$rc" = 2 ]; then
+            continue
         fi
-        restore_state
-        record_delivery_failed 'errore-tmux'
-        release_wait_lock
-        exit 1
+        tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null \
+            || fail_tmux_delivery 'errore-tmux'
+        confirm_limit=$DELIVER_CONFIRM_TIMEOUT
+        [ "$DELIVERY_TIMEOUT" -lt "$confirm_limit" ] && confirm_limit=$DELIVERY_TIMEOUT
+        confirm_deadline=$((SECONDS + confirm_limit))
+        retries=0
+        polls_since_enter=0
+        last_status=$WAKE_STATUS
+        redeliver=0
+        while :; do
+            sleep "$DELIVER_CONFIRM_POLL"
+            polls_since_enter=$((polls_since_enter + 1))
+            inspect_tmux_wake "$wake_tag" "$prompt"
+            last_status=$WAKE_STATUS
+            case $WAKE_STATUS in
+                accepted)
+                    record_delivery_ok tmux "$payload"
+                    woke
+                    ;;
+                busy:*)
+                    fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
+                    ;;
+            esac
+            check_delivery_interrupts "$kind" "$wake_tag" "$prompt" "$payload"
+            rc=$?
+            if [ "$rc" = 1 ]; then
+                return 0
+            elif [ "$rc" = 2 ]; then
+                redeliver=1
+                break
+            fi
+            if [ "$WAKE_STATUS" = draft ] \
+                && [ "$retries" -lt "$DELIVER_ENTER_RETRIES" ] \
+                && [ "$polls_since_enter" -ge "$DELIVER_RETRY_POLLS" ] \
+                && [ "$SECONDS" -lt "$confirm_deadline" ]; then
+                tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null \
+                    || fail_tmux_delivery 'errore-tmux'
+                retries=$((retries + 1))
+                polls_since_enter=0
+                continue
+            fi
+            if [ "$SECONDS" -ge "$confirm_deadline" ]; then
+                if [ "$last_status" = draft ]; then
+                    fail_tmux_delivery 'bozza-non-inviata'
+                fi
+                fail_tmux_delivery 'turno-non-avviato'
+            fi
+        done
+        [ "$redeliver" = 1 ] && continue
     done
 }
 
@@ -1198,7 +1457,7 @@ maintenance_wait() {
 # altrimenti avvia il figlio staccato con setsid, aspetta il lock e lo stato pronti, e restituisce
 # subito il controllo al turno della CLI.
 detach_and_wait() {
-    local ready child_pid i r_status='' r_rest='' rest_arg=()
+    local ready child_pid i r_status='' r_rest='' rest_arg=() start_id_arg=() child_start_id=''
     # Controllo immediato prima di staccare: eventi già pendenti tornano subito nel turno corrente.
     if maintenance_check; then
         EVENTS=''
@@ -1233,10 +1492,14 @@ detach_and_wait() {
     fi
     ready=$(mktemp "$MINE/.ready-XXXXXX") || die "non scrivo in $MINE"
     [ "$REST" = 0 ] || rest_arg=(--rest)
-    DEVLOOP_ROLE_SESSION=$TARGET_SESSION DEVLOOP_ROLE_START_ID="${DEVLOOP_ROLE_START_ID:-}" setsid "${BASH:-bash}" "$0" \
+    if [ "$ROLE_START_ID" != - ]; then
+        child_start_id=$ROLE_START_ID
+        start_id_arg=(--start-id "$ROLE_START_ID")
+    fi
+    DEVLOOP_ROLE_SESSION=$TARGET_SESSION DEVLOOP_ROLE_START_ID="$child_start_id" setsid "${BASH:-bash}" "$0" \
         --role "$ROLE" --params "$PARAMS_FILE" --period "$PERIOD" \
         --deliver tmux --coalesce "$COALESCE" --delivery-timeout "$DELIVERY_TIMEOUT" \
-        "${rest_arg[@]}" --detached-child "$ready" --session-id "$TARGET_SESSION_ID" \
+        "${rest_arg[@]}" "${start_id_arg[@]}" --detached-child "$ready" --session-id "$TARGET_SESSION_ID" \
         </dev/null >/dev/null 2>>"$WAIT_LOG" &
     child_pid=$!
     for ((i = 0; i < 300; i++)); do
