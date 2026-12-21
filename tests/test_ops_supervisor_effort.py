@@ -570,7 +570,6 @@ exec {q(STAT)} "$@"''')
         self.assertEqual(shared_codex_cfg.read_text(), 'model_reasoning_effort = "medium"\n')
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class StartRoleEffortTests(OpsTestCase):
     """Real ``ops/host/start-role.sh`` + ``ops/lib.sh`` effort launch & ``--check`` (#1117)."""
 
