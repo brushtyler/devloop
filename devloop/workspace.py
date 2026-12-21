@@ -1678,9 +1678,13 @@ class Workspace:
 
     def base_text(self, path):
         """The text of ``path`` on the base branch as last fetched, or None when it has no such
-        file: the ADRs a citation of the integrity check names (#820)."""
-        out = self._git_run('cat-file', 'blob', f'origin/{self.base_branch}:{path}', check=False)
-        return out.stdout if out.returncode == 0 else None
+        file: the ADRs a citation of the integrity check names (#820). Raises WorkspaceError when
+        git cannot read the base branch or the blob (#1112)."""
+        ref = f'origin/{self.base_branch}'
+        entry = self.commit_entry(ref, path)
+        if entry is None or entry[1] != 'blob':
+            return None
+        return self._git('cat-file', 'blob', f'{ref}:{path}')
 
     def base_workflows(self):
         """``{path: text}`` of the GitHub Actions workflows (``.github/workflows/*.yml`` and

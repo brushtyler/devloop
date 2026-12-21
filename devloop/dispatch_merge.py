@@ -39,6 +39,7 @@ from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
                        renamed_note, split_markers, with_record)
 from .mergereserve import collect as collect_merge_reservations
+from .mergereserve import valid_list as valid_merge_reservations
 from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import (FINAL_NOT_RUN, MERGING, label_names, pending_reviewers, touched_by_base,
                        waiver)
@@ -1443,17 +1444,23 @@ class MergeMixin:
         return None
 
     # Explicit operator merge reservations (#1112) --------------------------
-    def _merge_reservations(self, pr, *, reviews=None, issue_comments=None, history=None):
+    def _merge_reservations(self, pr, *, reviews=None, issue_comments=None, history=None,
+                            thread=None):
         """Explicit operator merge reservations on ``pr`` from every already-authorized source
         (#1112): cited ADRs on the base branch, operator ``/devloop approve`` decisions on the
         issue, the authorized issue text, the latest valid readiness check and quorum reviews.
+        When ``thread`` is given and live sources yield none, also honors valid reservations
+        bound into a current dispatcher-signed ``receipt`` for ``pr.head_sha``.
         Returns a list of ``{'source', 'ref', 'reason'}`` dicts, or ``None`` when an authorized
         source cannot be read (caller fails closed)."""
         all_reviews = pr.reviews if reviews is None else reviews
         if not pr.issue:
-            return collect_merge_reservations(
+            found = collect_merge_reservations(
                 issue_number=0, issue_title='', issue_body='', untrusted=True,
                 reviews=all_reviews)
+            if not found and thread is not None:
+                return self._receipt_merge_reservations(thread, pr.head_sha)
+            return found
         try:
             if history is None:
                 history = self.gh.issue_history(pr.issue)
@@ -1468,7 +1475,7 @@ class MergeMixin:
             preflight = self._issue_preflight(pr.issue, comments=issue_comments)
             adr_dir = self.cfg.prompts.adr_dir or ADR_DIR
             base_text = getattr(self.ws, 'base_text', lambda _path: None)
-            return collect_merge_reservations(
+            found = collect_merge_reservations(
                 issue_number=pr.issue,
                 issue_title=history.get('title') or '',
                 issue_body=history.get('body') or '',
@@ -1479,16 +1486,41 @@ class MergeMixin:
                 preflight=preflight,
                 reviews=all_reviews,
             )
+            if found is None:
+                return None
+            if not found and thread is not None:
+                return self._receipt_merge_reservations(thread, pr.head_sha)
+            return found
         except (GitHubError, WorkspaceError) as exc:
             self.log(f'  PR #{pr.number}: explicit merge reservations could not be verified: '
                      f'{exc}')
             return None
+
+    def _redact_merge_reservations(self, reservations):
+        """Redact free-text ``reason`` fields of ``reservations`` with the configured redactor
+        before hashing them into a promotion receipt or recording them in the ledger (#1112)."""
+        redactor = getattr(self.identities, 'redactor', None)
+        if redactor is None or not reservations:
+            return reservations
+        return [dict(r, reason=redactor.redact_text(r['reason'])) for r in reservations]
+
+    def _receipt_merge_reservations(self, thread, head):
+        """Valid ``merge_reservations`` carried by a current dispatcher-signed ``receipt``
+        record for ``head``, if any (#1112)."""
+        found = []
+        for _, rec in self._dispatcher_records(thread, 'receipt'):
+            if rec.get('state') == 'current' and rec.get('head') == head:
+                items = rec.get('merge_reservations')
+                if valid_merge_reservations(items):
+                    found.extend(items)
+        return found
 
     def _record_merge_reserved(self, pr, head, promotion, reservations, *, step, thread=None):
         """Record an explicit operator merge reservation in the dispatcher's ledger (#1112),
         once per ``(head, promotion, step, reservations)``."""
         if self.ledger is None or not reservations:
             return
+        reservations = self._redact_merge_reservations(reservations)
         comments = self.gh.pr_comments(pr.number) if thread is None else thread
         recorded = ledger_collect(comments, self._signed)['events']
         if any(e.get('event') == 'merge_reserved' and e.get('head') == head
@@ -1550,6 +1582,7 @@ class MergeMixin:
         if reservations is None:
             raise GitHubError(f'PR #{pr.number}: explicit merge reservations could not be '
                               'verified')
+        reservations = self._redact_merge_reservations(reservations)
         return pr_receipt.build(
             pr=pr.number, issue=pr.issue, head=policy['head'], promotion=promotion,
             policy=policy, request=on_issue['request'], issue_records=on_issue,
@@ -1808,7 +1841,7 @@ class MergeMixin:
             # Work of this PR restarted after a conclave (#142): the merge stays human.
             return skip(f'its work restarted after the conclave decision {unblocked}: the merge '
                         'is human')
-        reservations = self._merge_reservations(pr)
+        reservations = self._merge_reservations(pr, thread=thread)
         if reservations is None:
             return skip('explicit merge reservations could not be verified')
         if reservations:
@@ -2434,7 +2467,7 @@ class MergeMixin:
         unblocked = self._human_merge(pr)
         if unblocked is not None:
             return refuse(t('conclave_restart', decision=unblocked))
-        reservations = self._merge_reservations(pr)
+        reservations = self._merge_reservations(pr, thread=comments)
         if reservations is None:
             return refuse(t('merge_reserved_unverifiable'))
         if reservations:

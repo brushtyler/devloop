@@ -2442,7 +2442,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     and not operator_held(pr, lb)):
                 pr.merge_mode = self._merge_mode(pr)
                 if pr.merge_mode in MERGING:
-                    reservations = self._merge_reservations(pr)
+                    reservations = self._merge_reservations(pr, thread=thread)
                     if reservations is None:
                         pr.merge_mode = None
                     elif (reservations or trust_policy_parts(pr.reviews)
@@ -5588,7 +5588,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  {lb.needs_operator} is no longer the dispatcher\'s own of an operator '
                      'merge: it stays')
             return
-        if self._operator_merge_reasons(pr):
+        if self._operator_merge_reasons(
+                pr, reservations=self._merge_reservations(pr, thread=comments)):
             self.log(f'  the merge of {pr.head_sha[:12]} stays the operator\'s')
             return
         mode = self._merge_mode(pr)

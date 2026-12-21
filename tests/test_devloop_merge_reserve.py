@@ -1,6 +1,8 @@
 """devloop: explicit operator merge reservations enforced in auto mode (#1112)."""
 
 import dataclasses
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,7 +11,7 @@ from devloop.config import DelegationPolicy, MergePolicy
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubError
 from devloop.ledger import Ledger, collect as ledger_collect
-from devloop.workspace import WorkspaceError
+from devloop.workspace import Workspace, WorkspaceError
 from test_devloop import (BASE, CFG, IMPL, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
                           norm, raw_review, receipt as make_policy_receipt)
 from test_devloop_merge import AUTO, READY, SUPERVISOR, SUPERVISOR_LOGIN, Identities, MergeGH, header, records
@@ -178,6 +180,65 @@ class MergeReserveUnitTests(unittest.TestCase):
         self.assertEqual(
             mergereserve.explicit_reservation('> Merge riservato all\'operatore', skip_quotes=True),
             '')
+
+    def test_markdown_paragraph_continuations_and_inline_step_ids(self):
+        # Soft-wrapped paragraph and list item continuations keep the reservation intact.
+        for text in (
+            'Approvo; il merge è riservato\nall\'operatore.',
+            'Il merge di questa PR è riservato\nall’operatore.',
+            '- Non serve altro\n- Il merge è riservato\n  all\'operatore.',
+        ):
+            with self.subTest(wrapped=text):
+                self.assertTrue(mergereserve.explicit_reservation(text, skip_quotes=True))
+
+        # An inline code span wrapped across lines stays ignored.
+        self.assertEqual(
+            mergereserve.explicit_reservation('Esempio: `merge\ndell\'operatore`.'),
+            '')
+
+        # Backticked step IDs in issue body, issue title, and wrapped ADR prose still match.
+        base_text = {ADR_0010: ADR_0010_TEXT}.get
+        body_bt = mergereserve.adr_reservations(
+            'Grado del lavoro', f'Attua `Q10-5` di `{ADR_0010}` §7.', 1103, (),
+            base_text, 'docs/adr/')
+        self.assertEqual(len(body_bt), 1)
+        self.assertEqual(body_bt[0]['ref'], f'{ADR_0010} (Q10-5)')
+
+        title_bt = mergereserve.adr_reservations(
+            'Grado del lavoro (`Q10-5`)', f'Vedi `{ADR_0010}` §7.', 1103, (),
+            base_text, 'docs/adr/')
+        self.assertEqual(len(title_bt), 1)
+        self.assertEqual(title_bt[0]['ref'], f'{ADR_0010} (Q10-5)')
+
+        wrapped_adr = (
+            '# ADR 0010\n\n'
+            'Passi riservati all\'operatore, fuori dalle PR:\n'
+            'il merge di `Q10-5` e `Q10-6`.\n'
+        )
+        prose_bt = mergereserve.adr_reservations(
+            'Grado del lavoro', f'Attua\n`Q10-5` di `{ADR_0010}` §7.', 1103, (),
+            {ADR_0010: wrapped_adr}.get, 'docs/adr/')
+        self.assertEqual(len(prose_bt), 1)
+        self.assertEqual(prose_bt[0]['ref'], f'{ADR_0010} (Q10-5)')
+
+        # Wrapped incident description referencing another PR still does not self-match.
+        wrapped_incident = mergereserve.collect(
+            issue_number=1112,
+            issue_title='Far rispettare le riserve di merge',
+            issue_body=(f'La PR #1110 attua `Q10-5` di `{ADR_0010}` §7\n'
+                        'e riserva il suo merge all\'operatore.'),
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(wrapped_incident, [])
+
+        # Unreadable ADR (base_text returns None) propagates None (unverifiable, fail-closed).
+        self.assertIsNone(mergereserve.adr_reservations(
+            'Grado del lavoro', f'Attua `Q10-5` di `{ADR_0010}` §7.', 1103, (),
+            lambda _path: None, 'docs/adr/'))
+        self.assertIsNone(mergereserve.collect(
+            issue_number=1103,
+            issue_title='Grado del lavoro',
+            issue_body=f'Attua `Q10-5` di `{ADR_0010}` §7.',
+            base_text=lambda _path: None, adr_dir='docs/adr/'))
 
     def test_adr_reservations_scopes_by_step_id_and_issue_number(self):
         base_text = {ADR_0010: ADR_0010_TEXT}.get
@@ -355,6 +416,34 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         self.assertEqual(actions2, [])
         self.assertIn('agent:needs-operator', gh.labels[100])
 
+    def test_markdown_wrapped_approve_and_backticked_step_block_auto_merge(self):
+        # 1. Soft-wrapped /devloop approve blocks auto-merge.
+        approve = {
+            'author': {'login': 'brushtyler'},
+            'body': '/devloop approve Approvo; il merge è riservato\nall\'operatore.',
+            'created_at': '2026-11-13T10:01:00Z',
+            'updated_at': '2026-11-13T10:01:00Z',
+        }
+        gh = ReserveGH(issue_comments=[approve])
+        d = Dispatcher(AUTO, gh, FakeWS(), FakeRunner(), log=lambda _: None,
+                       identities=Identities(gh), ledger=Ledger(gh))
+        actions = d.tick()
+        self.assertEqual(gh.merged, [])
+        self.assertEqual([a.kind for a in actions], ['operator_merge'])
+
+        # 2. Backticked step ID in body (with step-less title) detects ADR reservation and blocks.
+        gh2 = ReserveGH(
+            issue_title='Grado del lavoro',
+            issue_body=f'Attua `Q10-5` di `{ADR_0010}` §7.',
+        )
+        ws2 = FakeWS()
+        ws2.base_texts = {ADR_0010: ADR_0010_TEXT}
+        d2 = Dispatcher(AUTO, gh2, ws2, FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh2), ledger=Ledger(gh2))
+        actions2 = d2.tick()
+        self.assertEqual(gh2.merged, [])
+        self.assertEqual([a.kind for a in actions2], ['operator_merge'])
+
     def test_preflight_reservation_blocks_auto_merge(self):
         pf_record = {
             'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'none',
@@ -478,6 +567,70 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         self.assertEqual(gh3.merged, [])
         self.assertIn('non verificabile', d3._operator_merge_reasons(p3))
 
+        # 4. base_text returning None during final _do_merge re-check (both with an existing
+        # receipt carrying merge_reservations and without one) -> fail closed, never merges.
+        gh4 = ReserveGH(
+            issue_title='ADR 0010 Q10-5: grado del lavoro',
+            issue_body=f'Attua Q10-5 di `{ADR_0010}` §7.',
+        )
+        ws4 = FakeWS()
+        ws4.base_texts = {ADR_0010: ADR_0010_TEXT}
+        logs4 = []
+        d4 = Dispatcher(AUTO, gh4, ws4, FakeRunner(), log=logs4.append,
+                        identities=Identities(gh4), ledger=Ledger(gh4))
+        gh4.labels[100] = {'agent:review'}
+        p4_rev = d4.snapshot().prs[0]
+        d4._promote(p4_rev, review.current_round(p4_rev.reviews))
+        ((_, rec4),) = gh4.pr_receipts()
+        self.assertTrue(rec4.get('merge_reservations'))
+        p4 = d4.snapshot().prs[0]
+        self.assertEqual(p4.merge_mode, 'off')
+        # Now base_text returns None for the cited ADR: _do_merge must still refuse to merge.
+        ws4.base_texts = {}
+        self.assertIsNone(d4.snapshot().prs[0].merge_mode)
+        d4._do_merge(p4)
+        self.assertEqual(gh4.merged, [])
+        self.assertTrue(any('could not be verified' in line for line in logs4))
+
+        # Even if the ADR text later returns without reservation, the current receipt for the
+        # same head still holds its bound merge_reservations in _do_merge.
+        ws4.base_texts = {ADR_0010: '# ADR 0010\n'}
+        d4._do_merge(p4)
+        self.assertEqual(gh4.merged, [])
+
+    def test_workspace_base_text_distinguishes_absent_file_from_git_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs' / 'adr').mkdir(parents=True)
+            (root / ADR_0010).write_text(ADR_0010_TEXT, encoding='utf-8')
+            for args in (
+                ('init', '-q', '-b', 'main'),
+                ('add', '-A'),
+                ('commit', '-q', '-m', 'base'),
+                ('update-ref', 'refs/remotes/origin/main', 'HEAD'),
+            ):
+                subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@x', *args],
+                               cwd=tmp, check=True, capture_output=True)
+            ws = Workspace(tmp, '.state', 'main')
+            self.assertEqual(ws.base_text(ADR_0010), ADR_0010_TEXT)
+            # File genuinely absent on a readable origin/main -> None.
+            self.assertIsNone(ws.base_text('docs/adr/0099-absent.md'))
+            # Missing origin/<base_branch> -> WorkspaceError (never silently None).
+            missing_ref_ws = Workspace(tmp, '.state', 'nonexistent')
+            with self.assertRaises(WorkspaceError):
+                missing_ref_ws.base_text(ADR_0010)
+            # Non-zero git cat-file on a present blob -> WorkspaceError.
+            real_run = subprocess.run
+
+            def failing_cat_file(cmd, *a, **kw):
+                if cmd[:2] == ['git', 'cat-file']:
+                    return subprocess.CompletedProcess(cmd, 128, '', 'fatal: corrupt object')
+                return real_run(cmd, *a, **kw)
+
+            broken_ws = Workspace(tmp, '.state', 'main', run=failing_cat_file)
+            with self.assertRaises(WorkspaceError):
+                broken_ws.base_text(ADR_0010)
+
     def test_redaction_cleans_host_details_in_merge_reserved_reason_and_ledger(self):
         redactor = redact.Redactor([('STATE_DIR', '/srv/real-state')])
         review_rec = norm(raw_review(merge_reserved=True,
@@ -507,6 +660,46 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         self.assertNotIn('/srv/real-state', cleaned_ledger)
         self.assertIn('$STATE_DIR',
                       markdown.read_marker(cleaned_ledger, 'ledger')['reservations'][0]['reason'])
+
+        # Full promotion receipt: dispatcher redacts merge_reservations before computing digest,
+        # so both visible text and decoded receipt marker carry $STATE_DIR without host details.
+        approve = {
+            'author': {'login': 'brushtyler'},
+            'body': ('/devloop approve Approvo; merge riservato all\'operatore '
+                     'per /srv/real-state/task.'),
+            'created_at': '2026-11-13T10:01:00Z',
+            'updated_at': '2026-11-13T10:01:00Z',
+        }
+        gh = ReserveGH(issue_comments=[approve])
+        gh.labels[100] = {'agent:review'}
+        ids = Identities(gh)
+        ids.redactor = redactor
+        d = Dispatcher(AUTO, gh, FakeWS(), FakeRunner(), log=lambda _: None,
+                       identities=ids, ledger=Ledger(gh))
+        p = d.snapshot().prs[0]
+        d._promote(p, review.current_round(p.reviews))
+        ((comment, rec),) = gh.pr_receipts()
+        self.assertNotIn('/srv/real-state', comment['body'])
+        self.assertIn('$STATE_DIR/task', comment['body'])
+        self.assertNotIn('/srv/real-state', rec['merge_reservations'][0]['reason'])
+        self.assertIn('$STATE_DIR/task', rec['merge_reservations'][0]['reason'])
+        # Passing the already-redacted receipt through Redactor.redact leaves its marker intact.
+        self.assertEqual(
+            markdown.split_markers(redactor.redact(comment['body']))[1],
+            markdown.split_markers(comment['body'])[1],
+        )
+
+        # Defense in depth: a receipt marker carrying unredacted host details in digest-bound
+        # merge_reservations is refused with BoundTextChanged instead of leaking them.
+        gh_raw = ReserveGH(issue_comments=[approve])
+        gh_raw.labels[100] = {'agent:review'}
+        d_raw = Dispatcher(AUTO, gh_raw, FakeWS(), FakeRunner(), log=lambda _: None,
+                           identities=Identities(gh_raw), ledger=Ledger(gh_raw))
+        p_raw = d_raw.snapshot().prs[0]
+        d_raw._promote(p_raw, review.current_round(p_raw.reviews))
+        ((raw_comment, _),) = gh_raw.pr_receipts()
+        with self.assertRaises(redact.BoundTextChanged):
+            redactor.redact(raw_comment['body'])
 
 
 if __name__ == '__main__':

@@ -61,12 +61,18 @@ _STEP_ID = re.compile(r'\b([A-Z][A-Z0-9]{0,3}-\d+[a-z]?)\b')
 # none; never matches a sentence describing another PR (e.g. "La PR #1110 attua Q10-5").
 _BODY_STEP = re.compile(
     r'\b(?:attua|implementa|esegue|copre|passo|step|implements|covers)\s+'
-    r'(?:il\s+passo\s+|the\s+step\s+)?([A-Z][A-Z0-9]{0,3}-\d+[a-z]?)\b',
+    r'(?:il\s+passo\s+|the\s+step\s+)?[*_]*([A-Z][A-Z0-9]{0,3}-\d+[a-z]?)\b',
     re.IGNORECASE,
 )
 _OTHER_PR = re.compile(r'\b(?:PR|pull\s+request)\s*#\d+\b', re.IGNORECASE)
 _INLINE_CODE = re.compile(r'(`+)(?:(?!\1).)+\1')
-_CLAUSE_SPLIT = re.compile(r'[.!?;:\n]+')
+_INLINE_STEP = re.compile(r'^(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)$')
+_HEADING_LINE = re.compile(r' {0,3}#{1,6}(?:[ \t]|$)')
+_LIST_ITEM = re.compile(r'[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+')
+_THEMATIC_BREAK = re.compile(r' {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
+_TABLE_ROW = re.compile(r'^\s*\|.*\|\s*$')
+_CLAUSE_SPLIT = re.compile(r'(?:[.!?]+(?=\s|$)|[;:\n]+)')
+_SENTENCE_SPLIT = re.compile(r'[.!?]+(?=\s|$)')
 _TABLE_SEP = re.compile(r'^:?-{2,}:?$')
 
 # Positive explicit operator merge reservation phrases (Italian and English).
@@ -120,8 +126,8 @@ _RESERVED_OPERATOR = re.compile(
 )
 _MERGE_STEP_LIST = re.compile(
     r'\bmerge\s+(?:di|del|della|of)\s+'
-    r'((?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)'
-    r'(?:\s*(?:,|e|ed|and)\s*(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+))*)',
+    r'([*_]*(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)[*_]*'
+    r'(?:\s*(?:,|e|ed|and)\s*[*_]*(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)[*_]*)*)',
     re.IGNORECASE,
 )
 
@@ -133,10 +139,22 @@ def _trim(text, limit=MAX_REASON):
     return clean[:limit].rstrip() + ' […]'
 
 
-def _unquoted_lines(text, *, skip_quotes=False):
-    """Yield lines of ``text`` outside fenced code blocks (and, with ``skip_quotes``, outside
-    Markdown blockquotes)."""
+def _paragraphs(text, *, skip_quotes=False):
+    """Yield Markdown blocks from ``text`` outside fenced code blocks (and, with
+    ``skip_quotes``, outside blockquotes), joining soft-wrapped continuation lines of the
+    same paragraph or list item into one line while keeping headings, table rows, thematic
+    breaks and separate list items apart."""
     fence = ''
+    current = []
+    in_quote = False
+
+    def flush():
+        nonlocal current, in_quote
+        if current:
+            yield ' '.join(current)
+            current = []
+        in_quote = False
+
     for line in (text or '').splitlines():
         if fence:
             closing = line.strip()
@@ -145,18 +163,55 @@ def _unquoted_lines(text, *, skip_quotes=False):
             continue
         opening = _FENCE_OPEN.match(line)
         if opening:
+            yield from flush()
             fence = opening.group(1)
             continue
-        if skip_quotes and line.lstrip().startswith('>'):
+        stripped = line.strip()
+        if not stripped:
+            yield from flush()
             continue
-        yield line
+        if stripped.startswith('>'):
+            if skip_quotes:
+                yield from flush()
+                continue
+            inner = stripped.lstrip('>').strip()
+            if not inner:
+                yield from flush()
+                continue
+            if not in_quote or _LIST_ITEM.match(inner):
+                yield from flush()
+                in_quote = True
+            current.append(inner)
+            continue
+        if in_quote:
+            yield from flush()
+        if (_HEADING_LINE.match(line) or _THEMATIC_BREAK.match(line)
+                or _TABLE_ROW.match(line)):
+            yield from flush()
+            yield stripped
+            continue
+        if _LIST_ITEM.match(line):
+            yield from flush()
+            current = [stripped]
+            continue
+        current.append(stripped)
+    yield from flush()
 
 
-def _strip_code(text, *, skip_quotes=False):
-    """Remove fenced code blocks (CommonMark fence rules, as ``context.decided_sections``) and
-    inline code spans from ``text``. With ``skip_quotes``, also drop Markdown blockquotes."""
-    return '\n'.join(_INLINE_CODE.sub(' ', line)
-                     for line in _unquoted_lines(text, skip_quotes=skip_quotes))
+def _strip_inline_code(text, *, keep_steps=False):
+    """Remove inline code spans from ``text``. With ``keep_steps``, preserve inline code
+    spans that contain only an ADR step identifier (e.g. `` `Q10-5` ``) or ``#<issue>``."""
+    if not keep_steps:
+        return _INLINE_CODE.sub(' ', text)
+
+    def repl(match):
+        fence = match.group(1)
+        inner = match.group(0)[len(fence):-len(fence)].strip()
+        if _INLINE_STEP.fullmatch(inner):
+            return f' {inner} '
+        return ' '
+
+    return _INLINE_CODE.sub(repl, text)
 
 
 def _negated(clause, match):
@@ -167,10 +222,7 @@ def _negated(clause, match):
     return bool(_NEGATION.search(local_before) or _NEGATION.search(match.group(0)))
 
 
-def explicit_reservation(text, *, skip_quotes=False):
-    """The first non-negated explicit operator merge reservation found in ``text``, as a trimmed
-    string, or ``''`` when none is present. Code blocks and inline code spans are ignored."""
-    cleaned = _strip_code(text, skip_quotes=skip_quotes)
+def _explicit_in_cleaned(cleaned):
     for raw_clause in _CLAUSE_SPLIT.split(cleaned):
         clause = ' '.join(raw_clause.split())
         if not clause:
@@ -182,19 +234,31 @@ def explicit_reservation(text, *, skip_quotes=False):
     return ''
 
 
+def explicit_reservation(text, *, skip_quotes=False):
+    """The first non-negated explicit operator merge reservation found in ``text``, as a trimmed
+    string, or ``''`` when none is present. Soft-wrapped paragraph continuations are joined;
+    code blocks and inline code spans are ignored."""
+    for para in _paragraphs(text, skip_quotes=skip_quotes):
+        reason = _explicit_in_cleaned(_strip_inline_code(para))
+        if reason:
+            return reason
+    return ''
+
+
 def _target_steps(issue_title, issue_body):
     """The ADR step identifiers targeted by this issue (e.g. ``('Q10-5',)``). Prefers IDs in
     ``issue_title`` so dependency references in the body (e.g. ``Dipende da Q10-1``) never
     inherit another step's reservation."""
-    title_clean = _strip_code(issue_title or '')
+    title_clean = _strip_inline_code(issue_title or '', keep_steps=True)
     in_title = list(dict.fromkeys(_STEP_ID.findall(title_clean)))
     if in_title:
         return tuple(in_title)
     found = []
-    for line in _strip_code(issue_body or '', skip_quotes=True).splitlines():
-        if _OTHER_PR.search(line):
+    for para in _paragraphs(issue_body or '', skip_quotes=True):
+        clean = _strip_inline_code(para, keep_steps=True)
+        if _OTHER_PR.search(clean):
             continue
-        for m in _BODY_STEP.finditer(line):
+        for m in _BODY_STEP.finditer(clean):
             step = m.group(1).upper()
             if step not in found:
                 found.append(step)
@@ -230,8 +294,8 @@ def _match_target(text, step_ids, issue_tag):
 def _adr_matches(path, text, step_ids, issue_tag):
     """Matches for ``step_ids`` or ``issue_tag`` inside the ADR ``text`` at ``path``."""
     found, seen_refs = [], set()
-    for line in _unquoted_lines(text):
-        cells = _table_cells(line)
+    for block in _paragraphs(text):
+        cells = _table_cells(block)
         if cells is not None:
             matched = _match_target(cells[0], step_ids, issue_tag)
             if not matched:
@@ -249,30 +313,35 @@ def _adr_matches(path, text, step_ids, issue_tag):
             continue
         if not (step_ids or issue_tag):
             continue
-        # Step-specific prose line, e.g. "Passi riservati all'operatore: ... il merge di Q10-5 e
-        # Q10-6, ..." or "Il merge di Q10-1, Q10-5 e Q10-6 è riservato all'operatore."
-        clean_line = _INLINE_CODE.sub(' ', line)
-        if not _RESERVED_OPERATOR.search(clean_line):
-            continue
-        for list_match in _MERGE_STEP_LIST.finditer(clean_line):
-            if _negated(clean_line, list_match):
+        # Step-specific prose paragraph, e.g. "Passi riservati all'operatore: ... il merge di
+        # Q10-5 e Q10-6, ..." or "Il merge di `Q10-5` e `Q10-6` è riservato all'operatore."
+        clean_block = _strip_inline_code(block, keep_steps=True)
+        for sentence in _SENTENCE_SPLIT.split(clean_block):
+            if not _RESERVED_OPERATOR.search(sentence):
                 continue
-            listed = [item.strip() for item in re.split(r'\s*(?:,|e|ed|and)\s*',
-                                                        list_match.group(1), flags=re.IGNORECASE)
-                      if item.strip()]
-            listed_upper = {item.upper() for item in listed}
-            for target in (*step_ids, *((issue_tag,) if issue_tag else ())):
-                if target.upper() in listed_upper:
-                    ref = f'{path} ({target})'
-                    if ref not in seen_refs:
-                        seen_refs.add(ref)
-                        found.append({'source': 'adr', 'ref': ref, 'reason': _trim(line)})
+            for list_match in _MERGE_STEP_LIST.finditer(sentence):
+                if _negated(sentence, list_match):
+                    continue
+                listed = [item.strip('*_ ')
+                          for item in re.split(r'\s*(?:,|e|ed|and)\s*',
+                                               list_match.group(1), flags=re.IGNORECASE)
+                          if item.strip('*_ ')]
+                listed_upper = {item.upper() for item in listed}
+                for target in (*step_ids, *((issue_tag,) if issue_tag else ())):
+                    if target.upper() in listed_upper:
+                        ref = f'{path} ({target})'
+                        if ref not in seen_refs:
+                            seen_refs.add(ref)
+                            found.append({'source': 'adr', 'ref': ref,
+                                          'reason': _trim(sentence)})
     return found
 
 
 def adr_reservations(issue_title, issue_body, issue_number, decisions, base_text, adr_dir):
     """Explicit operator merge reservations in ADRs under ``adr_dir`` on the base branch
-    (``base_text``) cited by the issue or its operator ``/devloop approve`` decisions."""
+    (``base_text``) cited by the issue or its operator ``/devloop approve`` decisions.
+    Returns ``None`` (unverifiable, fail-closed) when a cited ADR cannot be read from the
+    base branch (``base_text(path) is None``)."""
     if not adr_dir:
         return []
     combined = '\n'.join([
@@ -290,6 +359,8 @@ def adr_reservations(issue_title, issue_body, issue_number, decisions, base_text
     found = []
     for path in paths:
         text = base_text(path)
+        if text is None:
+            return None
         if text:
             found.extend(_adr_matches(path, text, step_ids, issue_tag))
     return found
@@ -316,17 +387,17 @@ def approve_reservations(decisions):
 
 def issue_reservations(issue_number, title, body, *, untrusted=False):
     """Explicit operator merge reservations in the issue's own title or body, when authorized
-    (``not untrusted``). Sentences attributing a reservation to another PR (``PR #<n>``) are
+    (``not untrusted``). Paragraphs attributing a reservation to another PR (``PR #<n>``) are
     ignored so incident descriptions do not falsely self-match."""
     if untrusted:
         return []
     ref = f'issue #{issue_number}' if issue_number else 'issue'
     for text in (title or '', body or ''):
-        cleaned = _strip_code(text, skip_quotes=True)
-        for line in cleaned.splitlines():
-            if _OTHER_PR.search(line):
+        for para in _paragraphs(text, skip_quotes=True):
+            cleaned = _strip_inline_code(para)
+            if _OTHER_PR.search(cleaned):
                 continue
-            reason = explicit_reservation(line)
+            reason = _explicit_in_cleaned(cleaned)
             if reason:
                 return [{'source': 'issue', 'ref': ref, 'reason': reason}]
     return []
@@ -354,11 +425,14 @@ def review_reservations(reviews):
 def collect(*, issue_number, issue_title, issue_body, untrusted=False, decisions=(),
             base_text=None, adr_dir='', preflight=None, reviews=()):
     """Collect and deduplicate explicit operator merge reservations across every authorized
-    source."""
+    source. Returns ``None`` (fail-closed) when a cited ADR cannot be read."""
     all_items = []
     if base_text is not None and adr_dir:
-        all_items.extend(adr_reservations(
-            issue_title, issue_body, issue_number, decisions, base_text, adr_dir))
+        adr_items = adr_reservations(
+            issue_title, issue_body, issue_number, decisions, base_text, adr_dir)
+        if adr_items is None:
+            return None
+        all_items.extend(adr_items)
     all_items.extend(approve_reservations(decisions))
     all_items.extend(issue_reservations(issue_number, issue_title, issue_body,
                                         untrusted=untrusted))

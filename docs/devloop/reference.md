@@ -2876,7 +2876,10 @@ approval of the diff (`verdict: "approve"`) separate from automatic merge author
 - **Prompts and redaction:** `devloop/prompts/preflight.md` and `devloop/prompts/review.md`
   instruct agents to populate `merge_reserved` and `merge_reserved_reason` instead of relying
   on free prose; `devloop/redact.py` redacts `merge_reserved_reason` in `review` and `preflight`
-  markers and `reservations.*.reason` in `ledger` markers.
+  markers and `reservations.*.reason` in `ledger` markers, while the dispatcher redacts
+  `merge_reservations.*.reason` before computing the promotion receipt's digest and
+  `redact.BOUND_FIELDS['receipt']` refuses to publish a `receipt` marker whose digest-bound
+  reasons still contain host details.
 
 ### Author and reviewer independence
 

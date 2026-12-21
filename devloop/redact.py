@@ -147,7 +147,10 @@ TEXT_FIELDS = {
                  'substitute.why', 'substitute.refused.*.why'),
 }
 # The free texts bound by a hash that other records and commands cite: never rewritten.
-BOUND_FIELDS = {'conclave': ('proposal.resolution',)}
+BOUND_FIELDS = {
+    'conclave': ('proposal.resolution',),
+    'receipt': ('merge_reservations.*.reason',),
+}
 
 
 class BoundTextChanged(GitHubError):
