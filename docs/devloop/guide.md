@@ -1948,7 +1948,13 @@ work after a [conclave](#after-a-unanimous-decision) (#142), a reviewer who said
 touches the [trust policy](#changes-to-the-trust-policy) (#434) and whose `trust_policy` a
 later approval did not clear (#461), with the parts each such reviewer named, or
 [actions of the operator](#operator-steps) that the PR declares and no trusted user confirmed
-(#762); these last two reasons are stated with `[merge] mode = "off"` too. The comment
+(#762), or an **explicit operator merge reservation** from an already-authorized source (#1112:
+a cited ADR on `main` reserving the issue's step or `#<issue>`, an operator `/devloop approve`
+on the issue, the authorized issue text, the readiness check or a quorum review); these last
+three reasons are stated with `[merge] mode = "off"` too. Technical approval of the diff
+(`verdict: "approve"`) does not authorize automatic merge when such a reservation holds, and
+the reservation stays in force across base realignments and receipt regenerations (and refuses
+[delegated merge](#delegated-merge) too). The comment
 carries a `notice` marker of event `operator_merge` with the head, how many `labeled` events of
 the label came before, and the promotion it belongs to (how many promotions the PR's policy
 records count). There is one comment per head: a head promoted again, after its CI ran again
@@ -1984,8 +1990,10 @@ adding a section ("The merge passed to devloop", "Il merge passa a devloop") wit
 that now lets it merge; the comment's record gets `released`. Then the merge is the normal one,
 on a later tick, with every merge directive checked again. While a reason is left (merge off, a
 level `off`, operator-only paths, the restart after a conclave, a reviewer's `trust_policy`,
+an explicit operator merge reservation,
 actions of the operator not confirmed), the label stays, and with it the operator's queue and
-the supervisor's delegated merge, which actions of the operator not confirmed refuse too. A label that is not the dispatcher's (an escalation, an agent, a
+the supervisor's delegated merge, which actions of the operator not confirmed and explicit
+merge reservations refuse too. A label that is not the dispatcher's (an escalation, an agent, a
 person) is never removed. If a reason comes back later on the same head, the dispatcher edits
 the comment again and adds the label back.
 

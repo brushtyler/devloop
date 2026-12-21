@@ -281,6 +281,9 @@ from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devlo
                        render_cycle, render_escalation, render_operator_merge,
                        render_prerequisite,
                        render_operator_release, resume_text)
+from .mergereserve import format_lines as merge_reserve_lines
+
+_UNSET = object()
 from .activity import iso, restart_line
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
 from .operatorstep import origin as operator_step_origin
@@ -2438,13 +2441,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             if (self.cfg.merge.enabled() and pr.meta and lb.ready_to_merge in pr.labels
                     and not operator_held(pr, lb)):
                 pr.merge_mode = self._merge_mode(pr)
-                if pr.merge_mode in MERGING and (trust_policy_parts(pr.reviews)
-                                                 or pr.operator_step_pending
-                                                 or self._human_merge(pr) is not None):
-                    # Work of this PR restarted after a conclave (#142), a reviewer said it
-                    # touches the trust policy (#434), or it declares actions of the operator
-                    # not confirmed yet (#762): the merge is human.
-                    pr.merge_mode = 'off'
+                if pr.merge_mode in MERGING:
+                    reservations = self._merge_reservations(pr, thread=thread)
+                    if reservations is None:
+                        pr.merge_mode = None
+                    elif (reservations or trust_policy_parts(pr.reviews)
+                          or pr.operator_step_pending
+                          or self._human_merge(pr) is not None):
+                        # Work of this PR restarted after a conclave (#142), a reviewer said it
+                        # touches the trust policy (#434), it declares actions of the operator
+                        # not confirmed yet (#762), or an authorized source explicitly reserves
+                        # its merge to the operator (#1112): the merge is human.
+                        pr.merge_mode = 'off'
             if pr.meta:
                 pr.attempt_problem = self._attempt_problem(pr.number, pr.issue,
                                                            pr.meta.get('attempt'))
@@ -5539,7 +5547,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if lb.ready_to_merge not in labels or operator_blocked(labels, lb):
             self.log('  labels changed: ' + ', '.join(sorted(labels)))
             return
-        reasons = self._operator_merge_reasons(pr)
+        reservations = self._merge_reservations(pr)
+        reasons = self._operator_merge_reasons(pr, reservations=reservations)
         if not reasons:
             return
         labeled = len(self._operator_labelers(pr.number))
@@ -5551,6 +5560,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         else:
             self.gh.edit_comment(pr.operator_notice, body)
             self.log(f'  promoted again: updated the notice of {pr.head_sha[:12]}')
+        if reservations:
+            self._record_merge_reserved(pr, pr.head_sha, pr.promotions, reservations,
+                                        step='operator_merge')
         self.gh.edit_labels(pr.number, add=[lb.needs_operator])
         self.log(f'  the merge of {pr.head_sha[:12]} is the operator\'s')
 
@@ -5576,7 +5588,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  {lb.needs_operator} is no longer the dispatcher\'s own of an operator '
                      'merge: it stays')
             return
-        if self._operator_merge_reasons(pr):
+        if self._operator_merge_reasons(
+                pr, reservations=self._merge_reservations(pr, thread=comments)):
             self.log(f'  the merge of {pr.head_sha[:12]} stays the operator\'s')
             return
         mode = self._merge_mode(pr)
@@ -5592,14 +5605,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  f'{pr.head_sha[:12]} to the operator; {lb.needs_operator} removed, the merge '
                  'passes to devloop')
 
-    def _operator_merge_reasons(self, pr):
+    def _operator_merge_reasons(self, pr, reservations=_UNSET):
         """Why devloop does not merge the ready ``pr`` (#248), as Markdown lines: ``[merge]``
         off, a level ``off`` in ``[merge.levels]``, the operator-only paths its diff touches,
         the trust policy its reviewers say it touches (#434), with the parts they name, the
-        actions of the operator it declares and no one confirmed yet (#762).
+        actions of the operator it declares and no one confirmed yet (#762), or an explicit
+        operator merge reservation from an authorized source (#1112).
         ``''`` (logged) when the head moved or devloop may merge it."""
         merge, t = self.cfg.merge, TEXTS.texts(self.cfg.language)
         trust = _trust_policy_lines(t, trust_policy_parts(pr.reviews))
+        if reservations is _UNSET:
+            reservations = self._merge_reservations(pr)
+        trust.extend(merge_reserve_lines(reservations, self.cfg.language))
         if pr.operator_step_pending:
             # The declaration in force, and where it comes from (#875): that of the latest fix
             # that carries one, not the description's.

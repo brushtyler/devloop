@@ -133,6 +133,17 @@ permissions, credentials, tokens, sandboxing, untrusted input handling, access c
 cryptography, secrets or vulnerabilities); otherwise `false`. When `security` is `true` or
 `trust_policy` is other than `none`, devloop enforces at least `normal` regardless of `grade`.
 
+## Operator merge reservation
+
+Check whether an authorized source of the issue ({{?adr_dir:an ADR under `$adr_dir` on
+`$base_branch` cited by the issue, }}an operator `/devloop approve` listed below, or the
+authorized issue text) explicitly reserves the merge of this issue or of its step to the
+operator. When it does, set `merge_reserved: true` and cite the source in
+`merge_reserved_reason`; otherwise set `merge_reserved: false` and `merge_reserved_reason: ""`.
+An explicit merge reservation is never a readiness gap and does not make `ready` false:
+implementation and review proceed as usual, and devloop enforces the reservation at promotion
+and merge even in `auto` and `strict` modes.
+
 ## Trust policy
 
 The operator decides a change to the trust policy on the issue, before anyone implements it, not
@@ -175,9 +186,13 @@ question to the operator and your `trust_policy_reason`, so do not list that gap
 - `grade`: `small`, `normal` or `large`, as above.
 - `grade_reason`: concise reason for the chosen `grade`.
 - `security`: `true` if the issue has security implications, otherwise `false`.
+- `merge_reserved`: `true` if an authorized source explicitly reserves the merge to the
+  operator, otherwise `false`.
+- `merge_reserved_reason`: concise citation of the source reserving the merge, or `""`.
 
 Write `description`, `proposed_default`, `split`, `trust_policy_reason`, `references` and
-`grade_reason` in $language.
+`grade_reason` in $language. Write `merge_reserved_reason` in $language when `merge_reserved`
+is `true`.
 
 ## Issue #$issue_number: $issue_title
 

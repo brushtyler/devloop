@@ -118,12 +118,12 @@ _GAP = ('description', 'proposed_default')
 _CONTRIBUTION = ('missing', 'reserved_reason', 'operator_question', 'options.*')
 # Of a ledger turn, verification or event, alone or as a section of a register (#325, #355).
 _LEDGER = ('error', 'last_command', 'denied_command', 'command', 'reason',
-           'grade.reasons.*.reason')
+           'grade.reasons.*.reason', 'reservations.*.reason')
 # Of the record of a write: the PR, a fix, a sync.
 _WRITE = ('acceptance_map.*.reason', 'host_step', 'operator_step', 'skipped_models.*.reason',
           'grade.reasons.*.reason')
 TEXT_FIELDS = {
-    'review': ('summary', 'human_reason', 'note', 'checks_performed.*',
+    'review': ('summary', 'human_reason', 'merge_reserved_reason', 'note', 'checks_performed.*',
                *(f'{group}.*.{field}' for group in ('blocking_findings', 'non_blocking_findings')
                  for field in _FINDING),
                'previous_findings.*.note', 'skipped_models.*.reason'),
@@ -131,8 +131,8 @@ TEXT_FIELDS = {
             *_WRITE),
     'pr': _WRITE,
     'sync': _WRITE,
-    'preflight': ('split', 'trust_policy_reason', 'references.*', 'grade_reason',
-                  *(f'gaps.*.{field}' for field in _GAP)),
+    'preflight': ('split', 'trust_policy_reason', 'merge_reserved_reason', 'references.*',
+                  'grade_reason', *(f'gaps.*.{field}' for field in _GAP)),
     'notice': ('reason',),
     'ledger': (*_LEDGER, *(f'records.*.{field}' for field in _LEDGER)),
     'hold': ('reason',),
@@ -147,7 +147,10 @@ TEXT_FIELDS = {
                  'substitute.why', 'substitute.refused.*.why'),
 }
 # The free texts bound by a hash that other records and commands cite: never rewritten.
-BOUND_FIELDS = {'conclave': ('proposal.resolution',)}
+BOUND_FIELDS = {
+    'conclave': ('proposal.resolution',),
+    'receipt': ('merge_reservations.*.reason',),
+}
 
 
 class BoundTextChanged(GitHubError):

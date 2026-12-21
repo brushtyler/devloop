@@ -109,6 +109,11 @@ TEXTS = Catalog(
         'policy': '### Policy',
         'policy_level': 'Level **{level}**.',
         'criteria': '### Acceptance criteria',
+        'merge_reservation': '### Merge reservation',
+        'merge_reservation_intro': ('Technical approval of the diff does not authorize '
+                                    'automatic merge: these explicit operator merge reservations '
+                                    'hold on this PR even in `auto` and `strict` modes.'),
+        'merge_reservation_header': '| Source | Reference | Reason |',
         'advisory': '### Advisory review',
         'budget': '### Budget of the story',
         'request_none': 'Not recorded: the issue was taken over before #133.',
@@ -231,6 +236,12 @@ TEXTS = Catalog(
         'policy': '### Policy',
         'policy_level': 'Livello **{level}**.',
         'criteria': '### Criteri di accettazione',
+        'merge_reservation': '### Riserva di merge',
+        'merge_reservation_intro': ('L\'approvazione tecnica del diff non autorizza il merge '
+                                    'automatico: su questa PR valgono queste riserve esplicite '
+                                    'di merge all\'operatore anche in modalità `auto` e '
+                                    '`strict`.'),
+        'merge_reservation_header': '| Fonte | Riferimento | Motivo |',
         'advisory': '### Review consultiva',
         'budget': '### Budget della storia',
         'request_none': 'Non registrato: l\'issue è stata presa in carico prima di #133.',
@@ -446,7 +457,7 @@ def totals(turns, verifications, ci, reviews, waiver=None):
 
 def build(*, pr, issue, head, promotion, policy, request, issue_records, pr_records, reviews,
           closures, approved_round, criteria, acceptance_map, advisory=None, budget=None,
-          waiver=None):
+          waiver=None, merge_reservations=None):
     """The content of the receipt of PR ``pr`` (issue ``issue``) promoted on ``head``.
 
     ``policy``: the policy receipt recomputed for the promotion; ``request``: the latest
@@ -488,6 +499,10 @@ def build(*, pr, issue, head, promotion, policy, request, issue_records, pr_reco
         content['advisory'] = {k: advisory.get(k) for k in ADVISORY_FIELDS}
     if budget is not None:
         content['budget'] = budget
+    if merge_reservations:
+        content['merge_reservations'] = [
+            {'source': r['source'], 'ref': r['ref'], 'reason': r['reason']}
+            for r in merge_reservations]
     content['missing'] = missing(content)
     return content
 
@@ -578,10 +593,13 @@ def digest(content):
 def record(content):
     """The ``receipt`` marker: the identity of the receipt, its totals and its missing data."""
     policy = content['policy']
-    return {'pr': content['pr'], 'issue': content['issue'], 'head': content['head'],
-            'base': policy['base'], 'policy': policy['policy'], 'level': policy['level'],
-            'promotion': content['promotion'], 'digest': digest(content),
-            'totals': content['totals'], 'missing': content['missing'], 'state': 'current'}
+    out = {'pr': content['pr'], 'issue': content['issue'], 'head': content['head'],
+           'base': policy['base'], 'policy': policy['policy'], 'level': policy['level'],
+           'promotion': content['promotion'], 'digest': digest(content),
+           'totals': content['totals'], 'missing': content['missing'], 'state': 'current'}
+    if content.get('merge_reservations'):
+        out['merge_reservations'] = content['merge_reservations']
+    return out
 
 
 # Rendering -----------------------------------------------------------------
@@ -823,11 +841,24 @@ def section(content, language=ENGLISH):
               '', t('policy'), '', t('policy_level', level=content['policy']['level']), '',
               describe_policy(content['policy'], language),
               '', t('criteria'), '', *_acceptance_text(t, content['acceptance'])]
+    if content.get('merge_reservations'):
+        parts += ['', t('merge_reservation'), '',
+                  *_merge_reservations_text(t, content['merge_reservations'])]
     if content.get('advisory') is not None:
         parts += ['', t('advisory'), '', *_advisory_text(t, content['advisory'], language)]
     if content.get('budget') is not None:
         parts += ['', t('budget'), '', *_budget_text(t, content['budget'], language)]
     return '\n'.join(parts)
+
+
+def _merge_reservations_text(t, reservations):
+    """The explicit operator merge reservations bound into the receipt (#1112): reasons are
+    rendered as inert code spans (``_literal``)."""
+    lines = [t('merge_reservation_intro'), '', t('merge_reservation_header'), '|---|---|---|']
+    for item in reservations:
+        lines.append(f'| {_cell(item["source"])} | {_literal(item["ref"])} | '
+                     f'{_literal(item["reason"])} |')
+    return lines
 
 
 def _budget_text(t, found, language=ENGLISH):

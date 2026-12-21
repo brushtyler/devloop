@@ -38,6 +38,8 @@ from .ledger import collect as ledger_collect
 from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
                        renamed_note, split_markers, with_record)
+from .mergereserve import collect as collect_merge_reservations
+from .mergereserve import valid_list as valid_merge_reservations
 from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import (FINAL_NOT_RUN, MERGING, label_names, pending_reviewers, touched_by_base,
                        waiver)
@@ -295,6 +297,10 @@ TEXTS = Catalog(
                              'operator merges (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('the work of the PR restarted after the decision of the conclave '
                              '{decision}: the merge stays human'),
+        'merge_reserved': ('an authorized source explicitly reserves the merge of this PR to the '
+                           'operator ({refs})'),
+        'merge_reserved_unverifiable': ('whether an authorized source reserves the merge of this '
+                                        'PR to the operator cannot be verified'),
         'mode_outside_adr': ('the merge mode of the PR, outside `{adr}`, is `{mode}`, not '
                              '`auto` (paths reserved to the operator or an override of the '
                              'level)'),
@@ -564,6 +570,10 @@ TEXTS = Catalog(
                              'l\'operatore (advisory GHSA-3xpr-v9h8-27jh): {paths}'),
         'conclave_restart': ('il lavoro della PR è ripartito dopo la decisione del conclave '
                              '{decision}: il merge resta umano'),
+        'merge_reserved': ('una fonte autorizzata riserva espressamente il merge di questa PR '
+                           'all\'operatore ({refs})'),
+        'merge_reserved_unverifiable': ('non è verificabile se una fonte autorizzata riserva il '
+                                        'merge di questa PR all\'operatore'),
         'mode_outside_adr': ('la modalità di merge della PR, fuori da `{adr}`, è `{mode}`, non '
                              '`auto` (percorsi riservati all\'operatore o un override del '
                              'livello)'),
@@ -1309,6 +1319,10 @@ class MergeMixin:
             self.gh.comment(pr.number, publishable(text, 'policy', payload))
             self.gh.comment(pr.number, pr_receipt.render(content, language=language))
         self.log(f'  receipt of promotion {content["promotion"]} written')
+        if content.get('merge_reservations'):
+            self._record_merge_reserved(pr, content['head'], content['promotion'],
+                                        content['merge_reservations'], step='promote',
+                                        thread=thread)
 
     def _escalate_level(self, pr, receipt, fresh=False):
         """Not enough independent reviewers for the level: no review, no promotion, the
@@ -1429,6 +1443,94 @@ class MergeMixin:
         self.gh.edit_labels(pr.number, add=[lb.ready_to_merge], remove=[lb.review, lb.changes])
         return None
 
+    # Explicit operator merge reservations (#1112) --------------------------
+    def _merge_reservations(self, pr, *, reviews=None, issue_comments=None, history=None,
+                            thread=None):
+        """Explicit operator merge reservations on ``pr`` from every already-authorized source
+        (#1112): cited ADRs on the base branch, operator ``/devloop approve`` decisions on the
+        issue, the authorized issue text, the latest valid readiness check and quorum reviews.
+        When ``thread`` is given and live sources yield none, also honors valid reservations
+        bound into a current dispatcher-signed ``receipt`` for ``pr.head_sha``.
+        Returns a list of ``{'source', 'ref', 'reason'}`` dicts, or ``None`` when an authorized
+        source cannot be read (caller fails closed)."""
+        all_reviews = pr.reviews if reviews is None else reviews
+        if not pr.issue:
+            found = collect_merge_reservations(
+                issue_number=0, issue_title='', issue_body='', untrusted=True,
+                reviews=all_reviews)
+            if not found and thread is not None:
+                return self._receipt_merge_reservations(thread, pr.head_sha)
+            return found
+        try:
+            if history is None:
+                history = self.gh.issue_history(pr.issue)
+            if history.get('complete') is False:
+                self.log(f'  PR #{pr.number}: issue #{pr.issue} history incomplete: merge '
+                         'reservations unverifiable')
+                return None
+            if issue_comments is None:
+                issue_comments = self.gh.issue_comments(pr.issue)
+            untrusted = bool(self._untrusted_change(history))
+            decisions = self._issue_decisions(issue_comments, history, taken=False)
+            preflight = self._issue_preflight(pr.issue, comments=issue_comments)
+            adr_dir = self.cfg.prompts.adr_dir or ADR_DIR
+            base_text = getattr(self.ws, 'base_text', lambda _path: None)
+            found = collect_merge_reservations(
+                issue_number=pr.issue,
+                issue_title=history.get('title') or '',
+                issue_body=history.get('body') or '',
+                untrusted=untrusted,
+                decisions=decisions,
+                base_text=base_text,
+                adr_dir=adr_dir,
+                preflight=preflight,
+                reviews=all_reviews,
+            )
+            if found is None:
+                return None
+            if not found and thread is not None:
+                return self._receipt_merge_reservations(thread, pr.head_sha)
+            return found
+        except (GitHubError, WorkspaceError) as exc:
+            self.log(f'  PR #{pr.number}: explicit merge reservations could not be verified: '
+                     f'{exc}')
+            return None
+
+    def _redact_merge_reservations(self, reservations):
+        """Redact free-text ``reason`` fields of ``reservations`` with the configured redactor
+        before hashing them into a promotion receipt or recording them in the ledger (#1112)."""
+        redactor = getattr(self.identities, 'redactor', None)
+        if redactor is None or not reservations:
+            return reservations
+        return [dict(r, reason=redactor.redact_text(r['reason'])) for r in reservations]
+
+    def _receipt_merge_reservations(self, thread, head):
+        """Valid ``merge_reservations`` carried by a current dispatcher-signed ``receipt``
+        record for ``head``, if any (#1112)."""
+        found = []
+        for _, rec in self._dispatcher_records(thread, 'receipt'):
+            if rec.get('state') == 'current' and rec.get('head') == head:
+                items = rec.get('merge_reservations')
+                if valid_merge_reservations(items):
+                    found.extend(items)
+        return found
+
+    def _record_merge_reserved(self, pr, head, promotion, reservations, *, step, thread=None):
+        """Record an explicit operator merge reservation in the dispatcher's ledger (#1112),
+        once per ``(head, promotion, step, reservations)``."""
+        if self.ledger is None or not reservations:
+            return
+        reservations = self._redact_merge_reservations(reservations)
+        comments = self.gh.pr_comments(pr.number) if thread is None else thread
+        recorded = ledger_collect(comments, self._signed)['events']
+        if any(e.get('event') == 'merge_reserved' and e.get('head') == head
+               and e.get('promotion') == promotion and e.get('step') == step
+               and e.get('reservations') == reservations for e in recorded):
+            return
+        sources = list(dict.fromkeys(r['source'] for r in reservations))
+        self._ledger_event(pr.number, 'merge_reserved', head=head, promotion=promotion,
+                           step=step, sources=sources, reservations=reservations)
+
     # PR receipt (#135) -----------------------------------------------------
     def _checked_receipt(self, pr, current, approved_head, approved_round, reviews):
         """``(coherent, prepared)`` for the promotion of ``pr`` with the policy receipt
@@ -1467,20 +1569,28 @@ class MergeMixin:
         receipt ``policy`` (``receipt.build``): from the ledger records of the issue and of the
         PR (``thread``, its comments) and from the markers; ``advisory``, the dispatcher's
         record of the advisory review of the head (#369), or None."""
-        on_issue = ledger_collect(self.gh.issue_comments(pr.issue), self._signed)
+        issue_comments = self.gh.issue_comments(pr.issue)
+        on_issue = ledger_collect(issue_comments, self._signed)
         on_pr = ledger_collect(thread, self._signed)
         # The criteria as the issue states them, read now; a text changed by someone outside
         # trusted_users is not quoted.
         history = self.gh.issue_history(pr.issue)
         criteria = (None if self._untrusted_change(history)
                     else acceptance_criteria(history['body']))
+        reservations = self._merge_reservations(pr, reviews=reviews,
+                                                issue_comments=issue_comments, history=history)
+        if reservations is None:
+            raise GitHubError(f'PR #{pr.number}: explicit merge reservations could not be '
+                              'verified')
+        reservations = self._redact_merge_reservations(reservations)
         return pr_receipt.build(
             pr=pr.number, issue=pr.issue, head=policy['head'], promotion=promotion,
             policy=policy, request=on_issue['request'], issue_records=on_issue,
             pr_records=on_pr, reviews=reviews, closures=pr.closures,
             approved_round=approved_round, criteria=criteria,
             acceptance_map=latest_map(pr.meta, pr.fixes), advisory=advisory,
-            budget=self._budget_view(pr.issue), waiver=waiver(self.cfg, pr.fixes, pr.closures))
+            budget=self._budget_view(pr.issue), waiver=waiver(self.cfg, pr.fixes, pr.closures),
+            merge_reservations=reservations)
 
     def _supersede_receipts(self, number, why, comments=None, strict=False):
         """Mark superseded, because ``why``, every receipt of PR ``number`` still current: the
@@ -1731,6 +1841,14 @@ class MergeMixin:
             # Work of this PR restarted after a conclave (#142): the merge stays human.
             return skip(f'its work restarted after the conclave decision {unblocked}: the merge '
                         'is human')
+        reservations = self._merge_reservations(pr, thread=thread)
+        if reservations is None:
+            return skip('explicit merge reservations could not be verified')
+        if reservations:
+            self._record_merge_reserved(pr, head, pr.promotions, reservations, step='merge',
+                                        thread=thread)
+            refs = ', '.join(f'{r["source"]} ({r["ref"]})' for r in reservations)
+            return skip(f'explicit operator merge reservation holds ({refs}): the merge is human')
         bases = []
         if pr.zero_head is not None:
             # Level 0: the same checks as its promotion, and its labels still in place.
@@ -2349,6 +2467,14 @@ class MergeMixin:
         unblocked = self._human_merge(pr)
         if unblocked is not None:
             return refuse(t('conclave_restart', decision=unblocked))
+        reservations = self._merge_reservations(pr, thread=comments)
+        if reservations is None:
+            return refuse(t('merge_reserved_unverifiable'))
+        if reservations:
+            self._record_merge_reserved(pr, head, pr.promotions, reservations,
+                                        step='delegated_merge', thread=comments)
+            return refuse(t('merge_reserved', refs=', '.join(
+                f'`{r["ref"]}`' for r in reservations[:MAX_LISTED_PATHS])))
         adr = adr_paths(paths)
         mode = cfg.merge.mode_for(current['level'], [p for p in paths if p not in adr])
         if mode != 'auto':

@@ -153,8 +153,15 @@ def normalize_preflight(raw, language=ENGLISH):
         grade_fields['grade_reason'] = (raw.get('grade_reason') or '').strip()
     if 'security' in raw:
         grade_fields['security'] = raw['security'] is True
+    # #1112: explicit operator merge reservation declared by the readiness check; informative
+    # for readiness (never blocks implementation) and enforced when the PR reaches merge.
+    reserve_fields = {}
+    if raw.get('merge_reserved') is True:
+        reserve_fields['merge_reserved'] = True
+        reserve_fields['merge_reserved_reason'] = (raw.get('merge_reserved_reason') or '').strip()
     return {'ready': ready, 'gaps': gaps, 'split': raw['split'], **trust,
-            **({'references': references} if references else {}), **grade_fields}
+            **({'references': references} if references else {}), **grade_fields,
+            **reserve_fields}
 
 
 def criteria_gate(outcome, body, decided=(), language=ENGLISH):

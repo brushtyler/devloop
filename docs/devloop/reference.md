@@ -2854,6 +2854,33 @@ and its reasons are recorded in the policy receipt's `reasons` (non-binding), in
 ([Work grade records](protocol.md#receipts)). Model and
 effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) are not part of Q10-5.
 
+### Explicit operator merge reservations
+
+Even in merge mode `"auto"` or `"strict"`, devloop enforces explicit operator merge reservations
+originating from already-authorized sources (`devloop/mergereserve.py`, #1112), keeping technical
+approval of the diff (`verdict: "approve"`) separate from automatic merge authorization:
+
+- **Authorized sources checked:** ADRs under `[prompts.adr] dir` (or `docs/adr/`) on
+  `origin/<base_branch>` cited by the issue or its operator decisions (scoped to the issue's
+  step ID or `#<issue>` in plan tables and step-specific lines, ignoring negated clauses and
+  code spans); authorized operator `/devloop approve` comments on the issue; the authorized
+  issue title/body; the latest valid readiness check record with `merge_reserved: true`; and
+  any quorum review record with `merge_reserved: true` (persisting across later rounds and base
+  realignments).
+- **Enforcement and re-checks:** `snapshot` forces `pr.merge_mode = "off"` (or `None` fail-closed
+  if a source cannot be read or the issue history is incomplete), routing the PR to
+  `operator_merge` and blocking `operator_release`. Promotion receipts embed `merge_reservations`
+  in their content, SHA-256 digest and marker (recomputed on every promotion and after resyncs),
+  `_do_merge` and `_delegated_merge` re-verify the sources right before merging, and the
+  dispatcher records a `merge_reserved` ledger event with the sources and reasons.
+- **Prompts and redaction:** `devloop/prompts/preflight.md` and `devloop/prompts/review.md`
+  instruct agents to populate `merge_reserved` and `merge_reserved_reason` instead of relying
+  on free prose; `devloop/redact.py` redacts `merge_reserved_reason` in `review` and `preflight`
+  markers and `reservations.*.reason` in `ledger` markers, while the dispatcher redacts
+  `merge_reservations.*.reason` before computing the promotion receipt's digest and
+  `redact.BOUND_FIELDS['receipt']` refuses to publish a `receipt` marker whose digest-bound
+  reasons still contain host details.
+
 ### Author and reviewer independence
 
 devloop supports three agent CLIs (`AGENT_KINDS` in `devloop/config.py`): **Claude Code**

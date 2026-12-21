@@ -693,6 +693,7 @@ TEXTS = Catalog(
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
+        'reservations': '| Source | Reference | Reason |',
         'round': 'round {round}',
         'round_note': ('One register per round: each review turn and the CI event of the round '
                        'have their own section. The section of a turn is written before the '
@@ -800,6 +801,7 @@ TEXTS = Catalog(
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',
+        'reservations': '| Fonte | Riferimento | Motivo |',
         'round': 'round {round}',
         'round_note': ('Un solo registro per round: ogni turno di review e l\'evento della CI '
                        'del round hanno la loro sezione. La sezione di un turno è scritta prima '
@@ -933,7 +935,8 @@ def _render_verification(t, r, title=None):
 
 def _render_event(t, r, title=None):
     parts = [title or _title(t, 'event', event=r['event']), '']
-    shown = [(k, v) for k, v in r.items() if k not in ('type', 'event', 'checks', 'section')]
+    shown = [(k, v) for k, v in r.items()
+             if k not in ('type', 'event', 'checks', 'reservations', 'section')]
     parts.append(_rows(t, shown))
     if isinstance(r.get('checks'), list):
         parts += ['', t('checks'), '|---|---|---|']
@@ -941,6 +944,13 @@ def _render_event(t, r, title=None):
             name = str(c.get('name')).replace('|', '\\|')
             parts.append(f'| {name} | {_value(t, c.get("outcome"))} | '
                          f'{_value(t, c.get("run_id"))} |')
+    if isinstance(r.get('reservations'), list):
+        parts += ['', t('reservations'), '|---|---|---|']
+        for item in r['reservations']:
+            source = str(item.get('source', '')).replace('|', '\\|')
+            ref = _value(t, item.get('ref'))
+            reason = ' '.join(str(item.get('reason') or '').split()).replace('|', '\\|')
+            parts.append(f'| `{source}` | {ref} | {reason or "—"} |')
     return parts
 
 
