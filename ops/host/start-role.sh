@@ -56,18 +56,25 @@ ROLE_CLIS='claude codex agy'
 
 usage() {
     say "Uso: sudo bash $0 [opzioni] supervisor"
-    say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO"
-    say "     sudo bash $0 [opzioni] --check [--cli CLI] supervisor|host"
+    say "     sudo bash $0 [opzioni] host --cli claude|codex|agy --model MODELLO [--effort EFFORT]"
+    say "     sudo bash $0 [opzioni] --check [--cli CLI] [--model MODELLO] [--effort EFFORT] [--provider FORNITORE] [--profile PROFILO] supervisor|host"
     say
-    say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI e il suo modello, e il'
-    say 'runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
+    say 'Avvia la sessione tmux del ruolo, con il suo utente, la sua CLI, il suo modello e il suo'
+    say 'effort (se configurato), e il runbook docs/devloop/roles/<ruolo>.md come istruzioni iniziali.'
     say
     say '  --cli CLI        per host: claude, codex o agy; con --check, la CLI da verificare'
-    say "  --check          non avvia nulla: verifica che la CLI sia pronta per l'utente del"
-    say '                   ruolo (installata, login, fiducia, approvazione), senza usarla'
+    say "  --check          non avvia nulla: verifica compatibilità del profilo e prerequisiti"
+    say "                   della CLI per l'utente del ruolo (installata, login, fiducia,"
+    say '                   approvazione), senza usarla'
     say "  --check-helpers  solo per supervisor: come --check, verificando anche presenza e"
     say "                   accesso dell'utente del ruolo agli helper e ai percorsi operativi (#1098)"
-    say '  --model MODELLO  solo per host: il modello della CLI'
+    say '  --model MODELLO  per host o con --check: il modello della CLI'
+    say '  --effort EFFORT  per host o con --check: il livello di effort della CLI (#1117)'
+    say '  --provider FORNITORE'
+    say '                   solo con --check per supervisor: il fornitore del profilo (#1117)'
+    say '  --profile PROFILO'
+    say '                   solo con --check per supervisor: il profilo predisposto in'
+    say '                   [roles.supervisor.profiles.<PROFILO>] da verificare (#1118)'
     say '  --startup-timeout SECONDI'
     say '                   solo per supervisor: quanto aspettare il primo battito'
     say '                   del ruolo dopo l'"'"'avvio (default: 300)'
@@ -81,6 +88,9 @@ usage() {
 ROLE=''
 CLI=''
 MODEL=''
+EFFORT=''
+PROVIDER=''
+PROFILE=''
 STARTUP_TIMEOUT=''
 TIMEOUT_GIVEN=0
 VERIFY_DELIVERY=0
@@ -108,6 +118,21 @@ while [ $# -gt 0 ]; do
             MODEL=$2
             shift 2
             ;;
+        --effort)
+            [ $# -ge 2 ] || die '--effort vuole un livello di effort'
+            EFFORT=$2
+            shift 2
+            ;;
+        --provider)
+            [ $# -ge 2 ] || die '--provider vuole il nome del fornitore'
+            PROVIDER=$2
+            shift 2
+            ;;
+        --profile)
+            [ $# -ge 2 ] || die '--profile vuole il nome del profilo predisposto'
+            PROFILE=$2
+            shift 2
+            ;;
         supervisor | host)
             [ -z "$ROLE" ] || die "un solo ruolo per volta: $ROLE e $1"
             ROLE=$1
@@ -124,14 +149,23 @@ if [ "$CHECK" = 1 ]; then
     [ "$VERIFY_DELIVERY" = 0 ] || die '--verify-delivery non vale con --check, che non avvia nulla'
     if [ "$ROLE" = host ]; then
         [ "$CHECK_HELPERS" = 0 ] || die "--check-helpers vale solo per supervisor: l'agent dell'host non usa gli helper del supervisore"
+        [ -z "$PROVIDER" ] || die "--provider non vale per host: l'agent dell'host non ha una tabella"
+        [ -z "$PROFILE" ] || die "--profile non vale per host: l'agent dell'host non ha profili predisposti"
         [ -n "$CLI" ] || die "--check host vuole --cli claude|codex|agy"
+    elif [ -n "$PROFILE" ]; then
+        [[ $PROFILE =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "nome di profilo predisposto non valido: '$PROFILE'"
+        [ -z "$CLI$MODEL$EFFORT$PROVIDER" ] \
+            || die '--profile non si combina con --cli, --model, --effort o --provider: verifica il profilo predisposto così come è definito in [roles.supervisor.profiles]'
     fi
 elif [ "$ROLE" = host ]; then
     [ "$TIMEOUT_GIVEN" = 0 ] \
         || die "--startup-timeout vale solo per supervisor: l'agent dell'host non scrive battiti"
     [ "$VERIFY_DELIVERY" = 0 ] \
         || die "--verify-delivery vale solo per supervisor: l'agent dell'host non ha una sveglia"
+    [ -z "$PROVIDER" ] || die "--provider non vale per host: l'agent dell'host non ha una tabella"
+    [ -z "$PROFILE" ] || die "--profile non vale per host: l'agent dell'host non ha profili predisposti"
 else
+    [ -z "$PROFILE" ] || die '--profile vale solo con --check per supervisor: all'"'"'avvio si usa il profilo attivo di [roles.supervisor]'
     [ "$TIMEOUT_GIVEN" = 1 ] || STARTUP_TIMEOUT=300
     [[ $STARTUP_TIMEOUT =~ ^[1-9][0-9]{0,5}$ ]] \
         || die "--startup-timeout vuole un numero intero positivo di secondi: '$STARTUP_TIMEOUT'"
@@ -140,17 +174,33 @@ fi
 ops_load_params
 ops_check_platform
 
-# role_table ROLE: "kind model" della tabella [roles.ROLE], da devloop/config.toml di questo
-# checkout con sopra l'overlay dello state_dir, tabella su tabella come devloop/config.py
-# (_merge). Solo la libreria standard, con Python isolato: nessun file della directory corrente
-# entra.
+# role_table ROLE [WANT_PROFILE]: "kind model effort provider profile" della tabella [roles.ROLE]
+# ("-" se effort, provider o profile mancano), oppure del profilo predisposto WANT_PROFILE in
+# [roles.ROLE.profiles.WANT_PROFILE] (#1118), da devloop/config.toml di questo checkout con sopra
+# l'overlay dello state_dir, tabella su tabella come devloop/config.py (_merge). Solo la libreria
+# standard, con Python isolato: nessun file della directory corrente entra.
 role_table() {
-    python3 -I - "$ROOT_DIR/devloop/config.toml" "$STATE_PATH/config.local.toml" "$1" <<'PY'
+    python3 -I - "$ROOT_DIR/devloop/config.toml" "$STATE_PATH/config.local.toml" "$1" "${2:-}" <<'PY'
+import re
 import sys
 import tomllib
 from pathlib import Path
 
-installation, overlay, role = sys.argv[1:4]
+installation, overlay, role, want_profile = sys.argv[1:5]
+PROFILE_NAME = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+PROFILE_KEYS = ('kind', 'provider', 'model', 'effort')
+DEFAULT_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai', 'agy': 'google'}
+
+
+def deep_merge(base, over):
+    for key, val in over.items():
+        if isinstance(val, dict) and isinstance(base.get(key), dict):
+            base[key] = deep_merge(dict(base[key]), val)
+        else:
+            base[key] = val
+    return base
+
+
 table = {}
 for path in (installation, overlay):
     where = Path(path)
@@ -167,30 +217,147 @@ for path in (installation, overlay):
     if not isinstance(value, dict):
         sys.exit(f'{where}: roles.{role} non è una tabella: start-role.sh legge la CLI e il '
                  f'modello solo dalla tabella [roles.{role}] (kind, model)')
-    table.update(value)
+    table = deep_merge(table, value)
 if not table:
     sys.exit(f'manca la tabella [roles.{role}] (in {overlay} o in {installation}): il ruolo '
              f'non è assegnato, e la sua CLI e il suo modello non sono configurati')
 kind, model = table.get('kind'), table.get('model')
 if not isinstance(kind, str) or not isinstance(model, str):
     sys.exit(f'[roles.{role}]: servono kind e model, come stringhe')
-print(kind, model)
+effort = ''
+if 'effort' in table:
+    raw_effort = table.get('effort')
+    if not isinstance(raw_effort, str) or not raw_effort.strip():
+        sys.exit(f'[roles.{role}]: effort deve essere una stringa non vuota')
+    effort = raw_effort
+provider = table.get('provider')
+if provider is None:
+    provider = ''
+elif not isinstance(provider, str) or not provider.strip():
+    sys.exit(f'[roles.{role}]: provider deve essere una stringa non vuota')
+
+resolved_profiles = {}
+explicit_keys = {}
+raw_profiles = table.get('profiles')
+if raw_profiles is not None:
+    if not isinstance(raw_profiles, dict):
+        sys.exit(f'[roles.{role}.profiles]: deve essere una tabella')
+    for pname in sorted(raw_profiles):
+        if not isinstance(pname, str) or not PROFILE_NAME.fullmatch(pname):
+            sys.exit(f'[roles.{role}.profiles]: nome di profilo non valido ({pname!r})')
+        ptable = raw_profiles[pname]
+        if not isinstance(ptable, dict) or not ptable:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: deve essere una tabella non vuota')
+        unknown = sorted(set(ptable) - set(PROFILE_KEYS))
+        if unknown:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: chiave sconosciuta {unknown[0]!r}')
+        for k, v in ptable.items():
+            if not isinstance(v, str) or not v.strip():
+                sys.exit(f'[roles.{role}.profiles.{pname}].{k}: deve essere una stringa non vuota')
+        pk = ptable.get('kind', kind)
+        if 'kind' in ptable and pk != kind and 'model' not in ptable:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: cambiare kind a {pk!r} richiede model')
+        pm = ptable.get('model', model)
+        if 'provider' in ptable:
+            pp = ptable['provider']
+        elif pk != kind:
+            pp = DEFAULT_PROVIDERS.get(pk, provider)
+        else:
+            pp = provider
+        pe = ptable.get('effort', '')
+        resolved_profiles[pname] = (pk, pm, pe, pp)
+        explicit_keys[pname] = frozenset(ptable)
+    kinds = {kind} | {v[0] for v in resolved_profiles.values()}
+    models = {model} | {v[1] for v in resolved_profiles.values()}
+    providers_by_kind = {}
+    if provider:
+        providers_by_kind.setdefault(kind, set()).add(provider)
+    for pk, _, _, pp in resolved_profiles.values():
+        if pp:
+            providers_by_kind.setdefault(pk, set()).add(pp)
+    if len(kinds) > 1:
+        for pname in sorted(resolved_profiles):
+            if 'kind' not in explicit_keys[pname] or 'model' not in explicit_keys[pname]:
+                sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare kind e model quando un altro profilo cambia CLI')
+    elif len(models) > 1:
+        for pname in sorted(resolved_profiles):
+            if 'model' not in explicit_keys[pname]:
+                sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare model quando un altro profilo cambia modello')
+    for pname in sorted(resolved_profiles):
+        if 'provider' in explicit_keys[pname]:
+            continue
+        pk, _, _, pp = resolved_profiles[pname]
+        if len(providers_by_kind.get(pk, ())) > 1:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare provider quando un altro profilo usa un fornitore diverso')
+        default_provider = DEFAULT_PROVIDERS.get(pk, '')
+        if len(kinds) > 1 and pp and default_provider and pp != default_provider:
+            sys.exit(f'[roles.{role}.profiles.{pname}]: deve dichiarare provider quando un altro profilo cambia CLI e il fornitore {pp!r} non è il default {default_provider!r}')
+
+if want_profile:
+    if want_profile not in resolved_profiles:
+        known = ', '.join(sorted(resolved_profiles)) or 'nessuno'
+        sys.exit(f"profilo predisposto '{want_profile}' non definito in [roles.{role}.profiles] "
+                 f"(configurati: {known})")
+    pk, pm, pe, pp = resolved_profiles[want_profile]
+    print(pk, pm, pe or '-', pp or '-', want_profile)
+    sys.exit(0)
+
+profile = ''
+if 'profile' in table:
+    raw_profile = table.get('profile')
+    if not isinstance(raw_profile, str) or not PROFILE_NAME.fullmatch(raw_profile):
+        sys.exit(f'[roles.{role}]: profile non valido ({raw_profile!r})')
+    if raw_profile not in resolved_profiles:
+        known = ', '.join(sorted(resolved_profiles)) or 'nessuno'
+        sys.exit(f"[roles.{role}]: profile '{raw_profile}' non definito in [roles.{role}.profiles] "
+                 f"(configurati: {known})")
+    pk, pm, pe, pp = resolved_profiles[raw_profile]
+    if (kind, model, effort, provider) != (pk, pm, pe, pp):
+        sys.exit(f"[roles.{role}]: il profilo attivo non coincide con il profilo predisposto "
+                 f"'{raw_profile}' in [roles.{role}.profiles.{raw_profile}]")
+    profile = raw_profile
+print(kind, model, effort or '-', provider or '-', profile or '-')
 PY
 }
 
 step "Ruolo $ROLE"
+REQ_ORIGIN='overlay [roles.supervisor]'
 case $ROLE in
     supervisor)
-        if [ "$CHECK" = 1 ] && [ -n "$CLI" ]; then
-            # La CLI verso cui l'operatore vuole passare (#753): la tabella può non esserci.
-            [ -z "$MODEL" ] || die '--model non vale con --check: si verifica la CLI, non il modello'
-            ok "CLI da verificare: $CLI"
+        if [ "$CHECK" = 1 ] && [ -n "$PROFILE" ]; then
+            table=$(role_table "$ROLE" "$PROFILE") || die "niente avviato"
+            read -r CLI MODEL EFFORT PROVIDER PROFILE <<<"$table"
+            [ "$EFFORT" != - ] || EFFORT=''
+            [ "$PROVIDER" != - ] || PROVIDER=''
+            REQ_ORIGIN="profilo predisposto '$PROFILE' (overlay [roles.$ROLE.profiles.$PROFILE])"
+            ok "Profilo predisposto '$PROFILE' da verificare: CLI $CLI, modello $MODEL${EFFORT:+, effort $EFFORT}${PROVIDER:+, fornitore $PROVIDER}"
+        elif [ "$CHECK" = 1 ] && { [ -n "$CLI" ] || [ -n "$MODEL" ] || [ -n "$EFFORT" ] || [ -n "$PROVIDER" ]; }; then
+            # Profilo verso cui l'operatore vuole passare (#753, #1117): se manca --cli legge la
+            # tabella corrente per verificare un cambio di modello o del solo effort.
+            if [ -z "$CLI" ]; then
+                table=$(role_table "$ROLE") || die "niente avviato"
+                read -r t_cli t_model t_effort t_provider _ <<<"$table"
+                [ "$t_effort" != - ] || t_effort=''
+                [ "$t_provider" != - ] || t_provider=''
+                CLI=$t_cli
+                [ -n "$MODEL" ] || MODEL=$t_model
+                [ -n "$EFFORT" ] || EFFORT=$t_effort
+                [ -n "$PROVIDER" ] || PROVIDER=$t_provider
+            fi
+            REQ_ORIGIN='opzioni --check'
+            ok "Profilo da verificare: CLI $CLI${MODEL:+, modello $MODEL}${EFFORT:+, effort $EFFORT}${PROVIDER:+, fornitore $PROVIDER}"
         else
-            [ -z "$CLI" ] && [ -z "$MODEL" ] \
-                || die "--cli e --model valgono solo per host: CLI e modello di $ROLE sono quelli di [roles.$ROLE]"
+            [ -z "$CLI" ] && [ -z "$MODEL" ] && [ -z "$EFFORT" ] && [ -z "$PROVIDER" ] \
+                || die "--cli e --model valgono solo per host (con --effort e --provider anche per --check): il profilo di $ROLE è quello di [roles.$ROLE]"
             table=$(role_table "$ROLE") || die "niente avviato"
-            read -r CLI MODEL <<<"$table"
-            ok "[roles.$ROLE]: CLI $CLI, modello $MODEL"
+            read -r CLI MODEL EFFORT PROVIDER PROFILE <<<"$table"
+            [ "$EFFORT" != - ] || EFFORT=''
+            [ "$PROVIDER" != - ] || PROVIDER=''
+            [ "$PROFILE" != - ] || PROFILE=''
+            if [ -n "$PROFILE" ]; then
+                REQ_ORIGIN="profilo predisposto '$PROFILE' (overlay [roles.$ROLE.profiles.$PROFILE])"
+            fi
+            ok "[roles.$ROLE]: CLI $CLI, modello $MODEL${EFFORT:+, effort $EFFORT}${PROFILE:+ (profilo predisposto: $PROFILE)}"
         fi
         # La sessione parte dal clone del repository gestito del ruolo: è la directory fidata
         # della CLI, la home non lo è (#621, decisione dell'operatore del 2026-11-24). I token
@@ -220,17 +387,26 @@ case $ROLE in
         ROLE_HOME=''
         ROLE_DIR=$ROOT_DIR
         TOKEN_CLONE=$ROOT_DIR
-        ok "CLI $CLI${MODEL:+, modello $MODEL}, scelti dall'operatore"
+        REQ_ORIGIN='scelta operatore'
+        ok "CLI $CLI${MODEL:+, modello $MODEL}${EFFORT:+, effort $EFFORT}, scelti dall'operatore"
         ;;
 esac
 
-# CLI e modello finiscono nella riga di comando della sessione: solo forme note.
+# CLI, modello ed effort finiscono nella riga di comando della sessione: solo forme note e
+# compatibili (#1117).
 case " $ROLE_CLIS " in
     *" $CLI "*) ;;
     *) die "CLI sconosciuta: '$CLI' (claude, codex o agy)" ;;
 esac
 { [ "$CHECK" = 1 ] && [ -z "$MODEL" ]; } || [[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] \
     || die "modello non valido: '$MODEL'"
+if [ "$CHECK" != 1 ]; then
+    profile_who=launch
+    [ "$ROLE" != host ] || profile_who=host
+    if ! profile_err=$(ops_role_profile_validate "$CLI" "$MODEL" "$EFFORT" "$PROVIDER" "$profile_who"); then
+        die "$profile_err"
+    fi
+fi
 
 RUNBOOK=docs/devloop/roles/$ROLE.md
 [ -f "$ROOT_DIR/$RUNBOOK" ] || die "manca il runbook $ROOT_DIR/$RUNBOOK"
@@ -244,23 +420,33 @@ fi
 [ -d "$ROLE_DIR" ] || die "manca la directory di lavoro $ROLE_DIR"
 ok "$ROLE_USER, directory di lavoro $ROLE_DIR"
 if [ "$CHECK" = 1 ]; then
-    # I prerequisiti della CLI per l'utente del ruolo (#753): nessuna sessione, nessun turno. Il
-    # perimetro del ruolo: la directory di lavoro, il clone dei token, la casella fra i ruoli.
-    # Verifica anche l'accesso agli helper del supervisore (#1098).
+    # I prerequisiti della CLI per l'utente del ruolo (#753) e la compatibilità del profilo
+    # (#1117): nessuna sessione, nessun turno. Il perimetro del ruolo: la directory di lavoro, il
+    # clone dei token, la casella fra i ruoli. Verifica anche l'accesso agli helper (#1098).
     step "Prerequisiti di $CLI per $ROLE_USER"
     WHO=role
     [ "$ROLE" != host ] || WHO=host
     PERIMETER=("$TOKEN_CLONE")
     [ "$ROLE" = host ] || PERIMETER+=("$COORDINATION_DIR")
+    profile_ok=0
+    if [ -n "$MODEL" ] || [ -n "$EFFORT" ] || [ -n "$PROVIDER" ]; then
+        OPS_PROFILE_CHECK_FMT=todo ops_role_profile_validate "$CLI" "$MODEL" "$EFFORT" "$PROVIDER" "$WHO" || profile_ok=1
+    fi
     cli_ok=0
     ops_cli_readiness "$CLI" "$WHO" "$ROLE_USER" "$ROLE_HOME" "$ROLE_DIR" "${PERIMETER[@]}" || cli_ok=1
     helpers_ok=0
     if [ "$ROLE" != host ]; then
         ops_role_helpers_ready "$ROLE" "$ROLE_USER" "$CHECK_HELPERS" "$TOKEN_CLONE" || helpers_ok=1
     fi
-    if [ "$cli_ok" = 0 ] && [ "$helpers_ok" = 0 ]; then
+    if [ "$profile_ok" = 0 ] && [ "$CLI" != agy ]; then
+        ops_cli_profile_inspect "$CLI" "$ROLE_HOME" "$ROLE_DIR" "$MODEL" "$EFFORT" "$REQ_ORIGIN"
+    fi
+    if [ "$profile_ok" = 0 ] && [ "$cli_ok" = 0 ] && [ "$helpers_ok" = 0 ]; then
         say "$CLI è pronta per il $ROLE ($ROLE_USER)."
         exit 0
+    fi
+    if [ "$profile_ok" != 0 ]; then
+        say "profilo non supportato per il $ROLE ($ROLE_USER): verificare CLI, modello, effort e fornitore (ops/README.md, «Il cambio di CLI dei ruoli (#753)»)." >&2
     fi
     if [ "$helpers_ok" != 0 ]; then
         say "errore di accesso agli helper del $ROLE ($ROLE_USER): rieseguire setup-$ROLE.sh e verificare ACL e permessi (ops/README.md, «Il cambio di CLI dei ruoli (#753)»)." >&2
@@ -341,7 +527,20 @@ if [ "$CLI" = claude ] && [ "$ROLE" != host ]; then
         warn "manca la copia installata dei runbook dei ruoli $RUNBOOKS_DIR: la sessione parte senza, e la rilettura del runbook si fermerà sulla domanda della CLI; rieseguire setup-$ROLE.sh (ops/README.md, «Le istruzioni persistenti dei ruoli (#949)»)"
     fi
 fi
+if [ "$CLI" = agy ] && [ -n "$EFFORT" ] && [[ $MODEL != *-"$EFFORT" ]]; then
+    MODEL="$MODEL-$EFFORT"
+fi
 COMMAND+=(--model "$MODEL")
+# Effort esplicito per progetto (#1117): passato per sessione sulle opzioni della CLI, così
+# prevale sui file condivisi dell'utente (~/.claude/settings.json, ~/.codex/config.toml) senza
+# modificarli e senza toccare gli altri progetti dello stesso utente (convenzioni di
+# devloop/agents.py).
+if [ -n "$EFFORT" ]; then
+    case $CLI in
+        claude) COMMAND+=(--effort "$EFFORT") ;;
+        codex) COMMAND+=(-c "model_reasoning_effort=\"$EFFORT\"") ;;
+    esac
+fi
 [ "$CLI" != agy ] || COMMAND+=(-i)
 # Il supervisore con Codex (#753, finding R1-1 e R2-1 della PR #772): la sandbox e
 # l'approvazione che il controllo dei prerequisiti verifica si impongono anche all'avvio, con le

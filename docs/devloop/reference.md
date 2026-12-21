@@ -369,7 +369,7 @@ only (the project file cannot have them):
 | `[notify] token_file` | required with `telegram` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
 | `[notify] mailbox` | required with `mailbox` | the absolute path of `host/mailbox.sh` in the root copy of `ops/` of the supervisor, `$SUPERVISOR_OPS_DIR/host/mailbox.sh` (`check-host.sh` checks it) |
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
-| `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051, [guide](guide.md#the-notices-of-the-queue)); a whole number of at least 1, also without a channel |
+| `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051, [guide](guide.md#the-notices-of-the-queue)), and of a blocked backlog (no turn in progress nor ready issue that may start, admitted work blocked) before its notice, at most once per UTC day for the same block (#1127); a whole number of at least 1, also without a channel |
 | `[notify] authorization_cap_notices_per_day` | `1` | the notices (activation and reopening) of the cap of the authorizations of the supervisor per UTC day and project, in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051); the resolution is outside the limit; a whole number of at least 1, also without a channel |
 | `[notify] escalation_hours` | `12` | the hours beyond which an issue or a PR in `agent:needs-operator` is told to the operator in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log), as the condition `operator-escalation` ([guide](guide.md#the-waits-of-the-operator), #1052); a whole number of at least 1, also without a channel |
 | `[notify] host_step_hours` | `24` | the hours beyond which a step on the host that holds the auto-pin, its merge confirmed, is told to the operator in the mailbox (only with the backend `mailbox`), as the condition `host-step-pending` (#1052); a whole number of at least 1, also without a channel |
@@ -399,8 +399,8 @@ seconds and never reads the messages of the bot; an error is logged by its HTTP 
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
-(#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>` and
-`authorization-cap:-:<episode>`, the episode being the time it began, their state in
+(#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
+`authorization-cap:-:<episode>` and `queue-blocked:-:<episode>` (#1127), the episode being the time it began, their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
 episodes are in `operator-waits.json` of the state_dir; the roles use
@@ -4082,8 +4082,42 @@ name = "claude-supervisor"
 kind = "claude"
 provider = "anthropic"
 model = "claude-opus-5-5"
+effort = "medium"   # optional (#1117)
+profile = "ordinary" # optional (#1118): active preset from [roles.supervisor.profiles]
+
+[roles.supervisor.profiles.ordinary]
+effort = "medium"
+
+[roles.supervisor.profiles.escalation]
+effort = "high"
 ```
 
+- `effort` (#1117) is optional for backwards compatibility: when omitted, devloop loads `effort = ""`
+  and `ops/host/start-role.sh` leaves the reasoning level to the CLI's configuration. When set, it
+  must be a non-empty string supported by the configured CLI (`claude`: `low`, `medium`, `high`,
+  `max`; `codex`: `minimal`, `low`, `medium`, `high`, `xhigh`; `agy`: `minimal`, `low`, `medium`,
+  `high`, `xhigh`, `max`, coherent with any level suffix on `model`). devloop also rejects an
+  incompatible `kind`, `provider` and `model` combination (for example a `gpt-*` model with `claude`
+  or a `claude-*` model with `codex`) at startup. `start-role.sh` passes the explicit `effort` per
+  session on the CLI command line (`--effort <effort>` for Claude Code, `-c
+  model_reasoning_effort="<effort>"` for Codex), so multiple projects sharing the same supervisor
+  system user can use distinct efforts without mutating shared CLI configuration files.
+- `profile` and `[roles.supervisor.profiles.<name>]` (#1118) are optional per-project preset
+  profiles for the supervisor (for example `ordinary` with `effort = "medium"` as the pilot for
+  ordinary supervision, still configurable, and `escalation` with `effort = "high"` for escalations
+  that need deeper reasoning). Each preset under `[roles.supervisor.profiles.<name>]` declares a
+  non-empty subset of `kind`, `provider`, `model` and `effort`, validated with the same
+  compatibility rules as `[roles.supervisor]`; omitted `kind`, `provider` and `model` inherit from
+  `[roles.supervisor]` when `kind` is unchanged (changing `kind` requires `model`; when any preset
+  uses a different CLI or model every preset must declare `kind`/`model` explicitly, and when
+  another preset uses a different provider for the same CLI or a different CLI while this preset
+  uses a non-default provider, `provider` must also be declared explicitly so switching back is
+  lossless). When `profile` is set, it must name a defined preset whose resolved
+  tuple matches the active `[roles.supervisor]` fields. Preset profiles are defined separately from
+  quick selection (`devloop --project <project> role profile set|list supervisor` vs `devloop
+  --project <project> role select supervisor <profile>`), and remain strictly separate from the
+  internal agent profiles of preflight, implementer and reviewers
+  ([ADR 0010](../adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md), sections 5.1 and 6).
 - `claude-supervisor` is not a key of `[agents]`: devloop does not run the supervisor. Its `name`
   names agent and role in full (`<kind>-supervisor`), and no agent may have it nor be called
   `supervisor`.

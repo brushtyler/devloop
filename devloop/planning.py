@@ -372,7 +372,8 @@ class Snapshot:
     # (``preflight_state``) once the wait no longer holds, else None (``base_restart``), and
     # while it holds, the link to the CI of that commit once all its checks succeeded, else ''
     # (#497): the issue escalates ``host_tests``. ``unauthorized`` (#943), only once the wait
-    # no longer holds and no authorization admits its restart: why.
+    # no longer holds and no authorization admits its restart: why. ``base`` (#1127), the commit
+    # of a wait for the base branch; ``blocked_by``, the open blocks of a wait for prerequisites.
     base_waits: dict = field(default_factory=dict)
 
 

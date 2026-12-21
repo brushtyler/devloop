@@ -543,11 +543,12 @@ class RoleRunbookTests(unittest.TestCase):
         help_text = (OPS / 'host/devloop-command').read_text()
         for line in ('devloop [--project NOME] role status',
                      'devloop [--project NOME] role start|stop supervisor [--dry-run]',
-                     'devloop [--project NOME] role switch supervisor --cli claude|codex'):
-            self.assertIn(line, help_text)
+                     'devloop [--project NOME] role switch supervisor [--cli claude|codex]',
+                     '[--model MODELLO] [--effort EFFORT] [--provider FORNITORE] [--dry-run]'):
+            self.assertIn(line, help_text, f'attesa in devloop-command: {line!r}')
         for gone in ('role disable coordinator', 'role enable coordinator',
                      'stop supervisor|coordinator', 'switch supervisor|coordinator'):
-            self.assertNotIn(gone, help_text)
+            self.assertNotIn(gone, help_text, f'non attesa in devloop-command: {gone!r}')
         # The runbooks: the new session after a change, the role never changes its CLI, the
         # approval modes admitted.
         for role in ('supervisor', 'host'):

@@ -266,8 +266,10 @@ vincoli di indipendenza fra autori e reviewer.
 
 ```bash
 devloop --project <progetto> role status
-devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --dry-run
-devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol
+devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --effort high --dry-run
+devloop --project <progetto> role switch supervisor --cli codex --model gpt-6.1-sol --effort high
+devloop --project <progetto> role switch supervisor --model claude-sonnet-5-5
+devloop --project <progetto> role switch supervisor --effort medium
 devloop --project <progetto> role retry supervisor
 devloop --project <progetto> role rollback supervisor
 devloop --project <progetto> role switch host --cli codex --model gpt-6.1-sol
@@ -380,20 +382,32 @@ ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a comp
 
 ### Il cambio
 
-`role switch <ruolo> --cli <claude|codex> --model <modello> [--provider <fornitore>]`:
+`role switch <ruolo> [--cli <claude|codex>] [--model <modello>] [--effort <effort>] [--provider <fornitore>]`:
+
+Con #1117 `[roles.supervisor]` accetta la chiave facoltativa `effort`, validata per CLI e per
+progetto, senza modificare i file condivisi dell'utente del ruolo (`~/.claude/settings.json`,
+`~/.codex/config.toml`): `claude` ammette `low`, `medium`, `high`, `max`; `codex` ammette
+`minimal`, `low`, `medium`, `high`, `xhigh`. È possibile cambiare anche solo `--model` o solo
+`--effort` sullo stesso fornitore (omettendo `--cli`, che resta quello attuale; cambiare CLI
+richiede `--model`). `start-role.sh` passa l'effort per sessione sulle opzioni della CLI
+(`--effort <effort>` per Claude Code, `-c model_reasoning_effort="<effort>"` per Codex), così due
+progetti sullo stesso `SUPERVISOR_USER` possono usare effort diversi. Se `effort` manca
+nell'overlay, la configurazione precedente resta compatibile.
 
 1. prende il lock del progetto (`devloop-role-restart-<progetto>.lock`, #950, #1098) per
    serializzare il cambio con altri cambi, `pause`, `maintenance start`, `role stop` e `role
    restart`, e controlla i blocchi dell'operatore (rifiuta in manutenzione, con `pause --roles-off`
-   e se il ruolo è fermato con `role stop`); controlla i prerequisiti della CLI nuova e l'accesso
-   agli helper del ruolo per l'utente del ruolo (`start-role.sh --check`, #1098), e che i processi
+   e se il ruolo è fermato con `role stop`); controlla prima la compatibilità del profilo (CLI,
+   modello, effort e fornitore), i prerequisiti della CLI nuova e l'accesso
+   agli helper del ruolo per l'utente del ruolo (`start-role.sh --check`, #1098, #1117), e che i processi
    residui della CLI di prima siano attribuibili alla sessione del progetto; se manca qualcosa esce
    senza cambiare nulla, con il passo da fare;
 2. salva una copia dell'overlay accanto a lui,
    `config.local.toml.role-<ora UTC>-<azione>-<ruolo>.bak`, con il suo proprietario, il suo modo e
    la sua ACL (#885, #1098), registra in modo durevole lo stato del cambio in
-   `$COORDINATION_DIR/rest/supervisor.switch` (di root, 644) e cambia sul posto `name`, `kind`,
-   `provider` (per default `anthropic` per claude, `openai` per codex) e `model` di
+   `$COORDINATION_DIR/rest/supervisor.switch` (di root, 644, compresi `old_effort` e `new_effort`)
+   e cambia sul posto `name`, `kind`, `provider` (per default `anthropic` per claude, `openai` per
+   codex), `model` ed `effort` (se impostato; tolto se si cambia CLI senza `--effort`) di
    `[roles.<ruolo>]`; il resto dell'overlay, commenti compresi, non cambia, e la modifica si
    verifica rileggendolo. L'overlay nuovo si scrive in un temporaneo accanto, con il proprietario,
    il modo e l'ACL di quello di prima, comprese le voci che danno la lettura agli utenti dei ruoli
@@ -411,7 +425,41 @@ ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a comp
 6. scrive l'esito, con i valori vecchi e nuovi e la copia, nell'output e nel journal
    (`journalctl -t devloop-role`).
 
-`--dry-run` esegue i soli controlli, che non cambiano nulla, e mostra i passi senza eseguirli.
+`--dry-run` esegue i soli controlli, che non cambiano nulla, e mostra il **profilo richiesto**, il
+**profilo effettivo previsto**, l'**origine della configurazione** (e `effort sconosciuto` quando
+la CLI non lo attesta) e i passi senza eseguirli. Lo stesso fa `devloop --project <progetto> role
+status` per la sessione attiva o al prossimo avvio, indicando `effort sconosciuto` quando la CLI
+non attesta l'effort effettivo.
+
+**Profili predisposti e selezione rapida (#1118).** Sopra l'effort per progetto di #1117,
+`[roles.supervisor.profiles.<nome>]` conserva profili già predisposti per progetto (ad esempio
+`ordinary` con `effort = "medium"` come profilo pilota del lavoro ordinario, restando una scelta di
+configurazione, ed `escalation` con `effort = "high"` per le escalation che lo richiedono), mentre
+`profile` in `[roles.supervisor]` registra il profilo predisposto attivo:
+
+- la **definizione** resta separata dalla selezione: i profili si configurano in
+  `[roles.supervisor.profiles.<nome>]` nell'overlay o con `devloop --project <progetto> role profile
+  set supervisor <nome> [--cli ...] [--model ...] [--effort ...] [--provider ...] [--dry-run]` (che
+  valida compatibilità e reversibilità — inclusa la stabilità del fornitore — salva la copia
+  dell'overlay e non tocca la sessione attiva) e si elencano con `role profile list supervisor`;
+- la **selezione rapida** usa `devloop --project <progetto> role select supervisor <nome> [--dry-run]`,
+  che non accetta `--cli`, `--model`, `--effort` né `--provider` e riusa lo stesso percorso di cambio
+  di `role switch` (lock per progetto, controlli di compatibilità e prerequisiti sull'intera
+  configurazione candidata compresi tutti i profili predisposti, copia dell'overlay, stato durevole
+  con `old_profile`/`new_profile` quando coinvolge un profilo predisposto, riavvio del servizio,
+  chiusura dei soli processi del progetto, avvio verificato, `role retry` e `role rollback`);
+- `role status`, `--dry-run` e `start-role.sh --check --profile <nome> supervisor` mostrano profilo
+  richiesto, profilo effettivo e origine (`profilo predisposto '<nome>' (overlay
+  [roles.supervisor.profiles.<nome>])`), oltre all'elenco dei profili predisposti configurati;
+- i profili del preflight, dell'implementer e dei reviewer seguono le loro regole
+  ([ADR 0010](../docs/adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md), sezioni 5.1 e 6)
+  e restano separati da quelli del supervisore.
+
+I passi sull'host e la verifica sulle CLI reali sono in
+[host/migrate.md, «Effort esplicito del supervisore per progetto
+(#1117)»](host/migrate.md#effort-esplicito-del-supervisore-per-progetto-1117) e
+[host/migrate.md, «Profili predisposti del supervisore e selezione rapida
+(#1118)»](host/migrate.md#profili-predisposti-del-supervisore-e-selezione-rapida-1118).
 
 **Processi residui.** Si terminano solo i processi attribuibili alla sessione del progetto: i suoi,
 e quelli della CLI di prima dell'utente del ruolo venuti da lei. `start-role.sh` mette nell'ambiente
