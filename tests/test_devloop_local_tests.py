@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devloop import config, markdown
+from devloop import config, localtests, markdown
 from devloop.dispatcher import Dispatcher
 from devloop.localtests import UNITTEST_MODULES, Tests, module_command, select_modules
 from devloop.workspace import Workspace
@@ -84,6 +84,35 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(cmd('test_a.py', "test_b'.py"),
                          "python3 -m unittest discover -s tests -p test_a.py && "
                          "python3 -m unittest discover -s tests -p 'test_b'\"'\"'.py'")
+
+
+class CommandOutputTailTests(unittest.TestCase):
+    """#1122: the output of a failed local command shown to the next attempt has a limit, and
+    each of its lines one, cut visibly."""
+
+    def test_each_line_is_cut_visibly(self):
+        self.assertEqual(localtests.cut_line('short'), 'short')
+        line = 'a' * localtests.TEST_LINE_CHARS
+        self.assertEqual(localtests.cut_line(line), line)
+        self.assertEqual(localtests.cut_line(line + 'bbb'), line + ' … [3 characters cut]')
+        self.assertEqual(localtests.command_output_tail('x' * 50, line_chars=10),
+                         'x' * 10 + ' … [40 characters cut]')
+
+    def test_the_failures_stay_within_the_limits(self):
+        output = '\n'.join(['FAIL: test_y (test_m.Case.test_y)', 'AssertionError: ' + 'z' * 9000]
+                           + ['y' * 900 for _ in range(100)] + ['\x1b[31mFAILED\x1b[0m', ''])
+        tail = localtests.command_output_tail(output)
+        lines = tail.split('\n')
+        self.assertLessEqual(len(tail), localtests.TEST_OUTPUT_CHARS)
+        self.assertLessEqual(len(lines), localtests.TEST_OUTPUT_LINES)
+        self.assertEqual(lines[0], 'FAIL: test_y (test_m.Case.test_y)')
+        self.assertTrue(lines[1].startswith('AssertionError: zzz'))
+        self.assertTrue(lines[1].endswith(' … [8016 characters cut]'))
+        self.assertEqual(lines[2], localtests.FAILURES_GAP)
+        self.assertEqual(lines[-1], 'FAILED')
+        # A short output stays as it is.
+        self.assertEqual(localtests.command_output_tail('one\ntwo'), 'one\ntwo')
+        self.assertEqual(localtests.command_output_tail(''), '')
 
 
 class ConfigTests(unittest.TestCase):
@@ -291,6 +320,37 @@ class DispatcherTests(unittest.TestCase):
                           cmd('test_impact.py', 'test_impact_more.py', 'test_other.py',
                               'test_ssdlc_impact_x.py')])
         self.assertIn('test_other.py', self.marker()['modules'])
+
+    def test_a_huge_line_of_the_test_output_reaches_the_fix_cut(self):
+        # #1122: the AssertionError of one failed test held a whole file of the repository, in a
+        # line of about 180 KB; the whole line went into the prompt of the next attempt, and
+        # agy, which gets the prompt as one argument, could not start. Each line is now cut,
+        # visibly, and the output has a limit, with the lines that tell what failed kept.
+        huge = 'AssertionError: ' + 'x' * 180_000
+        output = '\n'.join(['FAIL: test_y (test_impact.Case.test_y)',
+                            'Traceback (most recent call last):',
+                            '  File "tests/test_impact.py", line 9, in test_y',
+                            huge] + [f'noise {i}' for i in range(20)]
+                           + ['Ran 1 test in 0.1s', 'FAILED (failures=1)'])
+        replies = [(1, output), (0, 'OK')]
+
+        def run(argv, **kw):
+            code, out = replies.pop(0)
+            return subprocess.CompletedProcess(argv, code, out, '')
+        real = Workspace('/repo', '.state', 'main', run=run)
+        runner = FakeRunner(implemented(), implemented())
+        ws = FakeWS(files=['ssdlc_impact.py'], modules=MODULES)
+        ws.run_tests = real.run_tests
+        self.make(runner, ws)._do_implement(7)
+        self.assertEqual(len(runner.calls), 2)
+        prompt = runner.calls[1][3]
+        section = prompt[prompt.index('## Test failures after your previous attempt'):]
+        self.assertLess(len(section), localtests.TEST_OUTPUT_CHARS + 500)
+        self.assertIn('FAIL: test_y (test_impact.Case.test_y)', section)
+        cut = huge[:localtests.TEST_LINE_CHARS] + localtests.LINE_CUT.format(
+            count=len(huge) - localtests.TEST_LINE_CHARS)
+        self.assertIn(cut, section)
+        self.assertIn('FAILED (failures=1)', section)
 
     def test_a_local_failure_after_the_retries_escalates_as_before(self):
         runner = self.implement(['ssdlc_impact.py'], tests=(False, False))

@@ -205,7 +205,10 @@ while it updates, is started once more after 30 seconds, in the same turn (#218)
 fails again is the turn a failure: `<agent> could not start (again, after one retry)`, an
 escalation of class `tool_failure` whatever the step, a [sync](#conflicts-with-main) with files
 in conflict on sensitive paths included. Any other start error is not retried, and is a
-`tool_failure` too. To keep turns
+`tool_failure` too. A turn of agy whose prompt is longer than the kernel accepts in one
+argument (#1122, [agy permissions](reference.md#agy-permissions)) is not started at all: `<agent>
+not started: its prompt is <n> bytes…`, a `tool_failure` that a retry with the same prompt
+would repeat. To keep turns
 from depending on an update in progress, see the recommendation under
 [Installation as a dedicated user](guide.md#installation-as-a-dedicated-user).
 

@@ -1080,6 +1080,15 @@ no test runs locally and the PR goes on to the CI. `implement_test_retries` appl
 that ran: a failure goes back to the implementer with the output, and after the last attempt the
 issue or PR goes to `agent:needs-operator`, as with `"full"`.
 
+**The output of a failed local command** (#1122), the tests or the step that
+[prepares the worktree](#preparing-the-worktree), in the prompt of the next attempt and in the
+escalation: each line cut to its first 1000 characters, followed by `… [<n> characters cut]`,
+then at most 60 lines and 12000 characters in all, without colour codes, chosen as the lines of
+a [failed CI step](#the-ci-finding): the lines that tell which tests failed and why first, then
+the last ones (`localtests.command_output_tail`). A message of an `AssertionError` that holds a
+whole file stays, cut, with the name of its test. The identities of the failed tests are read
+from the whole output, as before.
+
 **The loop of verification in the prompts** (#822). For an issue that describes a bug, the
 implement prompt asks for a test that reproduces it and fails on the base before the correction,
 then passes after it, named in the description of the PR (`pr_body`), which the reviewer reads;
@@ -2393,6 +2402,20 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   final newline may be missing), or cannot be read. The message names the extra entries, or
   the size and a SHA-256 prefix of the changed wrapper, never its content. Without an agent
   user there is no check.
+- **The prompt is one argument** (#1122). agy gets the prompt of the turn as an argument
+  (`agy -p <prompt>`), not from standard input as claude and codex do, and Linux refuses a single
+  argument longer than `MAX_ARG_STRLEN` (32 pages, 128 KiB with pages of 4 KiB, its final NUL
+  included): the start would fail with `Argument list too long`, again at each retry. devloop
+  refuses such a turn before it starts (`<agent> not started: its prompt is <n> bytes, and agy
+  takes it as one argument, which the kernel accepts up to <limit> bytes (MAX_ARG_STRLEN)…`,
+  `agents.PromptTooLarge`), a `tool_failure` as any agent that [could not
+  start](protocol.md#failed-agent-turns), also in a sync; the prompt stays in the logs of the
+  turn. The output of the tests in the prompt of a fix has its own limits (see
+  [Local tests](#local-tests)), so that it does not get there. This is the behaviour that
+  remains: a prompt of agy over the limit does not start, and the error says so. Passing the
+  prompt to agy from standard input (`--input-format stream-json`, which agy 1.5.13 declares),
+  which would lift the limit, is out of the scope of #1122 and follows in #1124, after its
+  format is verified on the real CLI.
 - **Files.** Reads and edits stay inside the turn's working directory, which agy enforces
   without rules; `read_file(...)` rules are not used, since they did not restrict reads in the
   tests on agy 1.5.9.
