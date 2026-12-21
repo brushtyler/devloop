@@ -369,7 +369,7 @@ only (the project file cannot have them):
 | `[notify] token_file` | required with `telegram` | the absolute path of the file of the bot's token, in the key_dir of devloop's user: a regular file, not a link, of that user, mode 600 (`check-host.sh` checks it); never the token itself |
 | `[notify] mailbox` | required with `mailbox` | the absolute path of `host/mailbox.sh` in the root copy of `ops/` of the supervisor, `$SUPERVISOR_OPS_DIR/host/mailbox.sh` (`check-host.sh` checks it) |
 | `[notify] interval` | `900` | the seconds within which the same notice, by key, is not sent again; a whole number of at least 1 |
-| `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051, [guide](guide.md#the-notices-of-the-queue)); a whole number of at least 1, also without a channel |
+| `[notify] queue_stopped_minutes` | `120` | the minutes of a stopped queue (ready issues that nothing blocks, no turn nor PR in progress) before its notice in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051, [guide](guide.md#the-notices-of-the-queue)), and of a blocked backlog (no turn in progress nor ready issue that may start, admitted work blocked) before its notice, at most once per UTC day for the same block (#1127); a whole number of at least 1, also without a channel |
 | `[notify] authorization_cap_notices_per_day` | `1` | the notices (activation and reopening) of the cap of the authorizations of the supervisor per UTC day and project, in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log) (#1051); the resolution is outside the limit; a whole number of at least 1, also without a channel |
 | `[notify] escalation_hours` | `12` | the hours beyond which an issue or a PR in `agent:needs-operator` is told to the operator in the mailbox (only with the backend `mailbox`; with `telegram`, a line in the log), as the condition `operator-escalation` ([guide](guide.md#the-waits-of-the-operator), #1052); a whole number of at least 1, also without a channel |
 | `[notify] host_step_hours` | `24` | the hours beyond which a step on the host that holds the auto-pin, its merge confirmed, is told to the operator in the mailbox (only with the backend `mailbox`), as the condition `host-step-pending` (#1052); a whole number of at least 1, also without a channel |
@@ -399,8 +399,8 @@ seconds and never reads the messages of the bot; an error is logged by its HTTP 
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
 `run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
-(#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>` and
-`authorization-cap:-:<episode>`, the episode being the time it began, their state in
+(#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
+`authorization-cap:-:<episode>` and `queue-blocked:-:<episode>` (#1127), the episode being the time it began, their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
 episodes are in `operator-waits.json` of the state_dir; the roles use

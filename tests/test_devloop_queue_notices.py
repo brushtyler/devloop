@@ -7,6 +7,8 @@ reached with ready issues refused (at most ``[notify] authorization_cap_notices_
 per UTC day). Each with a simulated state: under the threshold no notice, past it one, the same
 state no repetition, the resolution a distinct event, a reopening a new episode; the state in
 the state_dir across a restart; the thresholds of the overlay with their defaults; the guide.
+With #1127 a third, the blocked backlog: no turn in progress nor ready issue that may start
+while admitted work waits blocked, at most once per UTC day for the same block.
 """
 
 import dataclasses
@@ -18,12 +20,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+import test_devloop_prerequisites as prerequisites
 import test_devloop_supervisor_authorization as auth_tests
 from devloop import __main__ as main
 from devloop import config, notify, queuenotice, runloop
 from devloop.config import ConfigError, NotifyPolicy
-from devloop.planning import Snapshot
-from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_STOPPED, QueueNotices
+from devloop.planning import Snapshot, plan
+from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
 from helpers import devloop_project
 from test_devloop import CFG
 from test_devloop_notify import envelope_lines
@@ -57,8 +60,15 @@ def ready(number, **extra):
                  'admitted': True}, **extra)
 
 
-def snapshot(issues=(), prs=(), working=()):
-    return Snapshot(prs=list(prs), ready_issues=list(issues), working_issues=list(working))
+def snapshot(issues=(), prs=(), working=(), waits=None):
+    return Snapshot(prs=list(prs), ready_issues=list(issues), working_issues=list(working),
+                    base_waits=dict(waits or {}))
+
+
+def wait(holds=True, *labels, **extra):
+    """The wait of an implementation in agent:working (``Snapshot.base_waits``)."""
+    return dict({'holds': holds, 'labels': {'agent:working', *labels}, 'preflight': None,
+                 'ci': ''}, **extra)
 
 
 class Base(unittest.TestCase):
@@ -239,6 +249,244 @@ class StoppedQueueTests(Base):
         self.assertIn('is not readable', self.lines[0])
         self.tick(after=2 * HOUR)
         self.assertEqual(len(self.notifier.sent), 1)
+
+
+def pr(number, *labels):
+    """An open PR with ``labels``, whose merge mode devloop does not know."""
+    return types.SimpleNamespace(number=number, labels=set(labels), merge_mode=None)
+
+
+class BlockedBacklogTests(Base):
+    """#1127: no turn in progress nor ready issue that may start, while admitted work waits
+    blocked, for ``queue_stopped_minutes``."""
+
+    ESCALATED = {9: {'agent:needs-operator'}}
+    BLOCKED = snapshot([ready(1, blocked_by=['#2']), ready(3, cycle=['#3', '#4']),
+                        ready(5, labels={'agent:ready', 'agent:needs-supervisor'}),
+                        ready(6, admitted=False)])
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = dataclasses.replace(CFG, language='English')
+        self.reads = 0
+        self.escalated = self.ESCALATED
+
+    def read(self):
+        self.reads += 1
+        return self.escalated
+
+    def tick(self, snap=None, active=False, after=0, intentional=False):
+        self.clock.now += after
+        snap = self.BLOCKED if snap is None else snap
+        self.notices.queue(snap, self.cfg, active)
+        self.notices.blocked(snap, self.cfg, active, self.read, intentional)
+
+    def test_a_backlog_all_blocked_is_told_once_past_the_threshold(self):
+        self.tick()
+        self.tick(after=2 * HOUR - 60)
+        self.assertEqual(self.notifier.sent, [])
+        self.tick(after=60)
+        for _ in range(5):  # only the age grows
+            self.tick(after=HOUR)
+        ((event, key, text, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', f'queue-blocked:-:{int(DAY)}'))
+        self.assertEqual(notice.kind(), notify.ORDINARY)
+        self.assertEqual(notice.since, DAY)
+        self.assertEqual(notice.stopped, (
+            'the queue: no turn in progress nor ready issue that may start, and 4 admitted '
+            'items blocked (#1 (blocked by #2), #3 (dependency cycle #3, #4), '
+            '#5 (agent:needs-supervisor), #9 (escalated, agent:needs-operator))'))
+        self.assertNotIn('#6', notice.stopped)  # not admitted: no backlog yet
+        self.assertTrue(notice.action and notice.actor)
+        self.assertIsNone(notice.unblocks_itself)
+        self.assertIn('2026-12-09T10:00:00Z', text)
+        self.assertIn('changes no label, priority nor decision', text)
+        self.assertNotIn('@', text)
+        # Not a stopped queue: no ready issue may start.
+        self.assertEqual(self.events(QUEUE_STOPPED), [])
+
+    def test_independent_work_that_starts_again(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        # An independent issue becomes ready: the block is over, and the stopped queue counts.
+        free = snapshot(self.BLOCKED.ready_issues + [ready(10)])
+        self.tick(free, after=60)
+        self.assertEqual(self.events(QUEUE_BLOCKED),
+                         [('activation', f'queue-blocked:-:{int(DAY)}'),
+                          ('resolution', f'queue-blocked:-:{int(DAY)}')])
+        self.assertIn('a ready issue may start', self.notifier.sent[-1][2])
+        # Its turn starts: the stopped queue is never told, the backlog is not told again.
+        self.tick(free, active=True, after=60)
+        self.tick(snapshot(self.BLOCKED.ready_issues, working=[10]), after=3 * HOUR)
+        self.assertEqual(len(self.notifier.sent), 2)
+        # While something moves, the escalations are not read.
+        self.assertEqual(self.reads, 2)
+
+    def test_the_stopped_queue_keeps_its_meaning(self):
+        # A ready issue that may start: the stopped queue, not the blocked backlog.
+        stopped = snapshot(self.BLOCKED.ready_issues + [ready(10)])
+        self.tick(stopped)
+        self.tick(stopped, after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_STOPPED)], ['activation'])
+        self.assertEqual(self.events(QUEUE_BLOCKED), [])
+        self.assertIn('#10', self.notifier.sent[0][3].stopped)
+
+    def test_only_prs_on_hold(self):
+        held = snapshot(prs=[pr(20, 'agent:merge-hold'), pr(21, 'agent:needs-operator')])
+        self.escalated = {}
+        self.tick(held)
+        self.tick(held, after=2 * HOUR)
+        ((event, _, _, notice),) = self.notifier.sent
+        self.assertEqual(event, 'activation')
+        self.assertIn('PR #20 (on hold, agent:merge-hold), PR #21 (on hold, '
+                      'agent:needs-operator)', notice.stopped)
+        # A PR in progress (in review, waiting for its CI) is no block.
+        self.notifier.sent.clear()
+        moving = snapshot(prs=held.prs + [pr(22, 'agent:review')])
+        self.tick(moving, after=60)
+        self.tick(moving, after=3 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)], ['resolution'])
+
+    def test_an_empty_queue_is_no_block(self):
+        self.escalated = {}
+        self.tick(snapshot())
+        self.tick(snapshot(), after=3 * HOUR)
+        self.assertEqual(self.notifier.sent, [])
+        # A backlog emptied after its notice: the resolution.
+        self.escalated = self.ESCALATED
+        self.tick(after=60)
+        self.tick(after=2 * HOUR)
+        self.escalated = {}
+        self.tick(snapshot(), after=60)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution'])
+        self.assertIn('no blocked work waits any more', self.notifier.sent[-1][2])
+
+    def test_the_maintenance_is_no_block(self):
+        # The pause of the operator or the maintenance of the host: never a block.
+        self.tick(intentional=True)
+        self.tick(intentional=True, after=3 * HOUR)
+        self.assertEqual(self.notifier.sent, [])
+        self.assertEqual(self.reads, 0)
+        # A maintenance that stops the loop for 3 hours: the count starts again after it.
+        self.tick(after=HOUR)
+        self.tick(after=3 * HOUR)
+        self.assertEqual(self.notifier.sent, [])
+        self.tick(after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)], ['activation'])
+        # A maintenance that begins while it is told ends the episode.
+        self.tick(intentional=True, after=60)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution'])
+        self.assertIn('the maintenance of the host', self.notifier.sent[-1][2])
+
+    def test_the_same_block_at_most_once_per_utc_day(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        self.tick(active=True, after=60)  # a turn, then the same block again
+        self.tick(after=60)
+        again = self.clock.now
+        self.tick(after=2 * HOUR)
+        self.tick(active=True, after=60)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution'])
+        self.assertTrue(any(f'queue-blocked:{int(again)} (reopening): not sent, the same '
+                            'block' in line for line in self.lines), self.lines)
+        self.assertTrue(any(f'queue-blocked:{int(again)} (resolution): not sent' in line
+                            for line in self.lines), self.lines)
+        # Another block the same day: a reopening, told.
+        self.escalated = {9: {'agent:needs-operator'}, 11: {'agent:needs-supervisor'}}
+        self.tick(after=60)
+        self.tick(after=2 * HOUR)
+        self.assertEqual(self.events(QUEUE_BLOCKED)[-1][0], 'reopening')
+        self.assertIn('#11 (escalated, agent:needs-supervisor)', self.notifier.sent[-1][3].stopped)
+        # The first block the next UTC day: told again.
+        self.escalated = self.ESCALATED
+        self.tick(active=True, after=60)
+        self.tick(after=86400)
+        self.tick(after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution', 'reopening', 'resolution', 'activation'])
+
+    def test_the_state_survives_a_restart(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        self.notices = self.fresh()
+        self.tick(after=HOUR)
+        self.tick(active=True, after=60)
+        self.notices = self.fresh()
+        self.tick(after=60)
+        self.tick(after=2 * HOUR)  # the same block, the same day, after a restart
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution'])
+        state = json.loads((self.state / queuenotice.STATE_FILE).read_text())
+        self.assertEqual(list(state[QUEUE_BLOCKED]['told_blocks']), ['2026-12-09'])
+
+    def test_an_implementation_that_waits_is_blocked_work(self):
+        # Implementations in agent:working with no turn: one waits for its prerequisite, one
+        # for the base branch, one escalated during its wait (named once).
+        snap = snapshot(working=[7, 8, 9], waits={
+            7: wait(True, blocked_by=['#5']), 8: wait(True, base='a' * 40),
+            9: wait(False, 'agent:needs-operator')})
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR)
+        ((event, _, _, notice),) = self.notifier.sent
+        self.assertEqual(event, 'activation')
+        self.assertEqual(notice.stopped, (
+            'the queue: no turn in progress nor ready issue that may start, and 3 admitted '
+            'items blocked (#7 (blocked by #5), #8 (its implementation waits for the base '
+            f'branch to move past {"a" * 12}), #9 (agent:needs-operator))'))
+        # Its wait is over: it starts again, no block any more.
+        free = snapshot(working=[7], waits={7: wait(False, blocked_by=[])})
+        self.tick(free, after=60)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)], ['activation', 'resolution'])
+        self.assertIn('a ready issue may start', self.notifier.sent[-1][2])
+        # An issue being worked on without a wait is a turn in progress.
+        self.tick(snapshot(working=[10]), after=60)
+        self.tick(snapshot(working=[10]), after=3 * HOUR)
+        self.assertEqual(len(self.notifier.sent), 2)
+
+    def test_a_block_that_changes_during_its_episode_is_told(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        # Other work, with no turn nor anything else in between.
+        self.escalated = {}
+        other = snapshot([ready(100, blocked_by=['#101'])])
+        self.tick(other, after=2 * HOUR)
+        changed = self.clock.now
+        self.tick(other, after=2 * HOUR)  # the same block: nothing again
+        self.assertEqual(self.events(QUEUE_BLOCKED),
+                         [('activation', f'queue-blocked:-:{int(DAY)}'),
+                          ('resolution', f'queue-blocked:-:{int(DAY)}'),
+                          ('reopening', f'queue-blocked:-:{int(changed)}')])
+        self.assertIn('the blocked work or its reasons changed', self.notifier.sent[1][2])
+        notice = self.notifier.sent[2][3]
+        self.assertIn('1 admitted items blocked (#100 (blocked by #101))', notice.stopped)
+        self.assertEqual(notice.since, DAY)  # the condition lasts since its start
+        # Other reasons for the same work are another block too.
+        self.tick(snapshot([ready(100, cycle=['#100', '#101'])]), after=60)
+        self.assertIn('#100 (dependency cycle #100, #101)', self.notifier.sent[-1][3].stopped)
+        # Back to the first block, told today already: a new episode, with a line alone.
+        self.escalated = self.ESCALATED
+        self.tick(after=60)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
+                         ['activation', 'resolution', 'reopening', 'resolution', 'reopening',
+                          'resolution'])
+        self.assertTrue(any(f'queue-blocked:{int(self.clock.now)} (reopening): not sent, the '
+                            'same block' in line for line in self.lines), self.lines)
+
+    def test_an_escalated_ready_issue_is_named_once(self):
+        snap = snapshot([ready(9, labels={'agent:ready', 'agent:needs-operator'})])
+        self.assertEqual(queuenotice.blocked_backlog(snap, self.cfg, self.ESCALATED),
+                         [('issue-9', 'label', 'agent:needs-operator')])
+
+    def test_the_texts_in_italian(self):
+        self.cfg = dataclasses.replace(CFG, language='italiano')
+        self.tick()
+        self.tick(after=2 * HOUR)
+        notice = self.notifier.sent[0][3]
+        self.assertIn('#1 (bloccata da #2)', notice.stopped)
+        self.assertIn('#9 (in escalation, agent:needs-operator)', notice.stopped)
 
 
 class CapTests(Base):
@@ -440,6 +688,62 @@ class DispatcherTests(auth_tests.OwnCase):
         self.assertEqual(self.ticked(d), [])
         self.assertEqual(len(self.recorder.sent), 1)
 
+    def escalate(self, number=9):
+        """Issue ``number`` escalated to the operator, without agent:ready."""
+        def issues_with_label(label):
+            return ([{'number': number, 'title': f'Issue {number}',
+                      'labels': [{'name': label}], 'author': {'login': 'brushtyler'}}]
+                    if label == 'agent:needs-operator' else [])
+        self.gh.issues_with_label = issues_with_label
+
+    def test_a_tick_with_a_blocked_backlog(self):
+        d = self.make()
+        self.escalate()
+        self.assertEqual(self.ticked(d), [])
+        self.now += 2 * HOUR
+        self.assertEqual(self.ticked(d), [])
+        ((event, key, _, notice),) = self.recorder.sent
+        self.assertEqual((event, key), ('activation', f'queue-blocked:-:{int(auth_tests.DAY)}'))
+        self.assertIn('#9 (', notice.stopped)
+        # The labels of the escalated issue are left as they were.
+        self.assertNotIn(9, self.gh.labels)
+
+    def test_no_blocked_backlog_in_maintenance(self):
+        d = self.make()
+        self.escalate()
+        d.rest = types.SimpleNamespace(paused=lambda: None, maintenance=lambda: (1, None, 'x'),
+                                       apply=lambda actions, snap=None: actions)
+        self.ticked(d)
+        self.now += 3 * HOUR
+        self.ticked(d)
+        self.assertEqual(self.recorder.sent, [])
+
+
+class WaitingImplementationTests(unittest.TestCase):
+    """#1127: an implementation that keeps agent:working while it waits for its prerequisite
+    (#672) is blocked work, not a turn in progress."""
+
+    def test_the_dispatcher_tells_an_implementation_that_waits(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        gh, recorder, logs, now = prerequisites.ImplementGH(), Recorder(), [], [DAY]
+        d = prerequisites.Dispatcher(CFG, gh, prerequisites.FakeWS(),
+                                     prerequisites.FakeRunner(prerequisites.blocked(5)),
+                                     log=logs.append)
+        d.queue_notices = QueueNotices(state.name, recorder, log=logs.append,
+                                       clock=lambda: now[0])
+        d._do_implement(7)
+        for _ in range(2):
+            snap = d.snapshot()
+            self.assertEqual(plan(snap, CFG), [])
+            d._queue_notices(snap, False)
+            now[0] += 2 * HOUR
+        ((event, _, _, notice),) = recorder.sent
+        self.assertEqual(event, 'activation')
+        self.assertIn('#7 (', notice.stopped)
+        self.assertIn('#5', notice.stopped)
+        self.assertEqual(gh.labels[7], {'agent:working'})  # its labels left as they were
+
 
 class ConfigTests(unittest.TestCase):
     def test_the_defaults_of_the_decision(self):
@@ -484,13 +788,16 @@ class DocsTests(unittest.TestCase):
         for text in ('### The notices of the queue', 'stopped queue', '2 hours',
                      '`queue_stopped_minutes`', 'max_authorizations_per_day',
                      'once per UTC day', '`authorization_cap_notices_per_day`',
-                     'midnight UTC'):
+                     'midnight UTC', '`queue-blocked`', 'blocked backlog',
+                     'at most once per UTC day for the same block',
+                     'the pause of the operator nor the maintenance of the host'):
             with self.subTest(text=text):
                 self.assertIn(text, section)
         reference = (ROOT / 'docs/devloop/reference.md').read_text()
         for key in ('`[notify] queue_stopped_minutes`',
                     '`[notify] authorization_cap_notices_per_day`',
-                    '`queue-stopped:-:<episode>`', '`authorization-cap:-:<episode>`'):
+                    '`queue-stopped:-:<episode>`', '`authorization-cap:-:<episode>`',
+                    '`queue-blocked:-:<episode>`'):
             with self.subTest(key=key):
                 self.assertIn(key, reference)
 

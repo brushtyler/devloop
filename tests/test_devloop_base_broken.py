@@ -313,14 +313,14 @@ class WaitTests(unittest.TestCase):
     def test_the_issue_waits_while_the_base_stays(self):
         snap, logs = self.snapshot(BASE, [self.broken_comment()])
         self.assertEqual(snap.base_waits, {7: {'holds': True, 'labels': {'agent:working'},
-                                               'preflight': None, 'ci': ''}})
+                                               'preflight': None, 'ci': '', 'base': BASE}})
         self.assertEqual([(a.kind, a.number) for a in plan(snap, CFG)], [])
         self.assertTrue(any('waits for main' in line for line in logs))
 
     def test_the_issue_starts_again_once_the_base_advances(self):
         snap, _ = self.snapshot('e' * 40, [self.broken_comment()])
         self.assertEqual(snap.base_waits, {7: {'holds': False, 'labels': {'agent:working'},
-                                               'preflight': None, 'ci': ''}})
+                                               'preflight': None, 'ci': '', 'base': BASE}})
         actions = plan(snap, CFG)
         self.assertEqual([(a.kind, a.number, a.reason) for a in actions],
                          [('implement', 7, BASE_REPAIRED)])
