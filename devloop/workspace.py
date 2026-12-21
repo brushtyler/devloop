@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .agentuser import BASH, SHARED_DIR, TMP, SharedDir, with_git_config
-from .localtests import failed_cases, prepared_output
+from .localtests import command_output_tail, failed_cases, prepared_output
 from .testcost import SAMPLE_SECONDS, Meter
 from .turnunit import split_outcome
 
@@ -1961,13 +1961,14 @@ class Workspace:
         user (#415) the command runs as that user, and git trusts ``path``, which belongs to the
         dispatcher's user (#500, ``AgentUser.git_env``). The identities of the failed tests,
         read from the whole output, are kept for ``failed_cases`` (#459). Python writes no
-        bytecode (``NO_BYTECODE``, #660)."""
+        bytecode (``NO_BYTECODE``, #660). The tail is ``command_output_tail``: each line cut, and
+        at most its lines and characters, the failures first (#1122)."""
         self._failed[str(path)] = None
         done = self._run_command(path, command, timeout)
         if done is None:
             return False, f'Test command timed out after {timeout}s'
         output = (done.stdout + '\n' + done.stderr).strip()
-        tail = '\n'.join(output.splitlines()[-60:])
+        tail = command_output_tail(output)
         self._failed[str(path)] = [] if done.returncode == 0 else failed_cases(output)
         return done.returncode == 0, tail
 
@@ -2013,7 +2014,7 @@ class Workspace:
         if done is None:
             return False, f'Prepare command timed out after {timeout}s'
         output = (done.stdout + '\n' + done.stderr).strip()
-        return done.returncode == 0, '\n'.join(output.splitlines()[-60:])
+        return done.returncode == 0, command_output_tail(output)
 
     def prepare_cache(self, project):
         """The cache of the step that prepares the worktrees of ``project`` (#696):

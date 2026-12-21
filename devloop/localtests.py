@@ -173,6 +173,15 @@ def suite_summary(log):
 # FAILED_STEP_LINES and FAILED_STEP_CHARS characters in all, line breaks included.
 FAILED_STEP_LINES = 40
 FAILED_STEP_CHARS = 3000
+# The lines of the output of a failed local command shown in the prompt of the next attempt and
+# in the escalation (#1122, ``command_output_tail``): at most TEST_OUTPUT_LINES and
+# TEST_OUTPUT_CHARS characters in all, each line cut to TEST_LINE_CHARS characters, followed by
+# LINE_CUT. A single line of an AssertionError can hold a whole file: in the argument of agy's
+# prompt it stopped the turn before it started (``agents.PromptTooLarge``).
+TEST_OUTPUT_LINES = 60
+TEST_OUTPUT_CHARS = 12000
+TEST_LINE_CHARS = 1000
+LINE_CUT = ' … [{count} characters cut]'
 # What `gh run view --log-failed` puts before each line (job, step, timestamp), or the leading
 # UTC timestamp of the REST job log endpoint (#1109), and the colour codes of a terminal.
 _GH_LOG_PREFIX = re.compile(
@@ -273,6 +282,34 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
     the log within what is left, where the failure lines they reach count only once."""
     lines = [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
              for line in (log or '').splitlines()]
+    return _selected_lines(lines, max_lines, max_chars)
+
+
+def command_output_tail(output, max_lines=TEST_OUTPUT_LINES, max_chars=TEST_OUTPUT_CHARS,
+                        line_chars=TEST_LINE_CHARS):
+    """The lines of ``output``, the whole output of a local command (the tests, the step that
+    prepares a worktree), shown in the prompt of the next attempt and in the escalation
+    (#1122): without colour codes and the blank lines at the end, each line cut to
+    ``line_chars`` characters (``cut_line``), then chosen as ``failed_step_lines`` chooses
+    those of a failed CI step: the lines that tell which tests failed and why first, then the
+    last ones, at most ``max_lines`` and ``max_chars`` characters in all. One string."""
+    lines = [cut_line(_ANSI.sub('', line).rstrip(), line_chars)
+             for line in (output or '').splitlines()]
+    return '\n'.join(_selected_lines(lines, max_lines, max_chars))
+
+
+def cut_line(line, max_chars=TEST_LINE_CHARS):
+    """``line`` cut to its first ``max_chars`` characters, followed by ``LINE_CUT`` with the
+    number of characters left out (#1122); as it is when not longer."""
+    if len(line) <= max_chars:
+        return line
+    return line[:max_chars] + LINE_CUT.format(count=len(line) - max_chars)
+
+
+def _selected_lines(lines, max_lines, max_chars):
+    """The lines of ``lines`` that ``failed_step_lines`` shows, the blank ones at the end left
+    out (#873, #930)."""
+    lines = list(lines)
     while lines and not lines[-1]:
         lines.pop()
     tail = _last_lines(lines, max_lines, max_chars)

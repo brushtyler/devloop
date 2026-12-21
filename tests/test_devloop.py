@@ -703,6 +703,43 @@ class AgentCommandTests(unittest.TestCase):
             self.assertEqual(sleeps, [])
             self.assertNotIn('retry', str(ctx.exception))
 
+    def test_an_agy_prompt_over_the_argument_limit_is_refused_before_it_starts(self):
+        # #1122: agy gets its prompt as one argument (``agy -p <prompt>``), and the kernel
+        # refuses one over MAX_ARG_STRLEN: the exec failed with a bare "[Errno 7] Argument list
+        # too long", again at each retry. The turn is refused before it starts, and says why.
+        with tempfile.TemporaryDirectory() as tmp:
+            calls, started = [], []
+
+            def fake_run(argv, **kw):
+                calls.append(argv)
+                raise AssertionError('not started')
+            runner = agents.AgentRunner(tmp, 10, run=fake_run, sleep=lambda s: None,
+                                        on_turn=lambda agent, path: started.append(path))
+            prompt = 'x' * agents.MAX_ARG_STRLEN
+            with self.assertRaises(agents.PromptTooLarge) as ctx:
+                runner.run(CFG.agent('agy'), 'write', prompt, 'implement', tmp, 'issue-1')
+            self.assertEqual((calls, started), ([], []))
+            self.assertIsInstance(ctx.exception, agents.StartFailure)  # a tool_failure
+            message = str(ctx.exception)
+            self.assertIn('agy not started: its prompt is', message)
+            self.assertIn(f'up to {agents.MAX_ARG_STRLEN - 1} bytes (MAX_ARG_STRLEN)', message)
+            self.assertIn('not started', ctx.exception.log.read_text())
+            self.assertIsNone(runner.last_report)
+
+    def test_the_argument_limit_counts_bytes_and_only_for_a_prompt_in_the_arguments(self):
+        agy, claude = CFG.agent('agy'), CFG.agent('claude')
+        limit = agents.MAX_ARG_STRLEN
+        self.assertIsNone(agents.prompt_too_large(agy, 'x' * (limit - 1), None))
+        self.assertIsNotNone(agents.prompt_too_large(agy, 'x' * limit, None))
+        self.assertIsNotNone(agents.prompt_too_large(agy, 'è' * (limit // 2), None))
+        # claude and codex read it from stdin: no limit of the kernel.
+        self.assertIsNone(agents.prompt_too_large(claude, 'x' * limit, 'x' * limit))
+        for kind in ('claude', 'codex', 'agy'):
+            argv, stdin = agents.build_command(CFG.agent(kind), 'write', 'p',
+                                               schema_file=schema.schema_path('fix'),
+                                               out_file='o')
+            self.assertEqual((stdin is None, 'p' in argv), (kind == 'agy', kind == 'agy'))
+
     def test_runner_reports_timeouts(self):
         def fake_run(argv, **kw):
             raise subprocess.TimeoutExpired(argv, 1)
