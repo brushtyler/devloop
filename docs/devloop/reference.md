@@ -4082,8 +4082,19 @@ name = "claude-supervisor"
 kind = "claude"
 provider = "anthropic"
 model = "claude-opus-5-5"
+effort = "high" # optional (#1117)
 ```
 
+- `effort` (#1117) is optional for backwards compatibility: when omitted, devloop loads `effort = ""`
+  and `ops/host/start-role.sh` leaves the reasoning level to the CLI's configuration. When set, it
+  must be a non-empty string supported by the configured CLI (`claude`: `low`, `medium`, `high`,
+  `max`; `codex`: `minimal`, `low`, `medium`, `high`, `xhigh`; `agy`: `minimal`, `low`, `medium`,
+  `high`, `xhigh`, `max`, coherent with any level suffix on `model`). devloop also rejects an
+  incompatible `kind`, `provider` and `model` combination (for example a `gpt-*` model with `claude`
+  or a `claude-*` model with `codex`) at startup. `start-role.sh` passes the explicit `effort` per
+  session on the CLI command line (`--effort <effort>` for Claude Code, `-c
+  model_reasoning_effort="<effort>"` for Codex), so multiple projects sharing the same supervisor
+  system user can use distinct efforts without mutating shared CLI configuration files.
 - `claude-supervisor` is not a key of `[agents]`: devloop does not run the supervisor. Its `name`
   names agent and role in full (`<kind>-supervisor`), and no agent may have it nor be called
   `supervisor`.

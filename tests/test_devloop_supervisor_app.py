@@ -93,7 +93,7 @@ class ConfigTests(unittest.TestCase):
                 ({'provider': ' '}, 'provider: must not be empty'),
                 ({'model': ''}, 'model: must not be empty'),
                 ({'model': 5}, 'model: expected str'),
-                ({'effort': 'high'}, "unknown key 'effort'")):
+                ({'extra': 'high'}, "unknown key 'extra'")):
             with self.subTest(change=change), self.assertRaisesRegex(ConfigError, error):
                 config.parse_config(with_roles(supervisor=dict(TABLE, **change)))
         for key in ('name', 'kind', 'provider', 'model'):
@@ -102,6 +102,55 @@ class ConfigTests(unittest.TestCase):
                 config.parse_config(with_roles(supervisor=table))
         with self.assertRaisesRegex(ConfigError, 'an agent or a table'):
             config.parse_config(with_roles(supervisor=['claude']))
+
+    def test_optional_effort_and_profile_compatibility_for_supervisor(self):
+        # #1117: optional effort per project, validated per CLI, while preserving backwards
+        # compatibility when omitted.
+        claude_base = {'name': 'claude-supervisor', 'kind': 'claude', 'provider': 'anthropic',
+                       'model': 'claude-opus-5-5'}
+        codex_base = {'name': 'codex-supervisor', 'kind': 'codex', 'provider': 'openai',
+                      'model': 'gpt-6.1-sol'}
+        # Valid efforts per CLI.
+        for effort in ('low', 'medium', 'high', 'max'):
+            with self.subTest(cli='claude', effort=effort):
+                cfg = config.parse_config(with_roles(supervisor=dict(claude_base, effort=effort)))
+                self.assertEqual(cfg.supervisor_actor,
+                                 SupervisorActor(**claude_base, effort=effort))
+        for effort in ('minimal', 'low', 'medium', 'high', 'xhigh'):
+            with self.subTest(cli='codex', effort=effort):
+                cfg = config.parse_config(with_roles(supervisor=dict(codex_base, effort=effort)))
+                self.assertEqual(cfg.supervisor_actor,
+                                 SupervisorActor(**codex_base, effort=effort))
+        # agy effort coherent with suffix or without suffix.
+        cfg = config.parse_config(with_roles(supervisor=dict(TABLE, effort='high')))
+        self.assertEqual(cfg.supervisor_actor.effort, 'high')
+        # Overlay loads effort too.
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / 'config.local.toml'
+            local.write_text('[roles.supervisor]\nname = "codex-supervisor"\nkind = "codex"\n'
+                             'provider = "openai"\nmodel = "gpt-6.1-sol"\neffort = "xhigh"\n')
+            cfg = devloop_project.load(local)
+        self.assertEqual(cfg.supervisor_actor,
+                         SupervisorActor('codex-supervisor', 'codex', 'openai',
+                                         'gpt-6.1-sol', 'xhigh'))
+        # Invalid efforts or incompatible CLI/model/provider stop devloop.
+        for table, error in (
+                (dict(claude_base, effort='xhigh'), "not supported by CLI 'claude'"),
+                (dict(claude_base, effort='minimal'), "not supported by CLI 'claude'"),
+                (dict(claude_base, effort=''), 'effort: must not be empty'),
+                (dict(claude_base, effort=3), 'effort: expected str'),
+                (dict(codex_base, effort='max'), "not supported by CLI 'codex'"),
+                (dict(codex_base, effort='ultra'), "not supported by CLI 'codex'"),
+                (dict(TABLE, effort='low'), "contradicts the level 'high'"),
+                (dict(claude_base, model='gpt-6.1-sol'), "not compatible with CLI 'claude'"),
+                (dict(codex_base, model='claude-opus-5-5'), "not compatible with CLI 'codex'"),
+                (dict(claude_base, provider='openai', model='custom-model'),
+                 "not compatible with CLI 'claude'"),
+                (dict(codex_base, provider='anthropic', model='custom-model'),
+                 "not compatible with CLI 'codex'"),
+                (dict(claude_base, provider='custom'), "is a model of 'anthropic'")):
+            with self.subTest(table=table), self.assertRaisesRegex(ConfigError, error):
+                config.parse_config(with_roles(supervisor=table))
 
     def test_the_actor_needs_its_role_app(self):
         without = {k: v for k, v in DATA['apps'].items() if k != 'supervisor'}

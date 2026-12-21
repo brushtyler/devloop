@@ -948,6 +948,243 @@ sys.exit(1 if missing else 0)
 EOF
 }
 
+# ops_role_profile_validate CLI MODELLO EFFORT FORNITORE [CHI] (#1117): controlla la compatibilità
+# del profilo del ruolo (CLI, modello, effort e fornitore) prima di cambiare stato o avviare la
+# sessione. CHI è role (default, per --check del supervisore: rifiuta agy), host o launch (avvio
+# diretto da tabella [roles.supervisor] già configurata). Con OPS_PROFILE_CHECK_FMT=todo stampa
+# le righe "  da fare: ..." / "  ok: ..." come ops_cli_readiness; altrimenti il solo motivo su
+# stdout. Torna 0 se compatibile, 1 se no. Python isolato, come ops_cli_readiness.
+ops_role_profile_validate() {
+    python3 -I -B - "$@" <<'EOF'
+import os, re, sys
+cli, model, effort, provider = sys.argv[1:5]
+who = sys.argv[5] if len(sys.argv) > 5 else 'role'
+fmt_todo = os.environ.get('OPS_PROFILE_CHECK_FMT') == 'todo'
+
+CLI_EFFORTS = {
+    'claude': ('low', 'medium', 'high', 'max'),
+    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+    'agy': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+}
+CLI_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai'}
+MODEL_PROVIDERS = (('claude-', 'anthropic'), ('gpt-', 'openai'), ('gemini-', 'google'))
+KNOWN_PROVIDERS = frozenset(p for _, p in MODEL_PROVIDERS)
+errors = []
+
+
+def prefix_provider(name):
+    low = name.lower()
+    for pref, prov in MODEL_PROVIDERS:
+        if low.startswith(pref):
+            return prov
+    return ''
+
+
+def agy_suffix(name):
+    for level in CLI_EFFORTS['agy']:
+        if name.endswith('-' + level) and len(name) > len(level) + 1:
+            return level
+    return ''
+
+
+if cli not in CLI_EFFORTS:
+    errors.append(f"CLI sconosciuta: '{cli}' (claude, codex o agy)")
+elif cli == 'agy' and who == 'role':
+    errors.append("agy non è ammessa per il supervisore finché non è provata (ADR 0002): "
+                  "scegliere claude o codex")
+
+if model and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}', model):
+    errors.append(f"modello non valido: '{model}'")
+
+norm_provider = provider.strip().lower() if provider else ''
+if provider and not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', norm_provider):
+    errors.append(f"fornitore non valido: '{provider}'")
+
+if cli in CLI_EFFORTS and model:
+    cli_prov = CLI_PROVIDERS.get(cli, '')
+    known = prefix_provider(model)
+    if cli_prov and known and known != cli_prov:
+        errors.append(f"profilo non supportato: il modello '{model}' appartiene al fornitore "
+                      f"'{known}', non compatibile con la CLI '{cli}'")
+    if norm_provider and known and known != norm_provider:
+        errors.append(f"profilo non supportato: il modello '{model}' appartiene al fornitore "
+                      f"'{known}', non a '{norm_provider}'")
+    if cli_prov and norm_provider in KNOWN_PROVIDERS and norm_provider != cli_prov:
+        errors.append(f"profilo non supportato: il fornitore '{norm_provider}' non è compatibile "
+                      f"con la CLI '{cli}' (atteso '{cli_prov}')")
+elif cli in CLI_EFFORTS and norm_provider:
+    cli_prov = CLI_PROVIDERS.get(cli, '')
+    if cli_prov and norm_provider in KNOWN_PROVIDERS and norm_provider != cli_prov:
+        errors.append(f"profilo non supportato: il fornitore '{norm_provider}' non è compatibile "
+                      f"con la CLI '{cli}' (atteso '{cli_prov}')")
+
+if effort and cli in CLI_EFFORTS:
+    allowed = CLI_EFFORTS[cli]
+    if effort not in allowed:
+        errors.append(f"profilo non supportato: effort '{effort}' non supportato da {cli} "
+                      f"(ammessi: {', '.join(allowed)})")
+    elif cli == 'agy' and model:
+        suffix = agy_suffix(model)
+        if suffix and suffix != effort:
+            errors.append(f"profilo non supportato: effort '{effort}' contraddice il suffisso "
+                          f"'{suffix}' del modello '{model}'")
+
+if errors:
+    for err in errors:
+        print(f'  da fare: {err}' if fmt_todo else err)
+    sys.exit(1)
+if fmt_todo:
+    parts = [f'CLI {cli}']
+    if model:
+        parts.append(f'modello {model}')
+    if effort:
+        parts.append(f'effort {effort}')
+    if norm_provider:
+        parts.append(f'fornitore {norm_provider}')
+    print('  ok: profilo compatibile (' + ', '.join(parts) + ')')
+sys.exit(0)
+EOF
+}
+
+# ops_cli_profile_inspect CLI HOME WORKDIR [REQ_MODEL] [REQ_EFFORT] [REQ_ORIGIN] (#1117): legge
+# la configurazione a strati della CLI (stessa precedenza di ops_cli_readiness) e stampa profilo
+# richiesto, profilo effettivo previsto e origine della configurazione, indicando effort
+# "sconosciuto" quando la CLI non lo attesta nei propri file e [roles.supervisor] non lo imposta.
+# Python isolato, senza avviare la CLI né leggere credenziali.
+ops_cli_profile_inspect() {
+    python3 -I -B - "$@" <<'EOF'
+import json, os, sys, tomllib
+cli = sys.argv[1]
+home = sys.argv[2] if len(sys.argv) > 2 else ''
+workdir = sys.argv[3] if len(sys.argv) > 3 else ''
+req_model = sys.argv[4] if len(sys.argv) > 4 else ''
+req_effort = sys.argv[5] if len(sys.argv) > 5 else ''
+req_origin = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else 'overlay [roles.supervisor]'
+LIMIT = 1 << 20
+
+
+def load(path, kind):
+    if not path:
+        return None
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(LIMIT + 1)
+    except OSError:
+        return None
+    if len(raw) > LIMIT:
+        return None
+    try:
+        text = raw.decode('utf-8')
+        data = json.loads(text) if kind == 'json' else tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def short(path):
+    if home and (path == home or path.startswith(home + '/')):
+        return '~' + path[len(home):]
+    return path
+
+
+def cli_config_effort():
+    if cli == 'claude':
+        effort, src = '', ''
+        paths = []
+        if home:
+            paths.append(os.path.join(home, '.claude/settings.json'))
+        if workdir:
+            paths.append(os.path.join(workdir, '.claude/settings.json'))
+            paths.append(os.path.join(workdir, '.claude/settings.local.json'))
+        for path in paths:
+            data = load(path, 'json')
+            if not isinstance(data, dict):
+                continue
+            val = data.get('effortLevel')
+            if isinstance(val, str) and val.strip():
+                effort, src = val.strip(), f'{short(path)} (effortLevel)'
+            env = data.get('env')
+            if isinstance(env, dict):
+                ev = env.get('CLAUDE_CODE_EFFORT_LEVEL')
+                if isinstance(ev, str) and ev.strip():
+                    effort, src = ev.strip(), f'{short(path)} (env.CLAUDE_CODE_EFFORT_LEVEL)'
+        return effort, src
+    if cli == 'codex':
+        config = load(os.path.join(home, '.codex/config.toml'), 'toml') if home else None
+        config = config if isinstance(config, dict) else {}
+        origin = {}
+
+        def merge(base, over, label):
+            for key, value in over.items():
+                if isinstance(value, dict) and isinstance(base.get(key), dict):
+                    base[key] = merge(dict(base[key]), value, None)
+                else:
+                    base[key] = value
+                if label:
+                    origin[key] = label
+            return base
+
+        effective = merge({}, config, '~/.codex/config.toml') if config else {}
+        markers = config.get('project_root_markers', ['.git'])
+        if workdir and isinstance(markers, list) and all(
+                isinstance(m, str) and m and not m.startswith('/') for m in markers):
+            real_workdir = os.path.realpath(workdir)
+            chain, directory = [], real_workdir
+            while True:
+                chain.append(directory)
+                if not markers or any(os.path.lexists(os.path.join(directory, m)) for m in markers):
+                    break
+                parent = os.path.dirname(directory)
+                if parent == directory:
+                    chain = [real_workdir]
+                    break
+                directory = parent
+            real_home = os.path.realpath(home) if home else ''
+            for directory in reversed(chain):
+                if real_home and directory == real_home:
+                    continue
+                path = os.path.join(directory, '.codex/config.toml')
+                layer = load(path, 'toml')
+                if not isinstance(layer, dict):
+                    continue
+                label = short(os.path.join(workdir, os.path.relpath(path, real_workdir))) \
+                    if directory == real_workdir else short(path)
+                merge(effective, layer, label)
+        profile = effective.get('profile')
+        profiles = effective.get('profiles')
+        if isinstance(profile, str) and isinstance(profiles, dict) \
+                and isinstance(profiles.get(profile), dict):
+            merge(effective, profiles[profile], f'profilo {profile} di {origin.get("profiles", "~/.codex/config.toml")}')
+        val = effective.get('model_reasoning_effort')
+        if isinstance(val, str) and val.strip():
+            src = origin.get('model_reasoning_effort', '~/.codex/config.toml')
+            return val.strip(), f'{src} (model_reasoning_effort)'
+        return '', ''
+    return '', ''
+
+
+cfg_effort, cfg_src = cli_config_effort()
+model_txt = req_model or 'non impostato'
+req_effort_txt = req_effort or 'non impostato'
+if req_effort:
+    eff_effort = req_effort
+    eff_origin = f'{req_origin} (opzione CLI all\'avvio)'
+    if cfg_effort:
+        eff_origin += f'; prevale su {cfg_src}'
+elif cfg_effort:
+    eff_effort = cfg_effort
+    eff_origin = f'modello da {req_origin}; effort da {cfg_src}'
+else:
+    eff_effort = 'sconosciuto'
+    eff_origin = f'modello da {req_origin}; effort non attestato dalla CLI'
+
+print(f'  ok: profilo richiesto: CLI {cli}, modello {model_txt}, effort {req_effort_txt} '
+      f'(origine: {req_origin})')
+print(f'  ok: profilo effettivo previsto: CLI {cli}, modello {model_txt}, effort {eff_effort} '
+      f'(origine: {eff_origin})')
+EOF
+}
+
 # overlay_declares_app FILE ROLE: l'overlay FILE ha la tabella [apps.ROLE]. Un overlay che manca o
 # non si legge non dichiara nulla.
 overlay_declares_app() {

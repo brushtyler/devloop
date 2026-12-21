@@ -367,10 +367,16 @@ esac''')
         # role status shows the supervisor alone, whatever the overlay still holds.
         done = self.role('status')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout, 'devloop: supervisor: [roles.supervisor] claude-supervisor: '
-                                      'CLI claude, modello claude-opus-5-5, fornitore anthropic; '
-                                      'nessuna sessione devloop-supervisor-widget di '
-                                      'supervisor-set\n')
+        self.assertEqual(
+            done.stdout,
+            'devloop: supervisor: [roles.supervisor] claude-supervisor: CLI claude, modello '
+            'claude-opus-5-5, fornitore anthropic; nessuna sessione devloop-supervisor-widget di '
+            'supervisor-set\n'
+            'devloop: supervisor: profilo richiesto: CLI claude, modello claude-opus-5-5, effort '
+            'non impostato, fornitore anthropic (origine: overlay [roles.supervisor]); profilo '
+            'effettivo: nessuna sessione attiva (al prossimo avvio: CLI claude, modello '
+            'claude-opus-5-5, effort sconosciuto; origine: modello da overlay [roles.supervisor]; '
+            'effort non attestato dalla CLI)\n')
         # The help names neither disable nor enable.
         done = self.devloop('--help', uid=1000)
         self.assertEqual(done.returncode, 0)

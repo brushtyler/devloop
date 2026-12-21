@@ -533,15 +533,29 @@ class SupervisorActor:
     ``claude-supervisor``. devloop does not run it, so it is not in ``[agents]``; it signs with
     the role app ``[apps.supervisor]``, which no agent declares. ``kind``, ``provider`` and
     ``model`` say which agent runs it, for the check on the PRs implemented by the same agent
-    (``SupervisionMixin._supervisor_implemented``)."""
+    (``SupervisionMixin._supervisor_implemented``). ``effort`` (#1117), optional, records the
+    validated reasoning effort passed to the supervisor's CLI per project (``''`` when omitted)."""
     name: str
     kind: str
     provider: str
     model: str
+    effort: str = ''
 
 
-# The keys of the ``[roles.supervisor]`` table.
-SUPERVISOR_KEYS = ('name', 'kind', 'provider', 'model')
+# The keys of the ``[roles.supervisor]`` table (#408, optional ``effort`` #1117).
+SUPERVISOR_REQUIRED_KEYS = ('name', 'kind', 'provider', 'model')
+SUPERVISOR_KEYS = (*SUPERVISOR_REQUIRED_KEYS, 'effort')
+# Validated reasoning effort levels per CLI for ``[roles.supervisor]`` (#1117).
+SUPERVISOR_EFFORTS = {
+    'claude': ('low', 'medium', 'high', 'max'),
+    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+    'agy': AGY_LEVELS,
+}
+# Single-provider CLIs: models or providers of another known provider are incompatible (#1117).
+SUPERVISOR_CLI_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai'}
+_KNOWN_PROVIDERS = frozenset(provider for _, provider in (('claude-', 'anthropic'),
+                                                          ('gpt-', 'openai'),
+                                                          ('gemini-', 'google')))
 
 
 @dataclass(frozen=True)
@@ -558,8 +572,8 @@ class CoordinatorActor:
     model: str
 
 
-# The keys of the ``[roles.coordinator]`` table: those of the supervisor actor, all required.
-COORDINATOR_KEYS = SUPERVISOR_KEYS
+# The keys of the ``[roles.coordinator]`` table: all required.
+COORDINATOR_KEYS = ('name', 'kind', 'provider', 'model')
 
 
 # The roles of a turn in the budget envelope (#365): the kinds of the turns charged to a story.
@@ -2539,12 +2553,54 @@ def parse_conclave(data, agents):
     return keys
 
 
+def validate_supervisor_profile(kind, provider, model, effort=None, where='roles.supervisor'):
+    """Validate the ``[roles.supervisor]`` profile tuple ``(kind, provider, model, effort)``
+    (#1117): ``kind`` in ``AGENT_KINDS``, non-empty ``provider`` and ``model``, compatibility of
+    ``kind``/``provider``/``model``, and optional ``effort`` validated for ``kind``. Returns the
+    validated ``effort`` string (``''`` when omitted)."""
+    if kind not in AGENT_KINDS:
+        raise ConfigError(f'{where}.kind: must be one of {AGENT_KINDS}')
+    for key, text in (('provider', provider), ('model', model)):
+        if not text.strip():
+            raise ConfigError(f'{where}.{key}: must not be empty')
+    norm_provider = provider.strip().lower()
+    cli_provider = SUPERVISOR_CLI_PROVIDERS.get(kind)
+    known = prefix_provider(model)
+    if cli_provider and known and known != cli_provider:
+        raise ConfigError(f'{where}.model: {model!r} is a model of {known!r}, not compatible '
+                          f'with CLI {kind!r}')
+    if known and known != norm_provider:
+        raise ConfigError(f'{where}.provider: {model!r} is a model of {known!r}, not of '
+                          f'{norm_provider!r}')
+    if cli_provider and norm_provider in _KNOWN_PROVIDERS and norm_provider != cli_provider:
+        raise ConfigError(f'{where}.provider: {norm_provider!r} is not compatible with CLI '
+                          f'{kind!r} (expected {cli_provider!r})')
+    if effort is None:
+        return ''
+    if not isinstance(effort, str):
+        raise ConfigError(f'{where}.effort: expected str, got {type(effort).__name__}')
+    if not effort.strip():
+        raise ConfigError(f'{where}.effort: must not be empty')
+    allowed = SUPERVISOR_EFFORTS[kind]
+    if effort not in allowed:
+        raise ConfigError(f'{where}.effort: {effort!r} is not supported by CLI {kind!r}, use '
+                          f'one of {allowed}')
+    if kind == 'agy':
+        suffix = split_model('agy', model)[1]
+        if suffix and suffix != effort:
+            raise ConfigError(f'{where}.effort: {effort!r} contradicts the level {suffix!r} '
+                              f'the model id {model!r} ends with: set the same level, or the '
+                              'model name without it')
+    return effort
+
+
 def parse_supervisor(roles, agents):
     """``(supervisor, actor)`` of ``roles.supervisor``: ``('', None)`` without it. As a string
     it is the key of a configured agent, which signs with that agent's app (#172), and
     ``actor`` is None. As a table (ADR 0005, P5-4, #408) it is the supervisor actor, with the
-    keys of ``SUPERVISOR_KEYS``: ``name`` names agent and role in full (``<kind>-supervisor``)
-    and is not a key of ``[agents]``, since devloop does not run it."""
+    keys of ``SUPERVISOR_KEYS`` (required ``name``, ``kind``, ``provider``, ``model``; optional
+    ``effort``, #1117): ``name`` names agent and role in full (``<kind>-supervisor``) and is not
+    a key of ``[agents]``, since devloop does not run it."""
     if 'supervisor' not in roles:
         return '', None
     value = roles['supervisor']
@@ -2562,7 +2618,8 @@ def parse_supervisor(roles, agents):
     unknown = sorted(set(value) - set(SUPERVISOR_KEYS))
     if unknown:
         raise ConfigError(f'{where}: unknown key {unknown[0]!r}')
-    name, kind, provider, model = (_require(value, key, str, where) for key in SUPERVISOR_KEYS)
+    name, kind, provider, model = (_require(value, key, str, where)
+                                   for key in SUPERVISOR_REQUIRED_KEYS)
     if kind not in AGENT_KINDS:
         raise ConfigError(f'{where}.kind: must be one of {AGENT_KINDS}')
     if name != f'{kind}-supervisor':
@@ -2571,10 +2628,10 @@ def parse_supervisor(roles, agents):
     if name in agents:
         raise ConfigError(f'{where}.name: {name!r} is an agent of [agents]; the supervisor '
                           'actor is not run by devloop')
-    for key, text in (('provider', provider), ('model', model)):
-        if not text.strip():
-            raise ConfigError(f'{where}.{key}: must not be empty')
-    return name, SupervisorActor(name=name, kind=kind, provider=provider, model=model)
+    raw_effort = value['effort'] if 'effort' in value else None
+    effort = validate_supervisor_profile(kind, provider, model, raw_effort, where)
+    return name, SupervisorActor(name=name, kind=kind, provider=provider, model=model,
+                                 effort=effort)
 
 
 def parse_coordinator(roles, agents):
