@@ -65,6 +65,34 @@ _BODY_STEP = re.compile(
     re.IGNORECASE,
 )
 _OTHER_PR = re.compile(r'\b(?:PR|pull\s+request)\s*#\d+\b', re.IGNORECASE)
+# Dependency references to another PR (e.g. "dipende dalla PR #1100", "depends on PR #1100") do
+# not attribute the sentence's step or reservation to that other PR.
+_DEPENDENCY_PR_PREFIX = re.compile(
+    r'\b(?:dipend(?:e|ono|ente|enti)\s+da(?:lla|l|lle)?|'
+    r'bloccat[oaie]\s+da(?:lla|l|lle)?|'
+    r'dopo(?:\s+(?:la|il))?|'
+    r'segu(?:e|ono)(?:\s+(?:la|il))?|'
+    r'richied(?:e|ono)(?:\s+(?:la|il))?|'
+    r'depends?\s+on(?:\s+the)?|'
+    r'blocked\s+by(?:\s+the)?|'
+    r'after(?:\s+the)?|'
+    r'follows?(?:\s+the)?|'
+    r'requires?(?:\s+the)?)\s*[\[*_]*$',
+    re.IGNORECASE,
+)
+_DEPENDENCY_PR_CONT = re.compile(
+    r'^(?:\]\([^)]*\))?[*_]*\s*(?:,|e|ed|and)\s*(?:da(?:lla|l|lle)?\s+)?[\[*_]*$',
+    re.IGNORECASE,
+)
+# Follow-up sentence in a paragraph already describing another PR (e.g. "La PR #1110 attua Q10-5.
+# L'ADR 0010 §7 riserva espressamente il suo merge all'operatore.") that refers anaphorically to
+# that other PR's merge.
+_ANAPHORIC_MERGE = re.compile(
+    r'\b(?:(?:il\s+)?suo\s+merge|its\s+merge|their\s+merge|'
+    r'ne\s+riserv\w*\s+(?:espressamente\s+)?(?:il\s+)?merge|'
+    r'merge\s+(?:di\s+quella|of\s+that)\s+(?:PR|pull\s+request))\b',
+    re.IGNORECASE,
+)
 _INLINE_CODE = re.compile(r'(`+)(?:(?!\1).)+\1')
 _INLINE_STEP = re.compile(r'^(?:[A-Z][A-Z0-9]{0,3}-\d+[a-z]?|#\d+)$')
 _HEADING_LINE = re.compile(r' {0,3}#{1,6}(?:[ \t]|$)')
@@ -245,6 +273,37 @@ def explicit_reservation(text, *, skip_quotes=False):
     return ''
 
 
+def _has_other_pr_subject(sentence):
+    """Whether ``sentence`` mentions another PR (``PR #<n>``) other than as a dependency
+    reference (e.g. ``dipende dalla PR #1100``, ``depends on PR #1100``)."""
+    dep_end = None
+    for match in _OTHER_PR.finditer(sentence):
+        before = sentence[:match.start()]
+        if _DEPENDENCY_PR_PREFIX.search(before) or (
+            dep_end is not None and _DEPENDENCY_PR_CONT.fullmatch(sentence[dep_end:match.start()])
+        ):
+            dep_end = match.end()
+            continue
+        return True
+    return False
+
+
+def _own_sentences(text, *, keep_steps=False, skip_anaphoric_merge=False):
+    """Yield sentences from ``text`` (outside fenced code blocks and blockquotes) that do not
+    attribute their subject to another PR (``PR #<n>``). Dependency references to another PR
+    do not exclude the sentence."""
+    for para in _paragraphs(text, skip_quotes=True):
+        cleaned = _strip_inline_code(para, keep_steps=keep_steps)
+        other_pr_topic = False
+        for sentence in _SENTENCE_SPLIT.split(cleaned):
+            if _has_other_pr_subject(sentence):
+                other_pr_topic = True
+                continue
+            if skip_anaphoric_merge and other_pr_topic and _ANAPHORIC_MERGE.search(sentence):
+                continue
+            yield sentence
+
+
 def _target_steps(issue_title, issue_body):
     """The ADR step identifiers targeted by this issue (e.g. ``('Q10-5',)``). Prefers IDs in
     ``issue_title`` so dependency references in the body (e.g. ``Dipende da Q10-1``) never
@@ -254,11 +313,8 @@ def _target_steps(issue_title, issue_body):
     if in_title:
         return tuple(in_title)
     found = []
-    for para in _paragraphs(issue_body or '', skip_quotes=True):
-        clean = _strip_inline_code(para, keep_steps=True)
-        if _OTHER_PR.search(clean):
-            continue
-        for m in _BODY_STEP.finditer(clean):
+    for sentence in _own_sentences(issue_body or '', keep_steps=True):
+        for m in _BODY_STEP.finditer(sentence):
             step = m.group(1).upper()
             if step not in found:
                 found.append(step)
@@ -387,17 +443,15 @@ def approve_reservations(decisions):
 
 def issue_reservations(issue_number, title, body, *, untrusted=False):
     """Explicit operator merge reservations in the issue's own title or body, when authorized
-    (``not untrusted``). Paragraphs attributing a reservation to another PR (``PR #<n>``) are
-    ignored so incident descriptions do not falsely self-match."""
+    (``not untrusted``). Sentences attributing a reservation to another PR (``PR #<n>``) are
+    ignored so incident descriptions do not falsely self-match, while other sentences or
+    dependency references to other PRs in the same paragraph keep the issue's own reservation."""
     if untrusted:
         return []
     ref = f'issue #{issue_number}' if issue_number else 'issue'
     for text in (title or '', body or ''):
-        for para in _paragraphs(text, skip_quotes=True):
-            cleaned = _strip_inline_code(para)
-            if _OTHER_PR.search(cleaned):
-                continue
-            reason = _explicit_in_cleaned(cleaned)
+        for sentence in _own_sentences(text, skip_anaphoric_merge=True):
+            reason = _explicit_in_cleaned(sentence)
             if reason:
                 return [{'source': 'issue', 'ref': ref, 'reason': reason}]
     return []

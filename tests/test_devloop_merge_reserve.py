@@ -14,6 +14,7 @@ from devloop.ledger import Ledger, collect as ledger_collect
 from devloop.workspace import Workspace, WorkspaceError
 from test_devloop import (BASE, CFG, IMPL, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
                           norm, raw_review, receipt as make_policy_receipt)
+from test_devloop_delegated_merge import Case as DelegatedMergeCase
 from test_devloop_merge import AUTO, READY, SUPERVISOR, SUPERVISOR_LOGIN, Identities, MergeGH, header, records
 from test_devloop_preflight import checked
 
@@ -230,6 +231,77 @@ class MergeReserveUnitTests(unittest.TestCase):
             base_text=base_text, adr_dir='docs/adr/')
         self.assertEqual(wrapped_incident, [])
 
+        # Multi-sentence incident paragraph (like #1112) referencing another PR and its merge
+        # in the next sentence still does not self-match.
+        multi_incident = mergereserve.collect(
+            issue_number=1112,
+            issue_title='Far rispettare le riserve di merge',
+            issue_body=(
+                'La [PR #1110](https://github.com/brushtyler/devloop/pull/1110) attua Q10-5 '
+                'e tocca `devloop/prompts/preflight.md`. '
+                f'[L’ADR 0010 §7](https://github.com/brushtyler/devloop/blob/main/{ADR_0010}'
+                '#7-piano-delle-issue) riserva espressamente il suo merge all’operatore.'
+            ),
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(multi_incident, [])
+
+        # Direct attribution to another PR or mixed sentence with another PR subject is excluded.
+        self.assertEqual(
+            mergereserve.collect(
+                issue_number=7, issue_title='Titolo',
+                issue_body='Il merge della PR #1110 è riservato all\'operatore.',
+                base_text=base_text, adr_dir='docs/adr/'),
+            [],
+        )
+        self.assertEqual(
+            mergereserve.collect(
+                issue_number=7, issue_title='Titolo',
+                issue_body=f'Dipende dalla PR #1100 e la PR #1110 attua Q10-5 di `{ADR_0010}` §7.',
+                base_text=base_text, adr_dir='docs/adr/'),
+            [],
+        )
+
+        # Other-PR dependency in another sentence or same sentence of the same paragraph keeps
+        # both own issue reservations and ADR target step reservations.
+        issue_with_dep = mergereserve.collect(
+            issue_number=7, issue_title='Titolo',
+            issue_body="Il merge di questa PR è riservato all'operatore.\nDipende dalla PR #1100.",
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(len(issue_with_dep), 1)
+        self.assertEqual(issue_with_dep[0]['source'], 'issue')
+
+        issue_dep_first = mergereserve.collect(
+            issue_number=7, issue_title='Titolo',
+            issue_body="Dipende dalla PR #1100.\nIl merge è riservato all'operatore.",
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(len(issue_dep_first), 1)
+        self.assertEqual(issue_dep_first[0]['source'], 'issue')
+
+        issue_same_sentence_dep = mergereserve.collect(
+            issue_number=7, issue_title='Titolo',
+            issue_body=("Il merge di questa PR è riservato all'operatore "
+                        '(dipende dalla PR #1100 e dalla PR #1101).'),
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(len(issue_same_sentence_dep), 1)
+        self.assertEqual(issue_same_sentence_dep[0]['source'], 'issue')
+
+        adr_with_dep = mergereserve.collect(
+            issue_number=1103, issue_title='Grado del lavoro',
+            issue_body=f'Attua Q10-5 di `{ADR_0010}` §7.\nDipende dalla PR #1100.',
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(len(adr_with_dep), 1)
+        self.assertEqual((adr_with_dep[0]['source'], adr_with_dep[0]['ref']),
+                         ('adr', f'{ADR_0010} (Q10-5)'))
+
+        adr_inline_dep = mergereserve.collect(
+            issue_number=1103, issue_title='Grado del lavoro',
+            issue_body=(f'Attua Q10-5 di `{ADR_0010}` §7 '
+                        '(dipende dalla [PR #1100](https://github.com/brushtyler/devloop/pull/1100)).'),
+            base_text=base_text, adr_dir='docs/adr/')
+        self.assertEqual(len(adr_inline_dep), 1)
+        self.assertEqual((adr_inline_dep[0]['source'], adr_inline_dep[0]['ref']),
+                         ('adr', f'{ADR_0010} (Q10-5)'))
+
         # Unreadable ADR (base_text returns None) propagates None (unverifiable, fail-closed).
         self.assertIsNone(mergereserve.adr_reservations(
             'Grado del lavoro', f'Attua `Q10-5` di `{ADR_0010}` §7.', 1103, (),
@@ -444,6 +516,41 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         self.assertEqual(gh2.merged, [])
         self.assertEqual([a.kind for a in actions2], ['operator_merge'])
 
+    def test_paragraph_with_other_pr_dependency_keeps_issue_and_adr_reservations(self):
+        # 1. Explicit reservation in issue body followed by another-PR dependency in the same
+        # paragraph must block auto-merge.
+        gh1 = ReserveGH(
+            issue_body="Il merge di questa PR è riservato all'operatore.\nDipende dalla PR #1100.",
+        )
+        d1 = Dispatcher(AUTO, gh1, FakeWS(), FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh1), ledger=Ledger(gh1))
+        actions1 = d1.tick()
+        self.assertEqual(gh1.merged, [])
+        self.assertEqual([a.kind for a in actions1], ['operator_merge'])
+        events1 = [e for e in ledger_collect(gh1.pr_comments(100), lambda _: True)['events']
+                   if e.get('event') == 'merge_reserved']
+        self.assertEqual(len(events1), 1)
+        self.assertEqual(events1[0]['sources'], ['issue'])
+
+        # 2. Target step in issue body (with step-less title) followed by another-PR dependency in
+        # the same paragraph must still detect the ADR reservation and block auto-merge.
+        gh2 = ReserveGH(
+            issue_title='Grado del lavoro',
+            issue_body=f'Attua Q10-5 di `{ADR_0010}` §7.\nDipende dalla PR #1100.',
+        )
+        ws2 = FakeWS()
+        ws2.base_texts = {ADR_0010: ADR_0010_TEXT}
+        d2 = Dispatcher(AUTO, gh2, ws2, FakeRunner(), log=lambda _: None,
+                        identities=Identities(gh2), ledger=Ledger(gh2))
+        actions2 = d2.tick()
+        self.assertEqual(gh2.merged, [])
+        self.assertEqual([a.kind for a in actions2], ['operator_merge'])
+        events2 = [e for e in ledger_collect(gh2.pr_comments(100), lambda _: True)['events']
+                   if e.get('event') == 'merge_reserved']
+        self.assertEqual(len(events2), 1)
+        self.assertEqual(events2[0]['sources'], ['adr'])
+        self.assertIn('Q10-5', events2[0]['reservations'][0]['ref'])
+
     def test_preflight_reservation_blocks_auto_merge(self):
         pf_record = {
             'ready': True, 'gaps': [], 'split': '', 'trust_policy': 'none',
@@ -513,7 +620,8 @@ class MergeReserveDispatcherTests(unittest.TestCase):
                   if e.get('event') == 'merge_reserved']
         self.assertTrue(any(e.get('step') == 'merge' for e in events))
 
-        # 2. Delegated merge (/devloop merge by supervisor) must refuse a reserved PR.
+        # 2. Delegated merge (/devloop merge by supervisor) must refuse a reserved PR specifically
+        # because of the reservation and record a merge_reserved ledger event.
         delegated_cfg = dataclasses.replace(
             AUTO, delegations=DelegationPolicy(merge=True))
         gh2 = ReserveGH(issue_body='Merge riservato all\'operatore.')
@@ -524,8 +632,18 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         gh2.say(SUPERVISOR_LOGIN, header(IMPL) + f'/devloop merge {SHA1} ok')
         d2.tick()
         self.assertEqual(gh2.merged, [])
-        sup = [r for r in records(gh2, 'supervision') if r.get('command') == 'merge']
-        self.assertEqual(sup[-1]['outcome'], 'refused')
+        sup_comments = [c['body'] for c in gh2.thread
+                        if (r := markdown.read_marker(c['body'], 'supervision'))
+                        and r.get('command') == 'merge']
+        self.assertEqual(markdown.read_marker(sup_comments[-1], 'supervision')['outcome'],
+                         'refused')
+        self.assertIn("una fonte autorizzata riserva espressamente il merge di questa PR "
+                      "all'operatore (`issue #7`)", ' '.join(sup_comments[-1].split()))
+        del_events = [e for e in ledger_collect(gh2.pr_comments(100), lambda _: True)['events']
+                      if e.get('event') == 'merge_reserved' and e.get('step') == 'delegated_merge']
+        self.assertEqual(len(del_events), 1)
+        self.assertEqual(del_events[0]['sources'], ['issue'])
+        self.assertEqual(del_events[0]['reservations'][0]['ref'], 'issue #7')
 
     def test_fail_closed_when_sources_unreadable_or_history_incomplete(self):
         # 1. GitHubError reading issue_comments -> merge_mode is None and never merges.
@@ -700,6 +818,60 @@ class MergeReserveDispatcherTests(unittest.TestCase):
         ((raw_comment, _),) = gh_raw.pr_receipts()
         with self.assertRaises(redact.BoundTextChanged):
             redactor.redact(raw_comment['body'])
+
+
+class DelegatedMergeReserveTests(DelegatedMergeCase):
+    """Reuses the full delegated-merge fixtures (all other prerequisites satisfied) to prove
+    that the explicit merge reservation guard itself refuses ``/devloop merge``, records
+    ``merge_reserved`` for ``delegated_merge``, and allows the exact same PR without a
+    reservation."""
+
+    def _override_issue_history(self, **updates):
+        orig = self.gh.issue_history
+
+        def patched(number):
+            return dict(orig(number), **updates)
+
+        self.gh.issue_history = patched
+
+    def test_delegated_merge_refuses_explicit_reservation_and_merges_without(self):
+        # Control: with all prerequisites satisfied and no reservation, delegated merge succeeds.
+        d_ok = self.make()
+        self.merge()
+        self.apply(d_ok)
+        self.assertEqual(self.gh.merged, [(100, SHA1)])
+        self.assertEqual(self.decisions()[-1]['outcome'], 'merged')
+        ok_events = [e for e in ledger_collect(self.gh.pr_comments(100), lambda _: True)['events']
+                     if e.get('event') == 'merge_reserved']
+        self.assertEqual(ok_events, [])
+
+        # With an explicit operator merge reservation on the exact same setup, delegated merge is
+        # refused specifically for the reservation and records the delegated_merge ledger event.
+        d_res = self.make()
+        self._override_issue_history(body="Merge riservato all'operatore.")
+        self.merge()
+        self.assert_refused(
+            d_res,
+            "una fonte autorizzata riserva espressamente il merge di questa PR "
+            "all'operatore (`issue #7`)",
+        )
+        res_events = [e for e in ledger_collect(self.gh.pr_comments(100), lambda _: True)['events']
+                      if e.get('event') == 'merge_reserved' and e.get('step') == 'delegated_merge']
+        self.assertEqual(len(res_events), 1)
+        self.assertEqual(res_events[0]['head'], SHA1)
+        self.assertEqual(res_events[0]['sources'], ['issue'])
+        self.assertEqual(res_events[0]['reservations'][0]['ref'], 'issue #7')
+
+        # When reservation sources cannot be verified (fail-closed), delegated merge is refused
+        # specifically for unverifiable reservations.
+        d_unv = self.make()
+        self._override_issue_history(complete=False)
+        self.merge()
+        self.assert_refused(
+            d_unv,
+            "non è verificabile se una fonte autorizzata riserva il merge di questa PR "
+            "all'operatore",
+        )
 
 
 if __name__ == '__main__':
