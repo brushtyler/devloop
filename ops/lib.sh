@@ -2760,87 +2760,225 @@ ops_pane_busy_reason() {
     ops_pane_text_busy_reason "$pane"
 }
 
-# ops_pane_wake_status TESTO TAG: classifica il pannello tmux dopo l'invio di una sveglia marcata
-# TAG (#1121):
-# - accepted: turno attivo (ops_pane_text_busy_reason = turno-attivo), oppure TAG è salito nello
-#   storico sopra il prompt corrente, oppure dopo TAG compare output dell'assistente;
-# - busy:<motivo>: domanda interattiva/approvazione comparsa sul pannello (mai inviare Invio);
-# - draft: TAG è ancora nella bozza di input del prompt corrente, senza turno attivo;
-# - unchanged: il pannello non mostra né TAG né un turno attivo.
+# ops_pane_wake_status TESTO TAG [PROMPT]: classifica il pannello tmux dopo l'invio di una sveglia
+# marcata TAG (#1121), separando il contenuto della bozza dagli indicatori della CLI prima di
+# classificare il turno con ops_pane_text_busy_reason:
+# - accepted: dopo la sveglia marcata TAG (e fuori dal testo della bozza) compare un turno attivo
+#   (ops_pane_text_busy_reason = turno-attivo), un nuovo prompt, oppure output dell'assistente;
+# - busy:<motivo>: domanda interattiva/approvazione fuori dalla bozza, oppure turno attivo non
+#   riferito a TAG (mai inviare Invio);
+# - draft: TAG è ancora nella bozza di input del prompt corrente, senza conferma del turno dopo di
+#   essa;
+# - unchanged: il pannello non mostra né TAG né indicatori di sessione occupata.
 ops_pane_wake_status() {
-    local pane=$1 tag=$2 busy=''
-    if busy=$(ops_pane_text_busy_reason "$pane"); then
-        if [ "$busy" = turno-attivo ]; then
-            printf 'accepted\n'
-            return 0
-        fi
-        printf 'busy:%s\n' "$busy"
-        return 0
-    fi
-    python3 -I -B - "$pane" "$tag" <<'EOF'
+    local pane=$1 tag=$2 prompt=${3:-} parsed='' kind='' rest='' busy=''
+    parsed=$(python3 -I -B - "$pane" "$tag" "$prompt" <<'EOF'
 import re, sys
 
-pane, tag = sys.argv[1], sys.argv[2]
+pane, tag, prompt = sys.argv[1], sys.argv[2], sys.argv[3]
 lines = [line.rstrip() for line in pane.splitlines() if line.strip()]
 if not lines or not tag:
-    print('unchanged')
+    print('absent')
+    if lines:
+        print('\n'.join(lines))
     sys.exit(0)
 
 prompt_re = re.compile(r'^\s*(?:[│┃|]\s*)?[›>](?:\s|$)')
 footer_re = re.compile(
-    r'^\s*(?:[╰└╭┌─━═┄┈│┃|]+$'
+    r'^\s*(?:[╰└╭┌╯┘╮┐─━═┄┈│┃|]+$'
     r'|\?\s*for shortcuts\b'
     r'|.*\bcontext left\b'
-    r'|.*\b(?:shift\+tab|tab to queue|ctrl\+c to)\b)',
+    r'|.*\b(?:shift\+tab|tab to queue|ctrl\+c to (?!interrupt\b))\b)',
     re.IGNORECASE,
 )
-assistant_re = re.compile(r'^[•●▪▸]\s+\S')
+box_sep_re = re.compile(r'^\s*[╰└╭┌╯┘╮┐─━═┄┈│┃|]+\s*$')
+assistant_re = re.compile(r'^\s*[•●▪▸]\s+\S')
+# Solo per chiamate a 2 argomenti (senza PROMPT esplicito): righe CLI di stato/dialogo che
+# terminano una bozza multi-riga. Con PROMPT esplicito la bozza è delimitata dal testo inviato.
+cli_status_re = re.compile(
+    r'^\s*(?:[•●▪▸⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s+)?(?:working\s*\(|thinking(?:\.\.\.|…)|running\s+command\b)'
+    r'|\b(?:esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt)\b'
+    r'|\b(?:quick\s+safety\s+check|one\s+you\s+trust|trust\s+this\s+folder|trust\s+the\s+files'
+    r'|do\s+you\s+trust|would\s+you\s+like\s+to\s+run|press\s+enter\s+to\s+confirm'
+    r'|allow\s+once|approve\s+this|yes,\s*proceed|no,\s*exit)\b',
+    re.IGNORECASE,
+)
 
+def compact(text):
+    return re.sub(r'\s+', '', text)
+
+def strip_box_edges(text):
+    s = text.strip()
+    s = re.sub(r'^[│┃|]\s*', '', s)
+    s = re.sub(r'\s*[│┃|]$', '', s)
+    return s
+
+target_compact = compact(prompt) if prompt else ''
 end = len(lines)
 while end > 0 and footer_re.match(lines[end - 1]):
+    candidate = lines[end - 1]
+    if prompt_re.match(candidate) or tag in candidate:
+        break
+    if target_compact:
+        cand_compact = compact(strip_box_edges(candidate))
+        if len(cand_compact) >= 8 and cand_compact in target_compact:
+            break
     end -= 1
 body = lines[:end]
 
-def has_tag(chunk):
-    if not chunk:
-        return False
-    return (tag in ' '.join(s.strip() for s in chunk)
-            or tag in ''.join(s.strip() for s in chunk))
+def find_last_tag_span(chunk):
+    tag_compact = compact(tag)
+    if not tag_compact:
+        return None
+    parts = []
+    spans = []
+    offset = 0
+    for idx, line in enumerate(chunk):
+        piece = compact(strip_box_edges(line))
+        parts.append(piece)
+        spans.append((idx, offset, offset + len(piece)))
+        offset += len(piece)
+    joined = ''.join(parts)
+    pos = joined.rfind(tag_compact)
+    if pos < 0:
+        return None
+    end_pos = pos + len(tag_compact)
+    start_line = end_line = None
+    for idx, s, e in spans:
+        if start_line is None and e > pos:
+            start_line = idx
+        if s < end_pos <= e:
+            end_line = idx
+            break
+    if start_line is None or end_line is None:
+        return None
+    return start_line, end_line
 
-def has_assistant_after_tag(chunk):
-    prefix = []
-    seen = False
-    for line in chunk:
-        if seen and assistant_re.match(line):
-            return True
-        prefix.append(line)
-        if not seen and has_tag(prefix):
-            seen = True
-    return False
+span = find_last_tag_span(body)
+if span is None:
+    print('absent')
+    if body:
+        print('\n'.join(body))
+    sys.exit(0)
 
-last_prompt = -1
-for i in range(len(body) - 1, -1, -1):
-    if prompt_re.match(body[i]):
-        last_prompt = i
-        break
+tag_start, tag_end = span
+wake_start = tag_start
+if not prompt_re.match(body[wake_start]):
+    for back in range(tag_start - 1, max(-1, tag_start - 4), -1):
+        if assistant_re.match(body[back]) or box_sep_re.match(body[back]):
+            break
+        if prompt_re.match(body[back]):
+            wake_start = back
+            break
 
-if last_prompt >= 0:
-    composer = body[last_prompt:]
-    history = body[:last_prompt]
-    if has_tag(composer):
-        print('accepted' if has_assistant_after_tag(composer) else 'draft')
-        sys.exit(0)
-    if has_tag(history):
-        print('accepted')
-        sys.exit(0)
+def line_candidates(raw, is_first):
+    s = raw.strip()
+    if is_first:
+        s = re.sub(r'^(?:[│┃|]\s*)?[›>]\s*', '', s)
+    cands = [s]
+    s_l = re.sub(r'^[│┃|]\s*', '', s)
+    s_r = re.sub(r'\s*[│┃|]$', '', s)
+    s_lr = re.sub(r'\s*[│┃|]$', '', s_l)
+    for cand in (s_l, s_r, s_lr):
+        if cand not in cands:
+            cands.append(cand)
+    return cands
+
+if target_compact:
+    target = target_compact
+    tag_compact = compact(tag)
+    pos = -1
+    wake_end = tag_end + 1
+    for cand in line_candidates(body[wake_start], True):
+        piece = compact(cand)
+        if not piece:
+            continue
+        if target.startswith(piece):
+            pos = len(piece)
+            wake_end = wake_start + 1
+            break
+        idx = target.find(piece)
+        if idx >= 0:
+            pos = idx + len(piece)
+            wake_end = wake_start + 1
+            break
+        if tag_compact and tag_compact in piece and tag_compact in target:
+            p_idx = piece.find(tag_compact)
+            t_idx = target.find(tag_compact)
+            sub = piece[p_idx:]
+            if target.startswith(sub, t_idx):
+                pos = t_idx + len(sub)
+                wake_end = wake_start + 1
+                break
+    if pos >= 0:
+        while pos < len(target) and wake_end < len(body):
+            matched = 0
+            for cand in line_candidates(body[wake_end], False):
+                piece = compact(cand)
+                if piece and target.startswith(piece, pos):
+                    matched = len(piece)
+                    break
+            if not matched:
+                break
+            pos += matched
+            wake_end += 1
+    if wake_end <= tag_end:
+        wake_end = tag_end + 1
 else:
-    tail = body[-12:]
-    if has_tag(tail):
-        print('accepted' if has_assistant_after_tag(tail) else 'draft')
-        sys.exit(0)
+    wake_end = tag_end + 1
+    while wake_end < len(body):
+        line = body[wake_end]
+        if prompt_re.match(line) or assistant_re.match(line) or cli_status_re.search(line):
+            break
+        if box_sep_re.match(line):
+            wake_end += 1
+            break
+        wake_end += 1
 
-print('unchanged')
+after = body[wake_end:]
+if not after:
+    print('draft')
+    sys.exit(0)
+
+confirmed = any(prompt_re.match(line) or assistant_re.match(line) for line in after)
+print('after-confirmed' if confirmed else 'after')
+print('\n'.join(after))
 EOF
+    ) || return 1
+    kind=${parsed%%$'\n'*}
+    if [[ $parsed == *$'\n'* ]]; then
+        rest=${parsed#*$'\n'}
+    else
+        rest=''
+    fi
+    case $kind in
+        absent)
+            if [ -n "$rest" ] && busy=$(ops_pane_text_busy_reason "$rest"); then
+                printf 'busy:%s\n' "$busy"
+            else
+                printf 'unchanged\n'
+            fi
+            ;;
+        draft)
+            printf 'draft\n'
+            ;;
+        after | after-confirmed)
+            if [ -n "$rest" ] && busy=$(ops_pane_text_busy_reason "$rest"); then
+                if [ "$busy" = turno-attivo ]; then
+                    printf 'accepted\n'
+                else
+                    printf 'busy:%s\n' "$busy"
+                fi
+            elif [ "$kind" = after-confirmed ]; then
+                printf 'accepted\n'
+            else
+                printf 'draft\n'
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 # ops_roles_closing: i ruoli spenti (ops_roles_off) o in chiusura (ruoli-in-chiusura di

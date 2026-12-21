@@ -931,13 +931,67 @@ maintenance_active_or_pending() {
     [ -n "$seen_start" ] && [ "$seen_phase" != finita ]
 }
 
-# check_delivery_interrupts TIPO: ricontrolla sessione, stop dell'operatore, manutenzione e pausa
-# durante l'accorpamento, l'attesa del pannello libero e immediatamente prima dell'invio tmux
-# (#1101). TIPO è normal, period, rest, pause_wake o maintenance. Torna 0 se la consegna può
-# proseguire, 1 se lo stato è stato ripristinato perché la manutenzione è scomparsa fra i due
-# controlli.
+# clear_tmux_draft TAG PROMPT: prova a svuotare una bozza non inviata senza mai inviare Invio né
+# toccare domande interattive o copy-mode (#1121). Aggiorna WAKE_STATUS; torna 0 quando la bozza
+# non è più sul pannello, 1 altrimenti (WAKE_STATUS conserva lo stato rilevato).
+clear_tmux_draft() {
+    local tag=$1 prompt=$2 attempt
+    [ "$WAKE_STATUS" = draft ] || return 0
+    for attempt in 1 2 3; do
+        if [ "$attempt" = 1 ]; then
+            tmux send-keys -t "=$TARGET_SESSION:" C-u 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+        else
+            tmux send-keys -t "=$TARGET_SESSION:" BSpace 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+            tmux send-keys -t "=$TARGET_SESSION:" C-u 2>/dev/null \
+                || fail_tmux_delivery 'errore-tmux'
+        fi
+        sleep 0.1
+        inspect_tmux_wake "$tag" "$prompt"
+        case $WAKE_STATUS in
+            draft) ;;
+            accepted | busy:*) return 1 ;;
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# prepare_interrupt_abort TAG PROMPT PAYLOAD STOP_OK: prima di cedere a stop, manutenzione o pausa
+# dopo l'invio del testo letterale (#1121), svuota l'eventuale bozza senza avviare il turno. Con
+# TAG vuoto non fa nulla.
+prepare_interrupt_abort() {
+    local tag=$1 prompt=$2 payload=$3 stop_ok=${4:-0}
+    [ -n "$tag" ] || return 0
+    if clear_tmux_draft "$tag" "$prompt"; then
+        return 0
+    fi
+    case $WAKE_STATUS in
+        accepted)
+            record_delivery_ok tmux "$payload"
+            woke
+            ;;
+        busy:*)
+            [ "$stop_ok" = 1 ] && return 0
+            fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
+            ;;
+        *)
+            [ "$stop_ok" = 1 ] && return 0
+            fail_tmux_delivery 'bozza-non-inviata'
+            ;;
+    esac
+}
+
+# check_delivery_interrupts TIPO [TAG PROMPT PAYLOAD]: ricontrolla sessione, stop dell'operatore,
+# manutenzione e pausa durante l'accorpamento, l'attesa del pannello libero, prima di ogni Invio
+# e durante la conferma (#1101, #1121). TIPO è normal, period, rest, pause_wake o maintenance. Con
+# TAG valorizzato, prima di interrompere una sveglia già incollata nella bozza la svuota senza
+# inviare Invio. Torna 0 se la consegna può proseguire, 1 se lo stato è stato ripristinato perché
+# la manutenzione è scomparsa fra i due controlli, 2 se in pausa è stata scartata la parte
+# ordinaria di una bozza mista (casella + eventi) e va reinviata la sola casella.
 check_delivery_interrupts() {
-    local kind=$1 cur=''
+    local kind=$1 tag=${2:-} prompt=${3:-} payload=${4:-} cur=''
     cur=$(session_identity) || cur=''
     if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
         restore_state
@@ -950,11 +1004,13 @@ check_delivery_interrupts() {
         exit 1
     fi
     if operator_stopped_now; then
+        prepare_interrupt_abort "$tag" "$prompt" "$payload" 1
         restore_state
         release_wait_lock
         exit 0
     fi
     if [ "$kind" != maintenance ] && maintenance_active_or_pending; then
+        prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
         restore_event_state
         if maintenance_check; then
             maintenance_wait
@@ -965,14 +1021,18 @@ check_delivery_interrupts() {
         case $kind in
             normal)
                 if [ -z "$ACCUM_INBOX" ]; then
+                    prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                     restore_state
                     rest_wait
                 elif [ -n "$ACCUM_OTHER" ]; then
+                    prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                     restore_event_state
                     ACCUM_OTHER=''
+                    [ -z "$tag" ] || return 2
                 fi
                 ;;
             period | rest)
+                prepare_interrupt_abort "$tag" "$prompt" "$payload" 0
                 restore_state
                 rest_wait
                 ;;
@@ -986,7 +1046,7 @@ check_delivery_interrupts() {
 fail_tmux_delivery() {
     local reason=$1
     restore_state
-    if [ "$reason" = sessione-chiusa ] && operator_stopped_now; then
+    if operator_stopped_now; then
         release_wait_lock
         exit 0
     fi
@@ -995,12 +1055,12 @@ fail_tmux_delivery() {
     exit 1
 }
 
-# inspect_tmux_wake TAG: controlla che la sessione sia ancora la stessa e aperta, non in
+# inspect_tmux_wake TAG [PROMPT]: controlla che la sessione sia ancora la stessa e aperta, non in
 # copy-mode, e imposta WAKE_STATUS con l'esito di ops_pane_wake_status per TAG (#1121). Esce
 # tramite fail_tmux_delivery se la sessione è chiusa, in copy-mode o tmux fallisce.
 WAKE_STATUS=''
 inspect_tmux_wake() {
-    local tag=$1 cur='' in_mode='' pane=''
+    local tag=$1 prompt=${2:-} cur='' in_mode='' pane=''
     cur=$(session_identity) || cur=''
     if [ -z "$cur" ] || [ "$cur" != "$TARGET_SESSION_ID" ]; then
         fail_tmux_delivery 'sessione-chiusa'
@@ -1012,21 +1072,24 @@ inspect_tmux_wake() {
     fi
     pane=$(tmux capture-pane -p -t "=$TARGET_SESSION:" 2>/dev/null) \
         || fail_tmux_delivery 'errore-tmux'
-    WAKE_STATUS=$(ops_pane_wake_status "$pane" "$tag") || fail_tmux_delivery 'errore-tmux'
+    WAKE_STATUS=$(ops_pane_wake_status "$pane" "$tag" "$prompt") || fail_tmux_delivery 'errore-tmux'
 }
 
 # deliver_to_tmux TESTO [TIPO]: consegna TESTO alla sessione tmux del progetto (#1101, #1121).
 # Se la sessione è occupata aspetta fino a DELIVERY_TIMEOUT secondi (ricontrollando gli stati
 # operativi e accorpando eventuali nuovi eventi normali); ricontrolla gli stati operativi e il
-# pannello anche immediatamente prima dell'invio. Dopo il testo letterale attende oltre la finestra
-# di paste-burst di Codex prima di inviare Invio (solo se non è comparsa una domanda interattiva o
-# copy-mode), poi conferma dal pannello che il turno abbia davvero accettato la sveglia (ritentando
-# Invio in sicurezza se il messaggio resta nella bozza). Se la CLI non accetta il turno (bozza non
-# inviata, turno non avviato, domanda interattiva o sessione chiusa), non registra delivery-ok,
-# ripristina lo stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
+# pannello anche immediatamente prima dell'invio, prima di ogni Invio e durante la conferma. Dopo
+# il testo letterale attende oltre la finestra di paste-burst di Codex prima di inviare Invio
+# (solo se non è comparsa una domanda interattiva, copy-mode o pausa/manutenzione/stop), poi
+# conferma dal pannello che il turno abbia davvero accettato la sveglia (ritentando Invio in
+# sicurezza se il messaggio resta nella bozza e svuotando la bozza senza avviare il turno se uno
+# stato operativo impedisce la consegna). Se la CLI non accetta il turno (bozza non inviata, turno
+# non avviato, domanda interattiva o sessione chiusa), non registra delivery-ok, ripristina lo
+# stato del cursore, registra heartbeat/supervisor.delivery-failed ed esce con 1.
 deliver_to_tmux() {
     local payload=$1 kind=${2:-maintenance} deadline busy prompt tmp prev_payload
-    local wake_tag confirm_limit confirm_deadline retries polls_since_enter last_status
+    local wake_tag wake_seq=0 confirm_limit confirm_deadline retries polls_since_enter
+    local last_status rc redeliver
     if [ "$kind" = normal ]; then
         split_events "$payload"
     fi
@@ -1052,7 +1115,8 @@ deliver_to_tmux() {
             fi
             continue
         fi
-        wake_tag="wake=$(date +%s)-${RANDOM:-0}"
+        wake_seq=$((wake_seq + 1))
+        wake_tag="wake=$(date +%s)-${RANDOM:-0}-${wake_seq}"
         prev_payload=$payload
         prompt=$(format_tmux_prompt "$payload" "$wake_tag")
         check_delivery_interrupts "$kind" || return 0
@@ -1071,7 +1135,7 @@ deliver_to_tmux() {
         tmux send-keys -t "=$TARGET_SESSION:" -l -- "$prompt" 2>/dev/null \
             || fail_tmux_delivery 'errore-tmux'
         sleep "$DELIVER_ENTER_DELAY"
-        inspect_tmux_wake "$wake_tag"
+        inspect_tmux_wake "$wake_tag" "$prompt"
         case $WAKE_STATUS in
             accepted)
                 record_delivery_ok tmux "$payload"
@@ -1081,6 +1145,13 @@ deliver_to_tmux() {
                 fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
                 ;;
         esac
+        check_delivery_interrupts "$kind" "$wake_tag" "$prompt" "$payload"
+        rc=$?
+        if [ "$rc" = 1 ]; then
+            return 0
+        elif [ "$rc" = 2 ]; then
+            continue
+        fi
         tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null \
             || fail_tmux_delivery 'errore-tmux'
         confirm_limit=$DELIVER_CONFIRM_TIMEOUT
@@ -1089,10 +1160,11 @@ deliver_to_tmux() {
         retries=0
         polls_since_enter=0
         last_status=$WAKE_STATUS
+        redeliver=0
         while :; do
             sleep "$DELIVER_CONFIRM_POLL"
             polls_since_enter=$((polls_since_enter + 1))
-            inspect_tmux_wake "$wake_tag"
+            inspect_tmux_wake "$wake_tag" "$prompt"
             last_status=$WAKE_STATUS
             case $WAKE_STATUS in
                 accepted)
@@ -1102,18 +1174,25 @@ deliver_to_tmux() {
                 busy:*)
                     fail_tmux_delivery "sessione-occupata:${WAKE_STATUS#busy:}"
                     ;;
-                draft)
-                    if [ "$retries" -lt "$DELIVER_ENTER_RETRIES" ] \
-                        && [ "$polls_since_enter" -ge "$DELIVER_RETRY_POLLS" ] \
-                        && [ "$SECONDS" -lt "$confirm_deadline" ]; then
-                        tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null \
-                            || fail_tmux_delivery 'errore-tmux'
-                        retries=$((retries + 1))
-                        polls_since_enter=0
-                        continue
-                    fi
-                    ;;
             esac
+            check_delivery_interrupts "$kind" "$wake_tag" "$prompt" "$payload"
+            rc=$?
+            if [ "$rc" = 1 ]; then
+                return 0
+            elif [ "$rc" = 2 ]; then
+                redeliver=1
+                break
+            fi
+            if [ "$WAKE_STATUS" = draft ] \
+                && [ "$retries" -lt "$DELIVER_ENTER_RETRIES" ] \
+                && [ "$polls_since_enter" -ge "$DELIVER_RETRY_POLLS" ] \
+                && [ "$SECONDS" -lt "$confirm_deadline" ]; then
+                tmux send-keys -t "=$TARGET_SESSION:" Enter 2>/dev/null \
+                    || fail_tmux_delivery 'errore-tmux'
+                retries=$((retries + 1))
+                polls_since_enter=0
+                continue
+            fi
             if [ "$SECONDS" -ge "$confirm_deadline" ]; then
                 if [ "$last_status" = draft ]; then
                     fail_tmux_delivery 'bozza-non-inviata'
@@ -1121,6 +1200,7 @@ deliver_to_tmux() {
                 fail_tmux_delivery 'turno-non-avviato'
             fi
         done
+        [ "$redeliver" = 1 ] && continue
     done
 }
 

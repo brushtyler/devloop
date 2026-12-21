@@ -190,6 +190,7 @@ case "$cmd" in
             printf 'LITERAL:%s\\n' "$1" >> "$dir/$target.keys"
             printf '%s' "$1" > "$dir/$target.draft"
             printf '0\\n' > "$dir/$target.enters"
+            printf '0\\n' > "$dir/$target.draft_newlines"
             case "$behavior" in
                 accept | draft_stuck | retry_once | fast_done)
                     printf '› %s\\n  ? for shortcuts\\n' "$1" > "$dir/$target.pane" ;;
@@ -211,12 +212,33 @@ case "$cmd" in
                         if [ "$enters" -ge 2 ]; then
                             printf '› %s\\n• Working (0s • Esc to interrupt)\\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane"
                         else
+                            printf '1\\n' > "$dir/$target.draft_newlines"
                             printf '› %s\\n\\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane"
                         fi
                         ;;
                     fast_done)
                         printf '› %s\\n• Done.\\n› \\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane" ;;
                     draft_stuck | approval_after_literal | ignore) ;;
+                esac
+            elif [ "$*" = BSpace ]; then
+                case "$behavior" in
+                    accept | retry_once | fast_done)
+                        nl=$(cat "$dir/$target.draft_newlines" 2>/dev/null || echo 0)
+                        if [ "$nl" -gt 0 ]; then
+                            nl=$((nl - 1))
+                            printf '%s\\n' "$nl" > "$dir/$target.draft_newlines"
+                        fi
+                        ;;
+                esac
+            elif [ "$*" = C-u ]; then
+                case "$behavior" in
+                    accept | retry_once | fast_done)
+                        nl=$(cat "$dir/$target.draft_newlines" 2>/dev/null || echo 0)
+                        if [ "$nl" -eq 0 ]; then
+                            : > "$dir/$target.draft"
+                            printf '› \\n  ? for shortcuts\\n' > "$dir/$target.pane"
+                        fi
+                        ;;
                 esac
             fi
         fi
@@ -1160,43 +1182,280 @@ esac''')
                 res = self.run_wait(alpha, '--deliver', 'tmux', '--start-id', bad)
                 self.assertEqual(res.returncode, 2)
 
+    def test_draft_containing_activity_indicators_is_not_mistaken_for_accepted_turn(self):
+        """Regression for R2-1 (#1121): event titles containing CLI busy/dialog text such as
+        ``Working (12s)`` or ``Press enter to confirm`` inside the pasted draft must NOT be
+        classified as ``accepted`` or ``busy`` before Enter submits the turn."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        cursor_path = proj['mine'] / 'events.cursor'
+
+        # Stuck draft whose title contains "Working (12s)" -> must send Enter retries, fail with
+        # bozza-non-inviata, restore cursor, and NEVER write delivery-ok.
+        self.set_behavior(session, 'draft_stuck')
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '3',
+                             role_session=session, start_id='start-r2-1')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append([
+            'new issue #123 [agent:ready] Correggere Working (12s) nel pannello',
+        ])
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'draft with Working ( in title failed as bozza-non-inviata')
+        keys = self.sent_keys(session)
+        self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
+        self.assertGreaterEqual(sum(1 for k in keys if k == 'KEY:Enter'), 2, keys)
+        self.assertFalse(delivery_ok.exists())
+        self.assertIn('bozza-non-inviata', failed_marker.read_text())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        self.assertIn('Working (12s)', (self.tmux_dir / f'{session}.pane').read_text())
+
+        # Drain preserved event on re-arm, then verify an accepted wake containing both busy and
+        # dialog phrases in its title still submits and confirms properly.
+        self.set_behavior(session, 'accept')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-r2-1')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Correggere Working (12s) nel pannello', done.stdout)
+
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '5',
+                             role_session=session, start_id='start-r2-1')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append([
+            'new issue #124 [agent:ready] Gestire Working (12s) e Press enter to confirm',
+        ])
+        self.wait_delivered(proj, 'wake with busy/dialog phrases accepted after Enter')
+        keys = self.sent_keys(session)
+        self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
+        self.assertEqual(sum(1 for k in keys if k == 'KEY:Enter'), 1, keys)
+        self.assertTrue(delivery_ok.exists())
+        self.assertFalse(failed_marker.exists())
+
+    def test_operational_interrupts_between_literal_or_first_enter_and_retry_abort_draft(self):
+        """Regression for R2-2 (#1121): operator pause, maintenance or stop arriving before the
+        first Enter or between the first Enter and a retry must NOT send another Enter for
+        disallowed wakes, must clear the draft without starting a turn, and must preserve events."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        rest_dir = proj['coord'] / 'rest'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        cursor_path = proj['mine'] / 'events.cursor'
+
+        # 1. Pause starts after 1st Enter in retry_once (empty mailbox, ordinary event):
+        #    MUST NOT send 2nd Enter, must clear draft, restore cursor, enter pause, and later
+        #    deliver ripresa: cleanly and recover the preserved event.
+        self.set_behavior(session, 'retry_once')
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10',
+                             role_session=session, start_id='start-r2-2')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #123 labels +agent:ready'])
+        self.until(lambda: self.sent_keys(session).count('KEY:Enter') == 1,
+                   'first Enter sent in retry_once')
+        pause = operator_pause(self, rest_dir, int(time.time()))
+        self.until(lambda: (rest_dir / 'supervisor').exists()
+                   and 'pausa' in (rest_dir / 'supervisor').read_text()
+                   and _lock_held(rest_dir / 'supervisor.lock'),
+                   'waiter yielded to pause between first Enter and retry')
+        time.sleep(1.3)
+        keys = self.sent_keys(session)
+        self.assertEqual(keys.count('KEY:Enter'), 1, keys)
+        self.assertIn('KEY:C-u', keys)
+        self.assertFalse(delivery_ok.exists())
+        self.assertFalse(failed_marker.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        pane_text = (self.tmux_dir / f'{session}.pane').read_text()
+        self.assertNotIn('[devloop-wake', pane_text)
+        self.assertNotIn('Working (', pane_text)
+
+        # Resume after pause: ripresa: delivers cleanly and preserved #123 is recovered on re-arm.
+        self.set_behavior(session, 'accept')
+        self.clear_keys(session)
+        pause.unlink()
+        self.wait_delivered(proj, 'resume delivered after retry pause')
+        self.assertIn('ripresa:', self.sent_keys(session)[0])
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-r2-2')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('issue #123 labels +agent:ready', done.stdout)
+
+        # 2. Pause starts between literal send-keys and 1st Enter: zero Enters sent, draft cleared.
+        self.set_behavior(session, 'retry_once')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10',
+                             role_session=session, start_id='start-r2-2')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #125 labels +agent:ready'])
+        self.until(lambda: any(k.startswith('LITERAL:') for k in self.sent_keys(session)),
+                   'literal sent before pause')
+        pause = operator_pause(self, rest_dir, int(time.time()))
+        self.until(lambda: (rest_dir / 'supervisor').exists()
+                   and 'pausa' in (rest_dir / 'supervisor').read_text()
+                   and _lock_held(rest_dir / 'supervisor.lock'),
+                   'waiter yielded to pause before first Enter')
+        self.assertEqual(self.sent_keys(session).count('KEY:Enter'), 0, self.sent_keys(session))
+        self.assertFalse(delivery_ok.exists())
+        self.assertFalse(failed_marker.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        self.assertNotIn('[devloop-wake', (self.tmux_dir / f'{session}.pane').read_text())
+        self.set_behavior(session, 'accept')
+        self.clear_keys(session)
+        pause.unlink()
+        self.wait_delivered(proj, 'resume delivered after pre-enter pause')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-r2-2')
+        self.assertIn('issue #125 labels +agent:ready', done.stdout)
+
+        # 3. Maintenance starts after 1st Enter in retry_once: ordinary draft cleared,
+        #    manutenzione: iniziata delivered cleanly, ordinary event recovered after end.
+        self.set_behavior(session, 'retry_once')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10',
+                             role_session=session, start_id='start-r2-2')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #126 labels +agent:ready'])
+        self.until(lambda: self.sent_keys(session).count('KEY:Enter') == 1,
+                   'first Enter sent before maintenance')
+        self.set_behavior(session, 'accept')
+        maint = host_maintenance(self, rest_dir, int(time.time()) + 1, '-', 'Retry maint (#1121)')
+        self.until(lambda: delivery_ok.exists() and self.waiter_stopped(proj),
+                   'maintenance delivered after aborting ordinary draft')
+        self.assertIn('manutenzione: iniziata', (proj['mine'] / 'last-wake.txt').read_text())
+        self.assertFalse(failed_marker.exists())
+        self.clear_keys(session)
+        maint.unlink()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-r2-2')
+        self.assertIn('manutenzione: finita', done.stdout)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-r2-2')
+        self.assertIn('issue #126 labels +agent:ready', done.stdout)
+
+        # 4. Operator stop after 1st Enter in retry_once: exits cleanly without 2nd Enter or
+        #    delivery-failed, clears draft, and preserves cursor.
+        self.set_behavior(session, 'retry_once')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10',
+                             role_session=session, start_id='start-r2-2')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #127 labels +agent:ready'])
+        self.until(lambda: self.sent_keys(session).count('KEY:Enter') == 1,
+                   'first Enter sent before operator stop')
+        operator_stop(self, rest_dir, 'supervisor', int(time.time()))
+        self.until(lambda: self.waiter_stopped(proj),
+                   'waiter exited cleanly on operator stop before retry')
+        self.assertEqual(self.sent_keys(session).count('KEY:Enter'), 1, self.sent_keys(session))
+        self.assertFalse(delivery_ok.exists())
+        self.assertFalse(failed_marker.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        self.assertNotIn('[devloop-wake', (self.tmux_dir / f'{session}.pane').read_text())
+
     def test_ops_pane_wake_status_classifies_draft_accepted_busy_and_unchanged(self):
         """Unit test for ``ops_pane_wake_status`` in ``ops/lib.sh`` across Codex TUI layouts."""
         tag = 'wake=1797827000-42'
+        prompt_working = (
+            f'[devloop-wake progetto=a] {tag} evento: 12:34 new issue #123 '
+            '[agent:ready] Correggere Working (12s) e Press enter to confirm nel pannello '
+            '(dettaglio: /tmp/last-wake.txt). Agisci secondo il runbook e riarma '
+            'role-wait.sh --role supervisor --deliver tmux.'
+        )
+        prompt_coalesced = (
+            f'[devloop-wake progetto=a] {tag} evento: A | evento: B Working (12s) '
+            '(dettaglio: /tmp/last-wake.txt). Agisci secondo il runbook.'
+        )
         cases = (
             ('active turn',
              f'› [devloop-wake progetto=a] {tag} msg\n• Working (1s • Esc to interrupt)\n',
-             'accepted'),
+             '', 'accepted'),
             ('interactive approval',
              'Would you like to run the following command?\nPress enter to confirm\n',
-             'busy:domanda-interattiva'),
+             '', 'busy:domanda-interattiva'),
+            ('unrelated active turn without tag is busy not accepted',
+             '› altro prompt\n• Working (5s • Esc to interrupt)\n  ? for shortcuts\n',
+             '', 'busy:turno-attivo'),
             ('single-line draft',
              f'› [devloop-wake progetto=a] {tag} msg\n  ? for shortcuts\n',
-             'draft'),
+             '', 'draft'),
+            ('single-line draft containing Working ( without prompt arg',
+             f'› [devloop-wake progetto=a] {tag} Correggere Working (12s) nel pannello\n  ? for shortcuts\n',
+             '', 'draft'),
+            ('single-line draft containing footer phrase context left',
+             f'› [devloop-wake progetto=a] {tag} Fix context left indicator\n  ? for shortcuts\n',
+             '', 'draft'),
+            ('single-line draft containing Working ( and dialog phrase with prompt arg',
+             f'› {prompt_working}\n  ? for shortcuts\n',
+             prompt_working, 'draft'),
+            ('wrapped draft containing Working ( and dialog phrase with prompt arg',
+             f'│ › [devloop-wake progetto=a] {tag} evento: 12:34 new issue #123 │\n'
+             '│   [agent:ready] Correggere Working (12s) e Press enter to confirm nel pannello │\n'
+             '│   (dettaglio: /tmp/last-wake.txt). Agisci secondo il runbook e riarma │\n'
+             '│   role-wait.sh --role supervisor --deliver tmux. │\n'
+             '  ╰───╯\n  ? for shortcuts  80% context left\n',
+             prompt_working, 'draft'),
+            ('wrapped draft containing Working ( at column 0 with prompt arg',
+             f'› [devloop-wake progetto=a] {tag} evento: 12:34 new issue #123 [agent:ready] Correggere\n'
+             'Working (12s) e Press enter to confirm nel pannello (dettaglio: /tmp/last-wake.txt).\n'
+             'Agisci secondo il runbook e riarma role-wait.sh --role supervisor --deliver tmux.\n'
+             '  ? for shortcuts\n',
+             prompt_working, 'draft'),
+            ('wrapped coalesced draft with pipe separator',
+             f'› [devloop-wake progetto=a] {tag} evento: A\n'
+             '| evento: B Working (12s) (dettaglio: /tmp/last-wake.txt).\n'
+             'Agisci secondo il runbook.\n  ? for shortcuts\n',
+             prompt_coalesced, 'draft'),
+            ('draft containing Working ( accepted once CLI spinner appears after draft',
+             f'› {prompt_working}\n• Working (0s • Esc to interrupt)\n  ? for shortcuts\n',
+             prompt_working, 'accepted'),
+            ('approval dialog below draft',
+             f'› {prompt_working}\nWould you like to run the following command?\nPress enter to confirm\n',
+             prompt_working, 'busy:domanda-interattiva'),
+            ('old active indicator in history above new draft is still draft',
+             f'› [devloop-wake progetto=a] wake=100-1 old\n• Working (12s • Esc to interrupt)\n'
+             f'› [devloop-wake progetto=a] {tag} new\n  ? for shortcuts\n',
+             '', 'draft'),
             ('multi-line wrapped draft with footer',
              f'│ › [devloop-wake progetto=a] {tag}\n  second line of wake\n\n  ╰───\n  ? for shortcuts  80% context left\n',
-             'draft'),
+             '', 'draft'),
             ('old wake in history, new wake stuck in draft',
              f'› [devloop-wake progetto=a] wake=100-1 old\n• Handled.\n› [devloop-wake progetto=a] {tag} new\n  ? for shortcuts\n',
-             'draft'),
+             '', 'draft'),
             ('old wake in history, idle prompt (new wake ignored)',
              '› [devloop-wake progetto=a] wake=100-1 old\n• Handled.\n› \n  ? for shortcuts\n',
-             'unchanged'),
+             '', 'unchanged'),
             ('fast completed turn moved above empty prompt',
              f'› [devloop-wake progetto=a] {tag} msg\n• Done.\n› \n  ? for shortcuts\n',
-             'accepted'),
+             '', 'accepted'),
             ('assistant bullet immediately below wake',
              f'› [devloop-wake progetto=a] {tag} msg\n• Reading last-wake.txt\n  ? for shortcuts\n',
-             'accepted'),
+             '', 'accepted'),
             ('idle pane unchanged',
              '› \n  ? for shortcuts\n',
-             'unchanged'),
+             '', 'unchanged'),
         )
-        for label, pane_text, expected in cases:
+        for label, pane_text, prompt_arg, expected in cases:
             with self.subTest(case=label):
+                cmd = (f'. {shlex.quote(str(OPS / "lib.sh"))}; '
+                       'if [ -n "$3" ]; then ops_pane_wake_status "$1" "$2" "$3"; '
+                       'else ops_pane_wake_status "$1" "$2"; fi')
                 done = subprocess.run(
-                    [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; ops_pane_wake_status "$1" "$2"',
-                     '_', pane_text, tag],
+                    [BASH, '-c', cmd, '_', pane_text, tag, prompt_arg],
                     capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15,
                 )
                 self.assertEqual(done.returncode, 0, done.stderr)
