@@ -2411,7 +2411,11 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   `agents.PromptTooLarge`), a `tool_failure` as any agent that [could not
   start](protocol.md#failed-agent-turns), also in a sync; the prompt stays in the logs of the
   turn. The output of the tests in the prompt of a fix has its own limits (see
-  [Local tests](#local-tests)), so that it does not get there.
+  [Local tests](#local-tests)), so that it does not get there. This is the behaviour that
+  remains: a prompt of agy over the limit does not start, and the error says so. Passing the
+  prompt to agy from standard input (`--input-format stream-json`, which agy 1.5.13 declares),
+  which would lift the limit, is out of the scope of #1122 and follows in #1124, after its
+  format is verified on the real CLI.
 - **Files.** Reads and edits stay inside the turn's working directory, which agy enforces
   without rules; `read_file(...)` rules are not used, since they did not restrict reads in the
   tests on agy 1.5.9.
