@@ -3505,17 +3505,22 @@ service and run `check-host.sh` ([ops/host/migrate.md](../../ops/host/migrate.md
 A change of the overlay while the service runs reaches the watchdog and the sentinel only at the
 next start of `devloop run` or the next setup.
 
-The operator manages the supervisor with one command of the host (#753, #1117): `devloop --project
+The operator manages the supervisor with one command of the host (#753, #1117, #1118): `devloop --project
 <project> role` moves it to another CLI, model or validated per-project effort (`role switch`,
 allowing `--cli` to be omitted for model-only or effort-only switches on the same provider, after
 checking profile compatibility and that the CLI is ready for the user of the role: installed,
 logged in, trusted in the working directory, with an approval mode the operator admitted; `role
 status` and `--dry-run` show requested profile, effective profile and configuration origin, reporting
 effective effort as unknown when the CLI does not attest it; #1098 keeps durable state, one
-explicit `role retry` and verified `role rollback`), and stops or starts it without touching the
+explicit `role retry` and verified `role rollback`), manages per-project preset profiles separately
+from quick selection (`role profile set supervisor` and `role profile list supervisor` define presets
+such as `ordinary` — with `medium` as the configurable pilot — and `escalation` — `high` — under
+`[roles.supervisor.profiles]`, while `role select supervisor <profile>` switches to a preset through
+the same checked switch and recovery path, #1118), and stops or starts it without touching the
 configuration (`role stop`, `role start`: a role stopped so is still expected, and the watchdog
 reports it stopped «by the operator»). The role keeps its GitHub app whatever CLI runs it; the
-internal roles of devloop are not the command's. The procedure is in [ops/README.md, «Il cambio
+internal roles of devloop (preflight, implementer and reviewers, ADR 0010 sections 5.1 and 6, and
+ADR 0012 D11) follow their own rules and remain separate from the supervisor's profiles. The procedure is in [ops/README.md, «Il cambio
 di CLI dei ruoli»](../../ops/README.md#il-cambio-di-cli-dei-ruoli-753). The command no longer
 knows the coordinator (#992): a role named `coordinator` is refused with a message that points
 to ADR 0013, and `role disable coordinator` and `role enable coordinator`, which turned it off

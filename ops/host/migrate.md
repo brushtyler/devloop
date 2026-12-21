@@ -5320,6 +5320,99 @@ di prima eseguire `setup-devloop.sh --params <parametri> --replace-newer` (versi
 precedente, [#916](#le-versioni-dei-file-condivisi-dellhost-916)) e `setup-supervisor.sh --params
 <parametri>`, quindi il pin della versione di prima e il riavvio della sessione del supervisore.
 
+## Profili predisposti del supervisore e selezione rapida (#1118)
+
+Con #1118 `[roles.supervisor]` accetta le chiavi facoltative `profile` e `[roles.supervisor.profiles.<nome>]`
+per conservare per progetto profili predisposti del supervisore (con `ordinary` a `effort = "medium"`
+come profilo pilota della supervisione ordinaria — scelta di configurazione — ed `escalation` a
+`effort = "high"` per le escalation che lo richiedono), separati dai profili interni di preflight,
+implementer e reviewer (ADR 0010, sezioni 5.1 e 6). La definizione dei profili (`role profile set|list
+supervisor` o modifica di `[roles.supervisor.profiles.*]`) resta separata dalla selezione rapida
+(`devloop --project <progetto> role select supervisor <profilo>`), che riusa lo stesso percorso di
+cambio, i controlli di compatibilità e prerequisiti, lo stato durevole, `role retry` e `role
+rollback` di #1098 e #1117 ([ops/README.md, «Il cambio di CLI dei ruoli
+(#753)»](../README.md#il-cambio-di-cli-dei-ruoli-753)).
+
+Le parti dell'host che cambiano sono il codice fissato di devloop (`devloop/config.py`, che
+riconosce `profile` e `[roles.supervisor.profiles.*]` in `[roles.supervisor]`: va fissato **prima**
+di scrivere tali chiavi nell'overlay), il comando `devloop` condiviso (`host/devloop-command`,
+`devloop-shared-version: 8`, installato da `setup-devloop.sh`) e `host/start-role.sh` eseguito dal
+checkout (che supporta `--check --profile <profilo>` e riporta l'origine del profilo predisposto).
+Nessuna unità systemd, utente, sudoers, ACL o copia di `ops/lib.sh` nuovi. devloop mergia la PR come
+le altre, ma ferma il pin automatico finché non si completa il passo e il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1118), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Profili predisposti del
+   supervisore e selezione rapida (#1118)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 8`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta, **prima** di scrivere qualsiasi chiave `profile` o
+   tabella `[roles.supervisor.profiles.*]` in `[roles.supervisor]`: `devloop --project <progetto>
+   pin origin/main`. Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione, dello stato e dei prerequisiti** (compatibili con la
+   manutenzione, non avviano sessioni né cambiano nulla): nessun `ERRORE` di `check-host.sh`, nel
+   passo *Comando devloop* la riga `ok: … coincide con ops/host/devloop-command`, poi `role status`,
+   `role profile list supervisor` e `start-role.sh --check-helpers`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   devloop --project <progetto> role status
+   devloop --project <progetto> role profile list supervisor
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --check-helpers supervisor
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+6. **la verifica del dry-run della definizione e della selezione**, solo dopo `maintenance end`
+   (durante la manutenzione `devloop role profile set` e `devloop role select` rifiutano anche
+   `--dry-run`; non cambiano nulla):
+
+   ```bash
+   devloop --project <progetto> role profile set supervisor ordinary --effort medium --dry-run
+   devloop --project <progetto> role profile set supervisor escalation --effort high --dry-run
+   ```
+
+**Verifica sulle CLI reali (solo dall'operatore).** La definizione reale dei profili e la selezione
+rapida (`role profile set`, `role select`, `role retry`, `role rollback`) restano azioni riservate
+all'operatore: l'agent dell'host esegue solo `--dry-run`, `role status`, `role profile list` e
+`--check-helpers`. Dopo il passo sopra, l'operatore può predisporre e verificare sulle CLI reali
+del progetto, scegliendo quando procedere:
+
+- definire i due profili predisposti (`devloop --project <progetto> role profile set supervisor
+  ordinary --effort medium` e `devloop --project <progetto> role profile set supervisor escalation
+  --effort high`) e verificarli con `role profile list supervisor` e `start-role.sh --check-helpers
+  --profile ordinary supervisor`;
+- selezionare rapidamente `ordinary` e poi `escalation` (`devloop --project <progetto> role select
+  supervisor ordinary` e `devloop --project <progetto> role select supervisor escalation`),
+  verificando con `devloop --project <progetto> role status` (profilo richiesto, effettivo e origine
+  `profilo predisposto '<nome>'`) e dentro la sessione (`/model` su Claude Code, `/status` su Codex);
+- verificare il rifiuto di un profilo non supportato o non definito prima di qualsiasi modifica.
+
+**Rollback**: rimuovere prima le eventuali chiavi `profile` e le tabelle `[roles.supervisor.profiles.*]`
+dall'overlay (la versione precedente di devloop le rifiuta come chiavi sconosciute), poi dal checkout
+della versione di prima eseguire `setup-devloop.sh --params <parametri> --replace-newer` (versione
+condivisa precedente, [#916](#le-versioni-dei-file-condivisi-dellhost-916)), quindi il pin della
+versione di prima e l'eventuale riavvio della sessione del supervisore.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

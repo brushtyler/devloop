@@ -528,23 +528,48 @@ class DelegationPolicy:
 
 
 @dataclass(frozen=True)
-class SupervisorActor:
-    """``[roles.supervisor]`` as a table (ADR 0005, P5-4, #408): the supervisor actor, such as
-    ``claude-supervisor``. devloop does not run it, so it is not in ``[agents]``; it signs with
-    the role app ``[apps.supervisor]``, which no agent declares. ``kind``, ``provider`` and
-    ``model`` say which agent runs it, for the check on the PRs implemented by the same agent
-    (``SupervisionMixin._supervisor_implemented``). ``effort`` (#1117), optional, records the
-    validated reasoning effort passed to the supervisor's CLI per project (``''`` when omitted)."""
-    name: str
+class SupervisorProfile:
+    """One named preset profile under ``[roles.supervisor.profiles.<name>]`` (#1118): the
+    resolved ``(kind, provider, model, effort)`` tuple validated for the supervisor CLI."""
     kind: str
     provider: str
     model: str
     effort: str = ''
 
 
-# The keys of the ``[roles.supervisor]`` table (#408, optional ``effort`` #1117).
+@dataclass(frozen=True)
+class SupervisorActor:
+    """``[roles.supervisor]`` as a table (ADR 0005, P5-4, #408): the supervisor actor, such as
+    ``claude-supervisor``. devloop does not run it, so it is not in ``[agents]``; it signs with
+    the role app ``[apps.supervisor]``, which no agent declares. ``kind``, ``provider`` and
+    ``model`` say which agent runs it, for the check on the PRs implemented by the same agent
+    (``SupervisionMixin._supervisor_implemented``). ``effort`` (#1117), optional, records the
+    validated reasoning effort passed to the supervisor's CLI per project (``''`` when omitted).
+    ``profile`` and ``profiles`` (#1118), optional, record the active preset profile name and the
+    per-project preset profiles under ``[roles.supervisor.profiles.<name>]`` (such as ``ordinary``
+    and ``escalation``), separate from internal agent profiles of ADR 0010."""
+    name: str
+    kind: str
+    provider: str
+    model: str
+    effort: str = ''
+    profile: str = ''
+    profiles: tuple = ()
+
+    def preset(self, name):
+        """The ``SupervisorProfile`` named ``name``, or None."""
+        return dict(self.profiles).get(name)
+
+
+# The keys of the ``[roles.supervisor]`` table (#408, optional ``effort`` #1117, optional
+# ``profile`` and ``profiles`` #1118).
 SUPERVISOR_REQUIRED_KEYS = ('name', 'kind', 'provider', 'model')
-SUPERVISOR_KEYS = (*SUPERVISOR_REQUIRED_KEYS, 'effort')
+SUPERVISOR_KEYS = (*SUPERVISOR_REQUIRED_KEYS, 'effort', 'profile', 'profiles')
+# Allowed keys and name grammar for preset profiles under ``[roles.supervisor.profiles.<name>]``
+# (#1118).
+SUPERVISOR_PROFILE_KEYS = ('kind', 'provider', 'model', 'effort')
+SUPERVISOR_PROFILE_NAME = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+SUPERVISOR_DEFAULT_PROVIDERS = {'claude': 'anthropic', 'codex': 'openai', 'agy': 'google'}
 # Validated reasoning effort levels per CLI for ``[roles.supervisor]`` (#1117).
 SUPERVISOR_EFFORTS = {
     'claude': ('low', 'medium', 'high', 'max'),
@@ -2594,13 +2619,74 @@ def validate_supervisor_profile(kind, provider, model, effort=None, where='roles
     return effort
 
 
+def parse_supervisor_profiles(raw_profiles, base_kind, base_provider, base_model,
+                              where='roles.supervisor'):
+    """Validate ``[roles.supervisor.profiles.<name>]`` preset profiles (#1118). Each preset
+    declares a non-empty subset of ``SUPERVISOR_PROFILE_KEYS`` (omitted ``kind``, ``provider`` and
+    ``model`` inherit from ``[roles.supervisor]`` when ``kind`` is unchanged; changing ``kind``
+    requires ``model``, and ``provider`` defaults to the CLI's default provider). Returns a sorted
+    tuple of ``(name, SupervisorProfile)`` pairs."""
+    pbase = f'{where}.profiles'
+    if not isinstance(raw_profiles, dict):
+        raise ConfigError(f'{pbase}: expected a table')
+    resolved = []
+    explicit_keys = {}
+    for pname in sorted(raw_profiles):
+        if not isinstance(pname, str) or not SUPERVISOR_PROFILE_NAME.fullmatch(pname):
+            raise ConfigError(f'{pbase}: invalid profile name {pname!r} '
+                              '(lowercase letter followed by a-z, 0-9, _ or -, up to 32 chars)')
+        ptable = raw_profiles[pname]
+        pwhere = f'{pbase}.{pname}'
+        if not isinstance(ptable, dict):
+            raise ConfigError(f'{pwhere}: expected a table')
+        unknown = sorted(set(ptable) - set(SUPERVISOR_PROFILE_KEYS))
+        if unknown:
+            raise ConfigError(f'{pwhere}: unknown key {unknown[0]!r}')
+        if not ptable:
+            raise ConfigError(f'{pwhere}: must declare at least one of {SUPERVISOR_PROFILE_KEYS}')
+        for key, raw in ptable.items():
+            if not isinstance(raw, str):
+                raise ConfigError(f'{pwhere}.{key}: expected str, got {type(raw).__name__}')
+            if not raw.strip():
+                raise ConfigError(f'{pwhere}.{key}: must not be empty')
+        p_kind = ptable.get('kind', base_kind)
+        if 'kind' in ptable and p_kind != base_kind and 'model' not in ptable:
+            raise ConfigError(f'{pwhere}: changing kind to {p_kind!r} requires model')
+        p_model = ptable.get('model', base_model)
+        if 'provider' in ptable:
+            p_provider = ptable['provider']
+        elif p_kind != base_kind:
+            p_provider = SUPERVISOR_DEFAULT_PROVIDERS.get(p_kind, base_provider)
+        else:
+            p_provider = base_provider
+        raw_p_effort = ptable['effort'] if 'effort' in ptable else None
+        p_effort = validate_supervisor_profile(p_kind, p_provider, p_model, raw_p_effort, pwhere)
+        resolved.append((pname, SupervisorProfile(kind=p_kind, provider=p_provider, model=p_model,
+                                                  effort=p_effort)))
+        explicit_keys[pname] = frozenset(ptable)
+    kinds = {base_kind} | {prof.kind for _, prof in resolved}
+    models = {base_model} | {prof.model for _, prof in resolved}
+    if len(kinds) > 1:
+        for pname, _ in resolved:
+            if 'kind' not in explicit_keys[pname] or 'model' not in explicit_keys[pname]:
+                raise ConfigError(f'{pbase}.{pname}: must declare kind and model explicitly when '
+                                  'another preset profile uses a different CLI')
+    elif len(models) > 1:
+        for pname, _ in resolved:
+            if 'model' not in explicit_keys[pname]:
+                raise ConfigError(f'{pbase}.{pname}: must declare model explicitly when another '
+                                  'preset profile uses a different model')
+    return tuple(resolved)
+
+
 def parse_supervisor(roles, agents):
     """``(supervisor, actor)`` of ``roles.supervisor``: ``('', None)`` without it. As a string
     it is the key of a configured agent, which signs with that agent's app (#172), and
     ``actor`` is None. As a table (ADR 0005, P5-4, #408) it is the supervisor actor, with the
     keys of ``SUPERVISOR_KEYS`` (required ``name``, ``kind``, ``provider``, ``model``; optional
-    ``effort``, #1117): ``name`` names agent and role in full (``<kind>-supervisor``) and is not
-    a key of ``[agents]``, since devloop does not run it."""
+    ``effort`` #1117; optional ``profile`` and ``profiles`` #1118): ``name`` names agent and role
+    in full (``<kind>-supervisor``) and is not a key of ``[agents]``, since devloop does not run
+    it."""
     if 'supervisor' not in roles:
         return '', None
     value = roles['supervisor']
@@ -2630,8 +2716,31 @@ def parse_supervisor(roles, agents):
                           'actor is not run by devloop')
     raw_effort = value['effort'] if 'effort' in value else None
     effort = validate_supervisor_profile(kind, provider, model, raw_effort, where)
+    profiles = (parse_supervisor_profiles(value['profiles'], kind, provider, model, where)
+                if 'profiles' in value else ())
+    profile = ''
+    if 'profile' in value:
+        raw_profile = value['profile']
+        if not isinstance(raw_profile, str):
+            raise ConfigError(f'{where}.profile: expected str, got {type(raw_profile).__name__}')
+        if not SUPERVISOR_PROFILE_NAME.fullmatch(raw_profile):
+            raise ConfigError(f'{where}.profile: invalid profile name {raw_profile!r}')
+        by_name = dict(profiles)
+        if raw_profile not in by_name:
+            known_names = ', '.join(sorted(by_name)) or 'none'
+            raise ConfigError(f'{where}.profile: unknown preset profile {raw_profile!r} '
+                              f'(configured under [{where}.profiles]: {known_names})')
+        selected = by_name[raw_profile]
+        if (kind, provider, model, effort) != (selected.kind, selected.provider, selected.model,
+                                               selected.effort):
+            raise ConfigError(f'{where}.profile: active supervisor profile '
+                              f'({kind}, {provider}, {model}, {effort or "unset"}) does not match '
+                              f'preset {raw_profile!r} '
+                              f'({selected.kind}, {selected.provider}, {selected.model}, '
+                              f'{selected.effort or "unset"})')
+        profile = raw_profile
     return name, SupervisorActor(name=name, kind=kind, provider=provider, model=model,
-                                 effort=effort)
+                                 effort=effort, profile=profile, profiles=profiles)
 
 
 def parse_coordinator(roles, agents):

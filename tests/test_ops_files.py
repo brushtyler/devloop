@@ -715,7 +715,7 @@ class SharedFileVersionTests(OpsTestCase):
     # ops/host/<file>: its version and the sha256 of its content at that version.
     VERSIONS = {
         'devloop-command':
-            (7, '9fc3dfc9d4fddf75e57195502f9b479785dbc7b283114b5a4ade0f7808b1d40f'),
+            (8, 'c70df3b6763b206c03ba95a320b0c515bc58df9b063cdc7a5ced3d6c2c528466'),
         'devloop-maintenance@.service':
             (1, '018d9777dd1e2b0c0819c3117090d52aff52a9c5a504394358a1bc43836acd3b'),
         'devloop-maintenance@.timer':

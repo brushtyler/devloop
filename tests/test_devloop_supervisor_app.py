@@ -20,7 +20,7 @@ from unittest import mock
 
 import devloop.__main__ as cli
 from devloop import apps, config, token
-from devloop.config import AppConfig, ConfigError, SupervisorActor
+from devloop.config import AppConfig, ConfigError, SupervisorActor, SupervisorProfile
 from devloop.dispatcher import Dispatcher
 from devloop.watch import Trust
 from helpers import devloop_project
@@ -151,6 +151,98 @@ class ConfigTests(unittest.TestCase):
                 (dict(claude_base, provider='custom'), "is a model of 'anthropic'")):
             with self.subTest(table=table), self.assertRaisesRegex(ConfigError, error):
                 config.parse_config(with_roles(supervisor=table))
+
+    def test_preset_profiles_and_isolation_from_internal_agents(self):
+        # #1118: per-project preset profiles (ordinary pilot medium, escalation high, configurable)
+        # under [roles.supervisor.profiles.*], validated and strictly separate from internal agent
+        # profiles (ADR 0010, sections 5.1 and 6).
+        claude_base = {'name': 'claude-supervisor', 'kind': 'claude', 'provider': 'anthropic',
+                       'model': 'claude-opus-5-5', 'effort': 'medium'}
+        presets = {'ordinary': {'effort': 'medium'}, 'escalation': {'effort': 'high'}}
+        cfg = config.parse_config(with_roles(
+            supervisor=dict(claude_base, profile='ordinary', profiles=presets)))
+        self.assertEqual(cfg.supervisor_actor.profile, 'ordinary')
+        self.assertEqual(cfg.supervisor_actor.preset('ordinary'),
+                         SupervisorProfile('claude', 'anthropic', 'claude-opus-5-5', 'medium'))
+        self.assertEqual(cfg.supervisor_actor.preset('escalation'),
+                         SupervisorProfile('claude', 'anthropic', 'claude-opus-5-5', 'high'))
+        # Custom ordinary configuration (e.g. effort = low or distinct models/CLIs) is supported.
+        custom = dict(claude_base, model='claude-sonnet-5-5', effort='low', profile='ordinary',
+                      profiles={
+                          'ordinary': {'kind': 'claude', 'model': 'claude-sonnet-5-5',
+                                       'effort': 'low'},
+                          'escalation': {'kind': 'codex', 'model': 'gpt-6.1-sol',
+                                         'effort': 'high'},
+                      })
+        cfg_custom = config.parse_config(with_roles(supervisor=custom))
+        self.assertEqual(cfg_custom.supervisor_actor.preset('ordinary'),
+                         SupervisorProfile('claude', 'anthropic', 'claude-sonnet-5-5', 'low'))
+        self.assertEqual(cfg_custom.supervisor_actor.preset('escalation'),
+                         SupervisorProfile('codex', 'openai', 'gpt-6.1-sol', 'high'))
+        # Overlay loads [roles.supervisor.profiles.*] and profile cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / 'config.local.toml'
+            local.write_text(
+                '[roles.supervisor]\n'
+                'name = "codex-supervisor"\nkind = "codex"\nprovider = "openai"\n'
+                'model = "gpt-6.1-sol"\neffort = "medium"\nprofile = "ordinary"\n\n'
+                '[roles.supervisor.profiles.ordinary]\neffort = "medium"\n\n'
+                '[roles.supervisor.profiles.escalation]\neffort = "high"\n')
+            cfg_ov = devloop_project.load(local)
+        self.assertEqual(cfg_ov.supervisor_actor.profile, 'ordinary')
+        self.assertEqual(cfg_ov.supervisor_actor.preset('ordinary'),
+                         SupervisorProfile('codex', 'openai', 'gpt-6.1-sol', 'medium'))
+        self.assertEqual(cfg_ov.supervisor_actor.preset('escalation'),
+                         SupervisorProfile('codex', 'openai', 'gpt-6.1-sol', 'high'))
+        # Internal agent profiles (preflight, implementer, reviewers) stay untouched and follow
+        # their own rules (e.g. internal fallback efforts below high are still rejected even while
+        # supervisor ordinary uses effort = "medium").
+        base_cfg = config.parse_config(DATA)
+        self.assertEqual(cfg.agents, base_cfg.agents)
+        self.assertEqual(cfg.preflight, base_cfg.preflight)
+        self.assertEqual(cfg.implementer, base_cfg.implementer)
+        self.assertEqual(cfg.reviewers, base_cfg.reviewers)
+        agents_low_fb = dict(DATA['agents'])
+        agents_low_fb['claude'] = dict(
+            DATA['agents']['claude'],
+            fallback_models=[{'model': 'claude-sonnet-5-5', 'model_label': 'Claude Sonnet 5.5',
+                              'effort': 'medium'}])
+        with self.assertRaisesRegex(ConfigError, 'not allowed for a fallback'):
+            config.parse_config(dict(with_roles(
+                supervisor=dict(claude_base, profile='ordinary', profiles=presets)),
+                agents=agents_low_fb))
+        # Invalid/unsupported preset configurations stop devloop at startup.
+        for bad, error in (
+                (dict(claude_base, profiles='ordinary'), 'profiles: expected a table'),
+                (dict(claude_base, profiles={'BadName': {'effort': 'medium'}}),
+                 'invalid profile name'),
+                (dict(claude_base, profiles={'ordinary': {}}), 'must declare at least one'),
+                (dict(claude_base, profiles={'ordinary': {'extra': 'medium'}}),
+                 "unknown key 'extra'"),
+                (dict(claude_base, profiles={'ordinary': {'effort': ''}}), 'must not be empty'),
+                (dict(claude_base, profiles={'ordinary': {'effort': 'xhigh'}}),
+                 "not supported by CLI 'claude'"),
+                (dict(claude_base, profiles={'escalation': {'model': 'gpt-6.1-sol',
+                                                            'effort': 'high'}}),
+                 "not compatible with CLI 'claude'"),
+                (dict(claude_base, profiles={'escalation': {'kind': 'codex', 'effort': 'high'}}),
+                 "changing kind to 'codex' requires model"),
+                (dict(claude_base, profiles={
+                    'ordinary': {'effort': 'medium'},
+                    'escalation': {'model': 'claude-sonnet-5-5', 'effort': 'high'}}),
+                 'must declare model explicitly'),
+                (dict(claude_base, profiles={
+                    'ordinary': {'effort': 'medium'},
+                    'escalation': {'kind': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'}}),
+                 'must declare kind and model explicitly'),
+                (dict(claude_base, profile='missing', profiles=presets),
+                 "unknown preset profile 'missing'"),
+                (dict(claude_base, profile='ordinary'),
+                 "unknown preset profile 'ordinary'"),
+                (dict(claude_base, effort='high', profile='ordinary', profiles=presets),
+                 "does not match preset 'ordinary'")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, error):
+                config.parse_config(with_roles(supervisor=bad))
 
     def test_the_actor_needs_its_role_app(self):
         without = {k: v for k, v in DATA['apps'].items() if k != 'supervisor'}

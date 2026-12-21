@@ -4082,7 +4082,14 @@ name = "claude-supervisor"
 kind = "claude"
 provider = "anthropic"
 model = "claude-opus-5-5"
-effort = "high" # optional (#1117)
+effort = "medium"   # optional (#1117)
+profile = "ordinary" # optional (#1118): active preset from [roles.supervisor.profiles]
+
+[roles.supervisor.profiles.ordinary]
+effort = "medium"
+
+[roles.supervisor.profiles.escalation]
+effort = "high"
 ```
 
 - `effort` (#1117) is optional for backwards compatibility: when omitted, devloop loads `effort = ""`
@@ -4095,6 +4102,20 @@ effort = "high" # optional (#1117)
   session on the CLI command line (`--effort <effort>` for Claude Code, `-c
   model_reasoning_effort="<effort>"` for Codex), so multiple projects sharing the same supervisor
   system user can use distinct efforts without mutating shared CLI configuration files.
+- `profile` and `[roles.supervisor.profiles.<name>]` (#1118) are optional per-project preset
+  profiles for the supervisor (for example `ordinary` with `effort = "medium"` as the pilot for
+  ordinary supervision, still configurable, and `escalation` with `effort = "high"` for escalations
+  that need deeper reasoning). Each preset under `[roles.supervisor.profiles.<name>]` declares a
+  non-empty subset of `kind`, `provider`, `model` and `effort`, validated with the same
+  compatibility rules as `[roles.supervisor]`; omitted `kind`, `provider` and `model` inherit from
+  `[roles.supervisor]` when `kind` is unchanged (changing `kind` requires `model`, and when any
+  preset uses a different CLI or model every preset must declare `kind`/`model` explicitly so
+  switching back is lossless). When `profile` is set, it must name a defined preset whose resolved
+  tuple matches the active `[roles.supervisor]` fields. Preset profiles are defined separately from
+  quick selection (`devloop --project <project> role profile set|list supervisor` vs `devloop
+  --project <project> role select supervisor <profile>`), and remain strictly separate from the
+  internal agent profiles of preflight, implementer and reviewers
+  ([ADR 0010](../adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md), sections 5.1 and 6).
 - `claude-supervisor` is not a key of `[agents]`: devloop does not run the supervisor. Its `name`
   names agent and role in full (`<kind>-supervisor`), and no agent may have it nor be called
   `supervisor`.
