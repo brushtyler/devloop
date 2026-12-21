@@ -41,8 +41,9 @@ from helpers.ops import (BASH, FAKE_SUPERVISOR, GROUP, ME, OPS, ROLE_RUNBOOKS, R
                          DevloopCommandCase, OpsTestCase)
 
 
-class SupervisorEffortCommandTests(DevloopCommandCase):
-    """``devloop role switch|status|retry|rollback`` with per-project effort (#1117)."""
+class SupervisorProjectCase(DevloopCommandCase):
+    """Shared simulated multi-project supervisor fixture for ``devloop role`` tests (#1117,
+    #1118)."""
 
     def setup_project(self, name='widget', *, overlay_text=None, sup_home=None, sup_clone=None):
         """Set up a simulated project under ``self.projects`` (supporting multiple projects on
@@ -279,6 +280,10 @@ exec {q(STAT)} "$@"''')
 
     def table(self, proj):
         return tomllib.loads(proj['overlay'].read_text())['roles']['supervisor']
+
+
+class SupervisorEffortCommandTests(SupervisorProjectCase):
+    """``devloop role switch|status|retry|rollback`` with per-project effort (#1117)."""
 
     def test_model_only_and_effort_only_switch_same_provider(self):
         proj = self.setup_project('widget')
@@ -742,8 +747,8 @@ exec {q(STAT)} "$@"''')
         self.assertEqual(shared_codex_cfg.read_text(), 'model_reasoning_effort = "medium"\n')
 
 
-class StartRoleEffortTests(OpsTestCase):
-    """Real ``ops/host/start-role.sh`` + ``ops/lib.sh`` effort launch & ``--check`` (#1117)."""
+class StartRoleSupervisorCase(OpsTestCase):
+    """Shared real ``ops/host/start-role.sh`` + ``ops/lib.sh`` fixture (#1117, #1118)."""
 
     FAKE_CLI = '''#!/bin/sh
 printf '%s\\0' "$(basename "$0")" "${OPS_TEST_AS:-}" "$PATH" "$@" > "$PWD/cli-args"
@@ -839,6 +844,10 @@ exit 2''')
     def cli_args(self):
         name, user, path, *args = (self.clone / 'cli-args').read_text().split('\0')[:-1]
         return name, user, path, args
+
+
+class StartRoleEffortTests(StartRoleSupervisorCase):
+    """Real ``ops/host/start-role.sh`` + ``ops/lib.sh`` effort launch & ``--check`` (#1117)."""
 
     def test_start_role_passes_effort_to_claude_and_codex_and_refuses_invalid(self):
         # Claude with effort = "medium".

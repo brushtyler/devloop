@@ -426,9 +426,35 @@ la CLI non lo attesta) e i passi senza eseguirli. Lo stesso fa `devloop --projec
 status` per la sessione attiva o al prossimo avvio, indicando `effort sconosciuto` quando la CLI
 non attesta l'effort effettivo.
 
-Il passo sull'host per l'effort esplicito per progetto e la verifica sulle CLI reali è in
+**Profili predisposti e selezione rapida (#1118).** Sopra l'effort per progetto di #1117,
+`[roles.supervisor.profiles.<nome>]` conserva profili già predisposti per progetto (ad esempio
+`ordinary` con `effort = "medium"` come profilo pilota del lavoro ordinario, restando una scelta di
+configurazione, ed `escalation` con `effort = "high"` per le escalation che lo richiedono), mentre
+`profile` in `[roles.supervisor]` registra il profilo predisposto attivo:
+
+- la **definizione** resta separata dalla selezione: i profili si configurano in
+  `[roles.supervisor.profiles.<nome>]` nell'overlay o con `devloop --project <progetto> role profile
+  set supervisor <nome> [--cli ...] [--model ...] [--effort ...] [--provider ...] [--dry-run]` (che
+  valida compatibilità e reversibilità — inclusa la stabilità del fornitore — salva la copia
+  dell'overlay e non tocca la sessione attiva) e si elencano con `role profile list supervisor`;
+- la **selezione rapida** usa `devloop --project <progetto> role select supervisor <nome> [--dry-run]`,
+  che non accetta `--cli`, `--model`, `--effort` né `--provider` e riusa lo stesso percorso di cambio
+  di `role switch` (lock per progetto, controlli di compatibilità e prerequisiti sull'intera
+  configurazione candidata compresi tutti i profili predisposti, copia dell'overlay, stato durevole
+  con `old_profile`/`new_profile` quando coinvolge un profilo predisposto, riavvio del servizio,
+  chiusura dei soli processi del progetto, avvio verificato, `role retry` e `role rollback`);
+- `role status`, `--dry-run` e `start-role.sh --check --profile <nome> supervisor` mostrano profilo
+  richiesto, profilo effettivo e origine (`profilo predisposto '<nome>' (overlay
+  [roles.supervisor.profiles.<nome>])`), oltre all'elenco dei profili predisposti configurati;
+- i profili del preflight, dell'implementer e dei reviewer seguono le loro regole
+  ([ADR 0010](../docs/adr/0010-quota-per-gruppi-e-modello-secondo-il-lavoro.md), sezioni 5.1 e 6)
+  e restano separati da quelli del supervisore.
+
+I passi sull'host e la verifica sulle CLI reali sono in
 [host/migrate.md, «Effort esplicito del supervisore per progetto
-(#1117)»](host/migrate.md#effort-esplicito-del-supervisore-per-progetto-1117).
+(#1117)»](host/migrate.md#effort-esplicito-del-supervisore-per-progetto-1117) e
+[host/migrate.md, «Profili predisposti del supervisore e selezione rapida
+(#1118)»](host/migrate.md#profili-predisposti-del-supervisore-e-selezione-rapida-1118).
 
 **Processi residui.** Si terminano solo i processi attribuibili alla sessione del progetto: i suoi,
 e quelli della CLI di prima dell'utente del ruolo venuti da lei. `start-role.sh` mette nell'ambiente
