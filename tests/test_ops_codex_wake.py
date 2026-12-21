@@ -54,6 +54,11 @@ def _install_fake_tmux(bin_dir, state_dir):
     - ``<session>.meta``: ``<dead> <session_id> <created>`` (present iff session is open);
     - ``<session>.mode``: ``0`` or ``1`` (``pane_in_mode``, default ``0``);
     - ``<session>.pane``: pane contents returned by ``capture-pane``;
+    - ``<session>.pane_pid``: optional pane PID returned for ``#{pane_pid}``;
+    - ``<session>.env``: ``NAME=VALUE`` lines managed by ``set-environment`` / ``show-environment``;
+    - ``pane.<pane_id>``: session name returned for ``display-message -t <pane_id> #{session_name}``;
+    - ``<session>.behavior``: TUI behavior on ``send-keys`` (``accept`` default, ``draft_stuck``,
+      ``retry_once``, ``approval_after_literal``, ``ignore``, ``fast_done``);
     - ``<session>.keys``: lines recorded by ``send-keys`` (``LITERAL:<text>`` / ``KEY:<key>``);
     - ``<session>.fail``: if present, ``send-keys`` exits 1.
     """
@@ -73,14 +78,55 @@ case "$cmd" in
         [ -f "$dir/$target.meta" ]
         exit $?
         ;;
+    set-environment)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                -g) shift ;;
+                *) break ;;
+            esac
+        done
+        [ -f "$dir/$target.meta" ] || exit 1
+        var=$1; val=$2
+        envf="$dir/$target.env"
+        if [ -f "$envf" ]; then
+            grep -v "^$var=" "$envf" > "$envf.tmp" || true
+            mv -f "$envf.tmp" "$envf"
+        fi
+        printf '%s=%s\\n' "$var" "$val" >> "$envf"
+        exit 0
+        ;;
+    show-environment)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                -g) shift ;;
+                *) break ;;
+            esac
+        done
+        [ -f "$dir/$target.meta" ] || exit 1
+        var=$1
+        envf="$dir/$target.env"
+        if [ -n "$var" ]; then
+            grep "^$var=" "$envf" 2>/dev/null || exit 1
+        elif [ -f "$envf" ]; then
+            cat "$envf"
+        fi
+        exit 0
+        ;;
     display-message)
+        raw_target=''
         while [ $# -gt 0 ]; do
             case "$1" in
                 -p) shift ;;
-                -t) target=${{2#=}}; target=${{target%:}}; shift 2 ;;
+                -t) raw_target=$2; target=${{2#=}}; target=${{target%:}}; shift 2 ;;
                 *) fmt=$1; shift ;;
             esac
         done
+        if [ "$fmt" = '#{{session_name}}' ] && [ -f "$dir/pane.$raw_target" ]; then
+            cat "$dir/pane.$raw_target"
+            exit 0
+        fi
         [ -f "$dir/$target.meta" ] || exit 1
         read -r dead sid created <"$dir/$target.meta"
         mode=$(cat "$dir/$target.mode" 2>/dev/null || echo 0)
@@ -89,6 +135,10 @@ case "$cmd" in
                 printf '%s %s %s\\n' "$dead" "$sid" "$created" ;;
             '#{{pane_in_mode}}')
                 printf '%s\\n' "$mode" ;;
+            '#{{pane_pid}}')
+                cat "$dir/$target.pane_pid" 2>/dev/null || echo 0 ;;
+            '#{{session_name}}')
+                printf '%s\\n' "$target" ;;
             *)
                 exit 2 ;;
         esac
@@ -117,10 +167,40 @@ case "$cmd" in
         done
         [ -f "$dir/$target.meta" ] || exit 1
         [ ! -f "$dir/$target.fail" ] || exit 1
+        behavior=$(cat "$dir/$target.behavior" 2>/dev/null || echo accept)
         if [ "$literal" = 1 ]; then
             printf 'LITERAL:%s\\n' "$1" >> "$dir/$target.keys"
+            printf '%s' "$1" > "$dir/$target.draft"
+            printf '0\\n' > "$dir/$target.enters"
+            case "$behavior" in
+                accept | draft_stuck | retry_once | fast_done)
+                    printf '› %s\\n  ? for shortcuts\\n' "$1" > "$dir/$target.pane" ;;
+                approval_after_literal)
+                    printf 'Would you like to run the following command?\\nPress enter to confirm or esc to cancel\\n' > "$dir/$target.pane" ;;
+                ignore) ;;
+            esac
         else
             printf 'KEY:%s\\n' "$*" >> "$dir/$target.keys"
+            if [ "$*" = Enter ]; then
+                enters=$(cat "$dir/$target.enters" 2>/dev/null || echo 0)
+                enters=$((enters + 1))
+                printf '%s\\n' "$enters" > "$dir/$target.enters"
+                draft=$(cat "$dir/$target.draft" 2>/dev/null || true)
+                case "$behavior" in
+                    accept)
+                        printf '› %s\\n• Working (0s • Esc to interrupt)\\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane" ;;
+                    retry_once)
+                        if [ "$enters" -ge 2 ]; then
+                            printf '› %s\\n• Working (0s • Esc to interrupt)\\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane"
+                        else
+                            printf '› %s\\n\\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane"
+                        fi
+                        ;;
+                    fast_done)
+                        printf '› %s\\n• Done.\\n› \\n  ? for shortcuts\\n' "$draft" > "$dir/$target.pane" ;;
+                    draft_stuck | approval_after_literal | ignore) ;;
+                esac
+            fi
         fi
         exit 0
         ;;
@@ -237,19 +317,30 @@ esac''')
         (self.tmux_dir / f'{session}.pane').write_text(text)
         (self.tmux_dir / f'{session}.mode').write_text(f'{mode}\n')
 
+    def set_behavior(self, session, behavior):
+        (self.tmux_dir / f'{session}.behavior').write_text(f'{behavior}\n')
+
     def sent_keys(self, session):
         path = self.tmux_dir / f'{session}.keys'
         return path.read_text().splitlines() if path.exists() else []
 
     def clear_keys(self, session):
         (self.tmux_dir / f'{session}.keys').unlink(missing_ok=True)
+        if (self.tmux_dir / f'{session}.meta').exists():
+            (self.tmux_dir / f'{session}.pane').write_text('› \n? for shortcuts\n')
 
-    def run_wait(self, proj, *args, role_session=None):
+    def run_wait(self, proj, *args, role_session=None, start_id=None, tmux_pane=None):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), HOME=str(self.role_home), LC_ALL='C.UTF-8')
         env.pop('DEVLOOP_ROLE_SESSION', None)
+        env.pop('DEVLOOP_ROLE_START_ID', None)
+        env.pop('TMUX_PANE', None)
         if role_session is not None:
             env['DEVLOOP_ROLE_SESSION'] = role_session
+        if start_id is not None:
+            env['DEVLOOP_ROLE_START_ID'] = start_id
+        if tmux_pane is not None:
+            env['TMUX_PANE'] = tmux_pane
         return subprocess.run(
             [BASH, str(OPS / 'host/role-wait.sh'), '--role', 'supervisor',
              '--params', str(proj['params']), *args],
@@ -852,6 +943,260 @@ esac''')
         self.assertIn('supervisore ok', wd.stdout)
         self.assertNotIn("avviso all'operatore:", wd.stdout)
 
+    def test_wake_stuck_in_codex_input_draft_retries_enter_or_fails_and_recovers(self):
+        """Reproduces #1121 (draft/bozza bug): when Codex leaves a wake in the input draft instead
+        of starting a turn, role-wait.sh must retry Enter safely (never into an approval dialog),
+        never record delivery-ok on an unaccepted draft, restore the cursor, record delivery-failed,
+        and let the next re-arm recover the event (including empty-mailbox period expiry)."""
+        proj = self.make_project('alpha')
+        session = proj['session']
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+        cursor_path = proj['mine'] / 'events.cursor'
+
+        # Case A: Stuck in draft permanently (exact Sicurgest 03:38-03:40 UTC failure).
+        self.set_behavior(session, 'draft_stuck')
+        before_cursor = cursor_path.read_text()
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '3',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['issue #1121 labels +agent:ready'])
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'stuck draft recorded delivery-failed')
+        self.assertIn('bozza-non-inviata', failed_marker.read_text())
+        self.assertFalse(delivery_ok.exists())
+        self.assertFalse(delivered.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+        keys = self.sent_keys(session)
+        self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
+        self.assertGreaterEqual(sum(1 for k in keys if k == 'KEY:Enter'), 2, keys)
+
+        # Watchdog immediately alerts on bozza-non-inviata.
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn('bozza-non-inviata', wd.stdout)
+        self.assertIn("avviso all'operatore:", wd.stdout)
+
+        # Recovery: clear watchdog notice, re-arm -> preserved queue event is returned immediately!
+        for p in (proj['coord'] / 'to-supervisor').iterdir():
+            if p.is_file():
+                p.unlink()
+        self.set_behavior(session, 'accept')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(failed_marker.exists())
+        self.assertIn('issue #1121 labels +agent:ready', done.stdout)
+
+        # Case B: Paste-burst eats 1st Enter; safe 2nd Enter submits and starts the turn!
+        self.set_behavior(session, 'retry_once')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '6',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['PR #1121 CI pass @abcdef1'])
+        self.wait_delivered(proj, 'retry_once delivered after 2nd Enter')
+        keys = self.sent_keys(session)
+        self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
+        self.assertEqual(sum(1 for k in keys if k == 'KEY:Enter'), 2, keys)
+        self.assertTrue(delivery_ok.exists())
+        self.assertTrue(delivered.exists())
+        self.assertFalse(failed_marker.exists())
+
+        # Case C: Approval dialog appears after literal text -> MUST NOT send Enter!
+        self.set_behavior(session, 'approval_after_literal')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '4',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before_cursor = cursor_path.read_text()
+        proj['stream'].append(['issue #1122 labels +agent:needs-supervisor'])
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'approval dialog after literal aborted without Enter')
+        self.assertIn('sessione-occupata:domanda-interattiva', failed_marker.read_text())
+        self.assertEqual([k for k in self.sent_keys(session) if k == 'KEY:Enter'], [])
+        self.assertFalse(delivery_ok.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+
+        # Drain preserved #1122 before Case D.
+        self.set_behavior(session, 'accept')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-1121-a')
+        self.assertIn('issue #1122 labels +agent:needs-supervisor', done.stdout)
+
+        # Case D: Pane completely ignores input (unchanged) -> fails with turno-non-avviato.
+        self.set_behavior(session, 'ignore')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '3',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before_cursor = cursor_path.read_text()
+        proj['stream'].append(['issue #1123 labels +agent:ready'])
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'unchanged pane failed with turno-non-avviato')
+        self.assertIn('turno-non-avviato', failed_marker.read_text())
+        self.assertFalse(delivery_ok.exists())
+        self.assertEqual(cursor_path.read_text(), before_cursor)
+
+        # Drain #1123 and verify fast_done (turn completes before poll) is accepted.
+        self.set_behavior(session, 'fast_done')
+        self.clear_keys(session)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             role_session=session, start_id='start-1121-a')
+        self.assertIn('issue #1123 labels +agent:ready', done.stdout)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '5',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        proj['stream'].append(['PR #1124 review approved'])
+        self.wait_delivered(proj, 'fast_done turn accepted')
+        self.assertTrue(delivery_ok.exists())
+        self.assertFalse(failed_marker.exists())
+
+        # Case E: Empty-mailbox period expiry stuck in draft -> fails with bozza-non-inviata.
+        self.set_behavior(session, 'draft_stuck')
+        self.clear_keys(session)
+        delivery_ok.unlink(missing_ok=True)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '1',
+                             '--delivery-timeout', '2',
+                             role_session=session, start_id='start-1121-a')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                   'empty-mailbox period expiry stuck in draft failed')
+        self.assertIn('bozza-non-inviata', failed_marker.read_text())
+        self.assertFalse(delivery_ok.exists())
+
+    def test_start_id_propagation_through_env_stripping_shell_and_isolation(self):
+        """Reproduces #1121 (start-id bug): when the CLI shell strips DEVLOOP_ROLE_START_ID and
+        DEVLOOP_ROLE_SESSION, explicit --start-id and verified in-session tmux environment preserve
+        attribution while foreign/external helpers still record '-' and cross-project panes are
+        refused."""
+        alpha = self.make_project('alpha')
+        beta = self.make_project('beta')
+        beat_session = alpha['coord'] / 'heartbeat/supervisor.session'
+
+        # Set tmux session environment as start-role.sh does.
+        (self.tmux_dir / f'{alpha["session"]}.env').write_text(
+            f'DEVLOOP_ROLE_SESSION={alpha["session"]}\n'
+            'DEVLOOP_ROLE_START_ID=tmux-start-1121\n')
+        (self.tmux_dir / 'pane.%11').write_text(f'{alpha["session"]}\n')
+        (self.tmux_dir / 'pane.%22').write_text(f'{beta["session"]}\n')
+
+        # 1. Explicit --start-id works even when BOTH DEVLOOP_ROLE_SESSION and
+        #    DEVLOOP_ROLE_START_ID are stripped by the shell, and overrides a stale env value.
+        done = self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0',
+                             '--start-id', 'explicit-1121', start_id='stale-old-999')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        at, sess, sid = beat_session.read_text().split()
+        self.assertTrue(at.isdigit())
+        self.assertEqual(sess, alpha['session'])
+        self.assertEqual(sid, 'explicit-1121')
+        # Re-arm hint in tmux prompt also preserves --start-id for the next turn.
+        alpha['stream'].append(['issue #1125 labels +agent:ready'])
+        self.wait_delivered(alpha, 'wake delivered with --start-id hint')
+        self.assertIn('--start-id explicit-1121', self.sent_keys(alpha['session'])[0])
+
+        # 2. Without --start-id and with env stripped, running INSIDE alpha's tmux pane recovers
+        #    DEVLOOP_ROLE_START_ID from alpha's tmux session environment.
+        self.clear_keys(alpha['session'])
+        done = self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0', tmux_pane='%11')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        _, sess, sid = beat_session.read_text().split()
+        self.assertEqual(sess, alpha['session'])
+        self.assertEqual(sid, 'tmux-start-1121')
+        # Stop the waiter cleanly before next subtest.
+        alpha['stream'].append(['issue #1126 labels +agent:ready'])
+        self.wait_delivered(alpha, 'in-pane wake delivered')
+
+        # 3. Without --start-id and with env stripped, an EXTERNAL process (not inside alpha's
+        #    tmux pane) MUST NOT read alpha's tmux env and MUST still record '-'.
+        self.clear_keys(alpha['session'])
+        done = self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        _, sess, sid = beat_session.read_text().split()
+        self.assertEqual(sess, alpha['session'])
+        self.assertEqual(sid, '-')
+        alpha['stream'].append(['issue #1127 labels +agent:ready'])
+        self.wait_delivered(alpha, 'external wake drained')
+
+        # 4. Cross-project isolation: running from beta's tmux pane (%22) against alpha is refused
+        #    even when DEVLOOP_ROLE_SESSION was stripped!
+        self.clear_keys(alpha['session'])
+        refused = self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0', tmux_pane='%22')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('isolamento fra progetti', refused.stderr)
+
+        # 5. Without --start-id, without env and without TMUX_PANE, process ancestry via /proc
+        #    (child of #{pane_pid}) still recovers DEVLOOP_ROLE_START_ID from tmux session env.
+        (self.tmux_dir / f'{alpha["session"]}.pane_pid').write_text(f'{os.getpid()}\n')
+        try:
+            done = self.run_wait(alpha, '--deliver', 'tmux', '--coalesce', '0')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            _, sess, sid = beat_session.read_text().split()
+            self.assertEqual(sess, alpha['session'])
+            self.assertEqual(sid, 'tmux-start-1121')
+            alpha['stream'].append(['issue #1128 labels +agent:ready'])
+            self.wait_delivered(alpha, 'pane_pid ancestry wake drained')
+        finally:
+            (self.tmux_dir / f'{alpha["session"]}.pane_pid').unlink(missing_ok=True)
+
+        # 6. Invalid --start-id values (such as '-') are rejected with exit 2.
+        for bad in ('-', 'bad id', ''):
+            with self.subTest(bad_start_id=bad):
+                res = self.run_wait(alpha, '--deliver', 'tmux', '--start-id', bad)
+                self.assertEqual(res.returncode, 2)
+
+    def test_ops_pane_wake_status_classifies_draft_accepted_busy_and_unchanged(self):
+        """Unit test for ``ops_pane_wake_status`` in ``ops/lib.sh`` across Codex TUI layouts."""
+        tag = 'wake=1797827000-42'
+        cases = (
+            ('active turn',
+             f'› [devloop-wake progetto=a] {tag} msg\n• Working (1s • Esc to interrupt)\n',
+             'accepted'),
+            ('interactive approval',
+             'Would you like to run the following command?\nPress enter to confirm\n',
+             'busy:domanda-interattiva'),
+            ('single-line draft',
+             f'› [devloop-wake progetto=a] {tag} msg\n  ? for shortcuts\n',
+             'draft'),
+            ('multi-line wrapped draft with footer',
+             f'│ › [devloop-wake progetto=a] {tag}\n  second line of wake\n\n  ╰───\n  ? for shortcuts  80% context left\n',
+             'draft'),
+            ('old wake in history, new wake stuck in draft',
+             f'› [devloop-wake progetto=a] wake=100-1 old\n• Handled.\n› [devloop-wake progetto=a] {tag} new\n  ? for shortcuts\n',
+             'draft'),
+            ('old wake in history, idle prompt (new wake ignored)',
+             '› [devloop-wake progetto=a] wake=100-1 old\n• Handled.\n› \n  ? for shortcuts\n',
+             'unchanged'),
+            ('fast completed turn moved above empty prompt',
+             f'› [devloop-wake progetto=a] {tag} msg\n• Done.\n› \n  ? for shortcuts\n',
+             'accepted'),
+            ('assistant bullet immediately below wake',
+             f'› [devloop-wake progetto=a] {tag} msg\n• Reading last-wake.txt\n  ? for shortcuts\n',
+             'accepted'),
+            ('idle pane unchanged',
+             '› \n  ? for shortcuts\n',
+             'unchanged'),
+        )
+        for label, pane_text, expected in cases:
+            with self.subTest(case=label):
+                done = subprocess.run(
+                    [BASH, '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; ops_pane_wake_status "$1" "$2"',
+                     '_', pane_text, tag],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), expected)
+
 
 class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
     """``check-host.sh`` and ``start-role.sh --verify-delivery`` distinguish open session, live
@@ -896,12 +1241,14 @@ class CheckHostAndStartRoleDeliveryTests(CheckHostCase):
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
-        # Delivery failure -> immediate warning even with fresh heartbeat.
+        # Delivery failure -> immediate warning even with fresh heartbeat (including draft stuck).
         wait_state.unlink()
-        deliv_fail.write_text(f'{now - 5} sessione-chiusa\n')
-        sec = self.sessions_section()
-        self.assertIn('ATTENZIONE:', sec)
-        self.assertIn('non è riuscita (sessione-chiusa)', sec)
+        for reason in ('sessione-chiusa', 'bozza-non-inviata'):
+            with self.subTest(reason=reason):
+                deliv_fail.write_text(f'{now - 5} {reason}\n')
+                sec = self.sessions_section()
+                self.assertIn('ATTENZIONE:', sec)
+                self.assertIn(f'non è riuscita ({reason})', sec)
 
 
 class StartRoleVerifyDeliveryTests(OpsTestCase):
@@ -938,6 +1285,13 @@ OPS_TEST_AS=$user exec "$@"''')
 has-session)
     grep -qxF -- "${3#=}" "$OPS_TEST_CALLS.sessions" 2>/dev/null && exit 0
     exit 1 ;;
+set-environment)
+    shift
+    while [ $# -gt 0 ]; do
+        case $1 in -t) target=${2#=}; target=${target%:}; shift 2 ;; *) break ;; esac
+    done
+    printf '%s=%s\\n' "$1" "$2" >> "$OPS_TEST_CALLS.$target.env"
+    exit 0 ;;
 display-message)
     while [ $# -gt 0 ]; do
         case $1 in -p) shift ;; -t) shift 2 ;; *) fmt=$1; shift ;; esac
@@ -1060,6 +1414,54 @@ case "$OPS_TEST_SCENARIO" in
             sleep 0.1
         done
         ;;
+    post_probe_unattributed)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                name=$(basename "$msg")
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
+                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+                mv "$msg" "$box/to-supervisor/done/$name"
+                sleep 0.2
+                rm -f "$box/heartbeat/supervisor.delivered"
+                # Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-'): MUST be rejected!
+                ts=$(date +%s)
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s 3600\\n' "$ts" > "$tmp"
+                mv -f "$tmp" "$beat"
+                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+                printf '%s %s -\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" > "$tmp"
+                mv -f "$tmp" "$beat.session"
+                sleep 10
+                exit 0
+            fi
+            sleep 0.1
+        done
+        ;;
+    probe_stuck_in_draft)
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 50); do
+            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+            if [ -n "$msg" ]; then
+                printf '› [devloop-wake progetto=_default] casella: 1 messaggi\\n  ? for shortcuts\\n' > "$pane"
+                printf '%s bozza-non-inviata\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
+                rm -f "$waitf"
+                exit 1
+            fi
+            sleep 0.1
+        done
+        ;;
     full_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
@@ -1137,7 +1539,10 @@ esac
         args = (self.clone / 'codex-args').read_text().split('\0')[:-1]
         self.assertEqual(args[:6], ['--model', 'gpt-6.2-sol', '--sandbox', 'workspace-write',
                                     '--ask-for-approval', 'on-request'])
-        self.assertIn('role-wait.sh --role supervisor --deliver tmux', args[-1])
+        self.assertIn('role-wait.sh --role supervisor --deliver tmux --start-id ', args[-1])
+        tmux_env = Path(f'{self.calls}.devloop-supervisor.env').read_text()
+        self.assertIn('DEVLOOP_ROLE_SESSION=devloop-supervisor', tmux_env)
+        self.assertIn('DEVLOOP_ROLE_START_ID=', tmux_env)
 
         # 2. Session open + heartbeat written, but wait NOT alive -> fails distinguishing them.
         done = self.run_start('beat_only', '--startup-timeout', '2', '--verify-delivery')
@@ -1181,6 +1586,126 @@ esac
         unread = [p for p in (self.box / 'to-supervisor').iterdir()
                   if p.is_file() and not p.name.startswith('.')]
         self.assertEqual(unread, [])
+
+        # 8. Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-') -> MUST fail!
+        done = self.run_start('post_probe_unattributed', '--startup-timeout', '3',
+                              '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('non è stata confermata', done.stderr)
+
+        # 9. Probe delivery left stuck in draft (bozza-non-inviata) -> fails immediately with cause!
+        done = self.run_start('probe_stuck_in_draft', '--startup-timeout', '5',
+                              '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('bozza-non-inviata', done.stderr)
+
+    def test_start_role_end_to_end_real_waiter_through_env_stripping_shell(self):
+        """End-to-end #1121: start-role.sh launches Codex whose shell strips DEVLOOP_ROLE_START_ID
+        and DEVLOOP_ROLE_SESSION before executing real role-wait.sh --deliver tmux --start-id;
+        startup attribution, post-turn probe delivery, archive and re-arm all succeed."""
+        sup_ops = self.tmp / 'lib/devloop-supervisor'
+        (sup_ops / 'host').mkdir(parents=True, exist_ok=True)
+        for rel in ('lib.sh', 'host/role-wait.sh', 'host/mailbox.sh'):
+            shutil.copy2(OPS / rel, sup_ops / rel)
+        params_sup = self.params(
+            DEVLOOP_USER=FAKE_DEVLOOP, SUPERVISOR_USER=ME, AGENT_USER=FAKE_AGENT,
+            SUPERVISOR_CLONE=str(self.clone), STATE_DIR=str(self.state),
+            COORDINATION_DIR=str(self.box), SUPERVISOR_OPS_DIR=str(sup_ops),
+        )
+        shutil.copy2(params_sup, sup_ops / 'params.env')
+        # Prime event stream so role-wait.sh does not warn or emit events.
+        now = datetime.datetime(2026, 12, 21, 3, 36, 0, tzinfo=datetime.timezone.utc)
+        stream = events.Stream(self.state, now=lambda: now)
+        stream.open()
+        stream.roles(events.ROLE_NAMES)
+        role_home = self.home / 'supervisor'
+        cursor = role_home / '.local/state/devloop-supervisor-wait/_default/events.cursor'
+        cursor.parent.mkdir(parents=True, exist_ok=True)
+        cursor.write_text(f'{(stream.dir / "id").read_text().strip()} {stream._seq} 0 0\n')
+        # Replace tmux + systemctl shims with full stateful fake tmux supporting new-session.
+        tmux_dir = self.tmp / 'e2e-tmux'
+        tmux_dir.mkdir()
+        _install_fake_tmux(self.bin, tmux_dir)
+        # Wrap fake tmux to also handle new-session for start-role.sh.
+        tmux_path = self.bin / 'tmux'
+        orig_tmux = tmux_path.read_text()
+        new_session_case = f'''    new-session)
+        shift
+        while [ $# -gt 0 ]; do
+            case "$1" in -d) shift ;; -s) session=$2; shift 2 ;; -c) dir=$2; shift 2 ;; *) break ;; esac
+        done
+        printf '0 $1 %s\\n' "$(date +%s)" > {shlex.quote(str(tmux_dir))}/"$session.meta"
+        printf '0\\n' > {shlex.quote(str(tmux_dir))}/"$session.mode"
+        printf '› \\n  ? for shortcuts\\n' > {shlex.quote(str(tmux_dir))}/"$session.pane"
+        cd "$dir" && "$@" >> "$OPS_TEST_CALLS.pane" 2>&1 &
+        echo $! >> "$OPS_TEST_CALLS.pids"
+        exit 0 ;;
+'''
+        tmux_path.write_text(orig_tmux.replace('    has-session)\n', new_session_case + '    has-session)\n', 1))
+        tmux_path.chmod(0o755)
+        self.shim('systemctl', 'echo active; exit 0')
+        for name in ('mkdir', 'chmod'):
+            (self.bin / name).unlink(missing_ok=True)
+        # Fake Codex: strips DEVLOOP_ROLE_START_ID and DEVLOOP_ROLE_SESSION before running the
+        # wake command extracted from the first message, then handles the delivered probe and
+        # re-arms via the stripped shell using the re-arm hint from the tmux wake prompt.
+        fake_codex = role_home / '.local/bin/codex'
+        fake_codex.write_text(f'''#!/usr/bin/env bash
+for last; do :; done
+wake_cmd=$(printf '%s' "$last" | sed -n 's/.*your wake-up is \\(.*\\)\\. For the section.*/\\1/p')
+[ -n "$wake_cmd" ] || exit 91
+env -i PATH="{self.bin}:/usr/local/bin:/usr/bin:/bin" HOME={shlex.quote(str(role_home))} \\
+    LC_ALL=C.UTF-8 bash -c "$wake_cmd --coalesce 0" >/dev/null 2>&1 || exit 92
+keys_file={shlex.quote(str(tmux_dir))}/devloop-supervisor.keys
+deliv_file={shlex.quote(str(self.box / 'heartbeat/supervisor.delivered'))}
+for _ in $(seq 1 120); do
+    if [ -f "$keys_file" ] && grep -q '^KEY:Enter$' "$keys_file" && [ -f "$deliv_file" ]; then
+        msg=$(find {shlex.quote(str(self.box / 'to-supervisor'))} -maxdepth 1 -type f ! -name '.*' | head -n 1)
+        if [ -n "$msg" ]; then
+            mv "$msg" {shlex.quote(str(self.box / 'to-supervisor/done'))}/"$(basename "$msg")"
+            # Re-arm from stripped shell using --start-id carried in the tmux wake line.
+            rearm_id=$(sed -n 's/.*--start-id \\([A-Za-z0-9._-]*\\).*/\\1/p' "$keys_file" | head -n 1)
+            rearm_id=${{rearm_id%.}}
+            [ -n "$rearm_id" ] || exit 93
+            sleep 0.2
+            env -i PATH="{self.bin}:/usr/local/bin:/usr/bin:/bin" HOME={shlex.quote(str(role_home))} \\
+                LC_ALL=C.UTF-8 bash {shlex.quote(str(sup_ops / 'host/role-wait.sh'))} \\
+                --role supervisor --deliver tmux --coalesce 0 --start-id "$rearm_id" >/dev/null 2>&1 || exit 94
+            sleep 10
+            exit 0
+        fi
+    fi
+    sleep 0.1
+done
+exit 95
+''')
+        fake_codex.chmod(0o755)
+        try:
+            env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                       OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
+                       OPS_ARCH='aarch64', LC_ALL='C.UTF-8', HOME=str(role_home))
+            done = subprocess.run(
+                [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
+                 str(params_sup), '--startup-timeout', '12', '--verify-delivery', 'supervisor'],
+                capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
+                          'consegna riuscita.', done.stdout)
+            at, sess, start_id = (self.box / 'heartbeat/supervisor.session').read_text().split()
+            self.assertTrue(at.isdigit())
+            self.assertEqual(sess, 'devloop-supervisor')
+            self.assertNotEqual(start_id, '-')
+        finally:
+            meta = role_home / '.local/state/devloop-supervisor-wait/_default/wait.meta'
+            if meta.exists():
+                parts = meta.read_text().split()
+                if parts and parts[0].isdigit():
+                    try:
+                        os.kill(int(parts[0]), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 class CodexWakeDocsTests(unittest.TestCase):
@@ -1361,6 +1886,39 @@ class CodexWakeDocsTests(unittest.TestCase):
                 self.assertNotEqual(mutated, flat)
                 with self.assertRaises(AssertionError):
                     self._assert_issue_1112_ratification_contract(mutated)
+
+    def test_migration_guide_and_runbook_cover_issue_1121_propagation_and_draft_confirmation(self):
+        step = ROOT_STEPS.section(
+            "## Propagazione dell'ID di avvio e conferma del risveglio Codex (#1121)")
+        commands = ROOT_STEPS.commands(step, inline=False)
+        for cmd in (
+            'sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+            'sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>',
+            'sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps',
+            'sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor',
+            'systemctl start devloop-role-watchdog@<progetto>.service',
+        ):
+            with self.subTest(command=cmd):
+                self.assertIn(cmd, commands)
+
+        flat = ' '.join(step.split())
+        for phrase in (
+            '--start-id', 'DEVLOOP_ROLE_START_ID', 'heartbeat/supervisor.session',
+            'ops_pane_wake_status', 'bozza-non-inviata', 'turno-non-avviato',
+            'paste-burst', 'scadenza ordinaria del periodo a casella vuota',
+            'verifica reale post-merge con la CLI Codex', '**Rollback**',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+
+        for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, step)
+
+        runbook = ' '.join((ROOT / 'docs/devloop/roles/supervisor.md').read_text().split())
+        for phrase in ('--start-id <id>', 'bozza-non-inviata', 'turno-non-avviato', 'paste-burst'):
+            with self.subTest(runbook_phrase=phrase):
+                self.assertIn(phrase, runbook)
 
 
 # Do not let unittest re-run the imported classes from the split modules.

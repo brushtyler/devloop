@@ -2760,6 +2760,89 @@ ops_pane_busy_reason() {
     ops_pane_text_busy_reason "$pane"
 }
 
+# ops_pane_wake_status TESTO TAG: classifica il pannello tmux dopo l'invio di una sveglia marcata
+# TAG (#1121):
+# - accepted: turno attivo (ops_pane_text_busy_reason = turno-attivo), oppure TAG è salito nello
+#   storico sopra il prompt corrente, oppure dopo TAG compare output dell'assistente;
+# - busy:<motivo>: domanda interattiva/approvazione comparsa sul pannello (mai inviare Invio);
+# - draft: TAG è ancora nella bozza di input del prompt corrente, senza turno attivo;
+# - unchanged: il pannello non mostra né TAG né un turno attivo.
+ops_pane_wake_status() {
+    local pane=$1 tag=$2 busy=''
+    if busy=$(ops_pane_text_busy_reason "$pane"); then
+        if [ "$busy" = turno-attivo ]; then
+            printf 'accepted\n'
+            return 0
+        fi
+        printf 'busy:%s\n' "$busy"
+        return 0
+    fi
+    python3 -I -B - "$pane" "$tag" <<'EOF'
+import re, sys
+
+pane, tag = sys.argv[1], sys.argv[2]
+lines = [line.rstrip() for line in pane.splitlines() if line.strip()]
+if not lines or not tag:
+    print('unchanged')
+    sys.exit(0)
+
+prompt_re = re.compile(r'^\s*(?:[│┃|]\s*)?[›>](?:\s|$)')
+footer_re = re.compile(
+    r'^\s*(?:[╰└╭┌─━═┄┈│┃|]+$'
+    r'|\?\s*for shortcuts\b'
+    r'|.*\bcontext left\b'
+    r'|.*\b(?:shift\+tab|tab to queue|ctrl\+c to)\b)',
+    re.IGNORECASE,
+)
+assistant_re = re.compile(r'^[•●▪▸]\s+\S')
+
+end = len(lines)
+while end > 0 and footer_re.match(lines[end - 1]):
+    end -= 1
+body = lines[:end]
+
+def has_tag(chunk):
+    if not chunk:
+        return False
+    return (tag in ' '.join(s.strip() for s in chunk)
+            or tag in ''.join(s.strip() for s in chunk))
+
+def has_assistant_after_tag(chunk):
+    prefix = []
+    seen = False
+    for line in chunk:
+        if seen and assistant_re.match(line):
+            return True
+        prefix.append(line)
+        if not seen and has_tag(prefix):
+            seen = True
+    return False
+
+last_prompt = -1
+for i in range(len(body) - 1, -1, -1):
+    if prompt_re.match(body[i]):
+        last_prompt = i
+        break
+
+if last_prompt >= 0:
+    composer = body[last_prompt:]
+    history = body[:last_prompt]
+    if has_tag(composer):
+        print('accepted' if has_assistant_after_tag(composer) else 'draft')
+        sys.exit(0)
+    if has_tag(history):
+        print('accepted')
+        sys.exit(0)
+else:
+    tail = body[-12:]
+    if has_tag(tail):
+        print('accepted' if has_assistant_after_tag(tail) else 'draft')
+        sys.exit(0)
+
+print('unchanged')
+EOF
+}
+
 # ops_roles_closing: i ruoli spenti (ops_roles_off) o in chiusura (ruoli-in-chiusura di
 # `pause --roles-off`, #748, #1101): un file regolare di root, solo durante la pausa.
 ops_roles_closing() {
