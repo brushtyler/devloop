@@ -15,7 +15,9 @@ the dispatcher uses for it:
   ``at`` of the hold; a reopening when the dispatcher marked it so. The message may go before
   the threshold of the reminder: once sent it is recorded in ``waits.TOLD_FILE``
   (``waits.record_told``), so that the dispatcher sends the resolution of that episode and takes
-  the next one on the same issue or PR for a reopening, its reminder keeping its threshold;
+  the next one on the same issue or PR for a reopening, its reminder keeping its threshold. The
+  read of the episode, the send and the record go under ``waits.told_lock``, which the step of
+  the dispatcher holds too: the end of the block, seen in between, waits for the record;
 - ``queue-stopped``, ``authorization-cap`` and ``queue-blocked`` (``queuenotice``, #1051, #1127):
   the open episode in ``queue-notices.json``, with its event, which the dispatcher opens when it
   tells it. An episode whose notice a daily limit suppressed (the cap, or the same block told
@@ -37,8 +39,8 @@ from . import notify
 from .i18n import ENGLISH
 from .notify import ACTIVATION, REOPENING, Notice
 from .queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
-from .waits import (CHANNEL, ESCALATION, HOST_STEP, TEXTS, Episodes, record_told, subject_key,
-                    wait_notice)
+from .waits import (CHANNEL, ESCALATION, HOST_STEP, TEXTS, TOLD_LOCK, Episodes, record_told,
+                    subject_key, told_lock, wait_notice)
 
 # The conditions with a key shared with the dispatcher, and the subjects each takes.
 CONDITIONS = {ESCALATION: ('issue', 'pr'), HOST_STEP: ('pr',), QUEUE_STOPPED: (),
@@ -81,6 +83,25 @@ def send(notifier, message, condition, issue=0, pull=0, language=ENGLISH, log=pr
         log(f'notify: {name}: no shared key, [notify] has no {CHANNEL} with a state_dir: '
             'nothing sent, use the free path')
         return NOT_SHARED
+    if condition not in (ESCALATION, HOST_STEP):
+        return _send(notifier, message, condition, issue, pull, language, log, name)
+    # From the read of the open episode to the record of the notice, under the lock that
+    # ``Episodes.step`` of the dispatcher holds from the read of the record to its save: the
+    # episode does not end and go, as untold, in between.
+    try:
+        lock = told_lock(notifier.state_dir)
+        lock.__enter__()
+    except OSError as exc:
+        log(f'notify: {name}: {TOLD_LOCK} not taken ({exc.strerror or type(exc).__name__}): '
+            'nothing sent, use the free path')
+        return NOT_SHARED
+    try:
+        return _send(notifier, message, condition, issue, pull, language, log, name)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _send(notifier, message, condition, issue, pull, language, log, name):
     found = notice_of(Path(notifier.state_dir), condition, issue, pull, language, log)
     if found is None:
         log(f'notify: {name}: no open episode in the state of devloop: nothing sent, use the '

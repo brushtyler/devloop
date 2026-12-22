@@ -421,7 +421,10 @@ at the first tick that sees the label or the hold, a reopening when it marked it
 say whether its notice went counts as held back). A wait of the operator told this way, maybe
 before the threshold of the reminder, is recorded in `operator-waits-told.json` of the state_dir,
 which the dispatcher reads at each tick: the end of that episode sends its resolution, and the
-next one on the same issue or PR is a reopening; the reminder keeps its threshold. The message
+next one on the same issue or PR is a reopening; the reminder keeps its threshold. The read of
+the episode, the send and the record hold `operator-waits-told.lock` of the state_dir, which the
+tick of these reminders holds too, from its read of the record to its save: an end of the block
+seen meanwhile waits for the record, and is never dropped as untold. The message
 goes with the `Notice` of the dispatcher for that episode and event, so with its key and its
 metadata, and with the deduplication of every notice (the same key and event once per
 interval); the time of the send is never the episode. An episode whose own notice a daily limit

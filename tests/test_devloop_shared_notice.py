@@ -11,6 +11,7 @@ holds, the clock and the mailbox are simulated (the fakes of ``test_devloop_wait
 import contextlib
 import io
 import json
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -136,6 +137,37 @@ class EscalationTests(SharedBase):
         self.assertEqual(self.keys()[3:], [])
         self.tick(1)
         self.assertEqual(self.keys()[3:], [('reopening', second)])
+
+    def test_the_end_seen_between_the_send_and_the_record_waits_for_it(self):
+        # R2-1: the dispatcher sees the end of the block after the notice of the supervisor went
+        # and before it is recorded. Its step waits for the record (``told_lock``), so the told
+        # episode is resolved, never dropped as untold, and the next one is a reopening.
+        self.gh.escalated[7] = START
+        self.tick()
+        record, ticks = sharednotice.record_told, []
+
+        def late_record(*args, **kwargs):
+            del self.gh.escalated[7]
+            dispatcher = threading.Thread(target=self.tick, args=(1,))
+            dispatcher.start()
+            # Long enough for the step to end, were it not waiting for the record.
+            dispatcher.join(0.5)
+            ticks.append(dispatcher)
+            return record(*args, **kwargs)
+
+        with mock.patch.object(sharednotice, 'record_told', late_record):
+            self.assertEqual(self.supervisor('--condition', 'operator-escalation', '--issue', '7'),
+                             0)
+        ticks[0].join(10)
+        self.assertFalse(ticks[0].is_alive())
+        first = f'operator-escalation:issue-7:{START}'
+        self.assertEqual(self.keys(), [('activation', first), ('resolution', first)])
+        again = START + 2 * HOUR
+        self.clock.now = again
+        self.gh.escalated[7] = again
+        self.tick(1)
+        self.assertEqual(self.supervisor('--condition', 'operator-escalation', '--issue', '7'), 0)
+        self.assertEqual(self.keys()[2:], [('reopening', f'operator-escalation:issue-7:{again}')])
 
     def test_a_record_not_readable_leaves_the_reminder(self):
         self.gh.escalated[7] = START
