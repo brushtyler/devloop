@@ -183,10 +183,16 @@ class Episodes:
 
     def since(self, condition, subject):
         """The beginning of the open episode of ``condition`` on ``subject``, or None."""
+        episode = self.opened(condition, subject)
+        return episode['since'] if episode is not None else None
+
+    def opened(self, condition, subject):
+        """A copy of the open episode of ``condition`` on ``subject`` (``since``, ``notified``,
+        ``reopening``), or None. Only a read: nothing is written."""
         with self._lock:
             for e in self._table(condition)['episodes']:
                 if e['subject'] == subject and e.get('ended') is None:
-                    return e['since']
+                    return dict(e)
         return None
 
     def checked(self, condition):
@@ -241,6 +247,21 @@ class Episodes:
                 table['checked'] = int(checked)
             self._save()
             return done
+
+
+def wait_notice(condition, subject, since, event, t):
+    """``(notice, label)``: the ``Notice`` of ``event`` of ``condition`` on ``subject``
+    (``subject_key``), whose episode began at ``since``, with the texts ``t``, and the issue or
+    PR as the texts name it. The reminder of the dispatcher and the notice of the supervisor on
+    the same episode (#1120, ``sharednotice``) share it, and so its key."""
+    kind, number = _subject(subject)
+    label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
+    notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
+                    pull=number if kind == 'pr' else 0, episode=str(since), event=event,
+                    urgent=False, stopped=t(f'{condition}:stopped', subject=label),
+                    since=since, action=t(f'{condition}:action', subject=label),
+                    actor=t('actor'), unblocks_itself=False)
+    return notice, label
 
 
 def _valid(e):
@@ -299,13 +320,7 @@ class WaitsMixin:
                 self.log(f'  reminder to the operator {condition} {subject}: {event}: only in '
                          f'the log, the backend {backend} of [notify] is not the {CHANNEL}')
                 return True
-            kind, number = _subject(subject)
-            label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
-            notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
-                            pull=number if kind == 'pr' else 0, episode=str(since), event=event,
-                            urgent=False, stopped=t(f'{condition}:stopped', subject=label),
-                            since=since, action=t(f'{condition}:action', subject=label),
-                            actor=t('actor'), unblocks_itself=False)
+            notice, label = wait_notice(condition, subject, since, event, t)
             text = t(f'{condition}:{event}', subject=label[0].upper() + label[1:],
                      since=_when(since), hours=hours)
             return self.notifier.notify(text, notice=notice) in (SENT, OFF)

@@ -3667,6 +3667,15 @@ possible, but it is not the channel of these notices.
   file that does not parse), the devloop command of the host runs the direct write of the
   watchdog, as the watchdog, once per notice. With Telegram, or without `[notify]`, the watchdog
   writes the notice itself, as before.
+- **The key shared with the supervisor** (#1120). A message of the supervisor about a block that
+  devloop also tells (an escalation to the operator, a step on the host that holds the auto-pin,
+  the stopped queue, the cap of its authorizations, the blocked backlog) goes with `devloop
+  notify --condition`: devloop sends it with the envelope and the key of the open episode of
+  that block in its own state, so that the control plane groups it with devloop's notice in one
+  item; the episode is the start of the block, never the time of the message, and a reopening
+  keeps its own key and event. Without an open episode or without the mailbox nothing is sent,
+  and the supervisor writes its free message in `to-operator/` as before
+  ([reference](reference.md#notify)).
 
 The channel is set up on the host, with the loop stopped (`ops/host/migrate.md`, "Gli avvisi
 nella casella con devloop notify (#1050)"): the root copies and the rule of sudo first, then, on the

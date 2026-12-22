@@ -387,6 +387,7 @@ devloop notify --test                      # whatever the interval; exit 1 also 
 devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
 devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
+devloop notify --condition C [--issue N | --pr N] "<message>"  # under the key of devloop's episode (#1120); exit 3: no key shared, nothing sent
 ```
 
 A key has letters, digits and `_ . : @ / -`, at most 100 characters; without `--key` it is the
@@ -406,6 +407,24 @@ class, never with its text, which may hold the URL and so the token. The keys de
 episodes are in `operator-waits.json` of the state_dir; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
+
+**The key shared with the supervisor** (#1120, `sharednotice`). The control plane groups the
+envelopes by host, project and key, so a message of the supervisor about a block that devloop
+also tells takes devloop's key: `devloop notify --condition C "<message>"`, with `C` one of
+`operator-escalation` (with `--issue N` or `--pr N`), `host-step-pending` (with `--pr N`),
+`queue-stopped`, `authorization-cap` and `queue-blocked` (with neither). devloop reads the open
+episode of that condition, and of that issue or PR, from its own state, the authoritative source,
+and never writes it: `operator-waits.json` for the first two (the episode the dispatcher records
+at the first tick that sees the label or the hold, a reopening when it marked it so),
+`queue-notices.json` for the others (the open episode, with its event; a state written before
+#1120 counts as an activation). The message goes with the `Notice` of the dispatcher for that
+episode and event, so with its key and its metadata, and with the deduplication of every notice
+(the same key and event once per interval); the time of the send is never the episode. An
+episode whose own notice a daily limit of devloop held back (the cap of the authorizations, the
+same blocked backlog the same UTC day) sends nothing, with exit code 0 and a line in the log.
+Without an open episode, with a backend other than `mailbox` or without `[notify]`, nothing is
+sent and the exit code is **3**: the supervisor uses its free path, `mailbox.sh send --to
+operator`, as before. `--condition` takes a message and neither `--key` nor `--require-channel`.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
 `sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
