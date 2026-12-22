@@ -33,7 +33,7 @@
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
 # Non cambia nulla, se non le sessioni e le cache che le CLI degli agent scrivono da sé, e la
-# directory vuota persistent_terminals che la sua prova di agy crea, che toglie (#1130). Delle
+# directory vuota persistent_terminals che crea per la sua prova di agy e poi toglie (#1130). Delle
 # prove delle CLI riporta solo l'esito e il codice di uscita, mai il loro output né il testo del
 # modello (#530).
 # Esce con 0 se non trova errori, con 1 altrimenti; gli avvisi non contano come errori.
@@ -1650,24 +1650,45 @@ shell_tool() {
 
 # Il residuo della prova di agy (#1130): la prova dello strumento di shell di agy può lasciare la
 # directory vuota persistent_terminals fra le voci di agy, che AGENT_CLI_ALLOWED non ha, e il
-# successivo avvio di devloop si rifiuta. agy_probe_residue PATH BEFORE: dopo la prova, PATH si
-# toglie, come AGENT_USER e con rmdir, solo se mancava prima della prova (BEFORE 0), ora è una
-# directory vuota, non un link, di AGENT_USER: la prova l'ha creata. Una voce che c'era già resta
-# com'è, e la segnala la verifica delle directory delle CLI; una che la prova lascia non vuota, o
-# non una directory vuota di AGENT_USER, resta ed è un errore.
+# successivo avvio di devloop si rifiuta. L'assenza prima della prova non basta ad attribuirla:
+# un altro processo di AGENT_USER (un turno di agy di un altro progetto con lo stesso AGENT_HOME)
+# può crearla mentre la prova gira. Per questo, se PATH manca, check-host la crea lui prima della
+# prova, come AGENT_USER e con mkdir, e ne annota l'identità (dispositivo, inode, nascita): dopo
+# la prova toglie, con rmdir, solo quella stessa directory, vuota, non un link, di AGENT_USER.
+# agy_residue_prepare PATH stampa l'identità, «before» se PATH c'era già, niente se non ha potuto
+# crearla (un altro l'ha creata nel frattempo, o manca la directory di agy). agy_probe_residue
+# PATH ID, dopo la prova: una voce che c'era già resta com'è, e la segnala la verifica delle
+# directory delle CLI; una non vuota, sostituita o che check-host non ha creato resta ed è un
+# errore.
 AGY_PROBE_RESIDUE=.gemini/antigravity-cli/persistent_terminals
+as_agent_quiet() {
+    if [ "$(id -un)" = "$AGENT_USER" ]; then
+        "$@"
+    else
+        sudo -u "$AGENT_USER" -H -- "$@"
+    fi
+}
+agy_residue_id() { as_agent_quiet stat -c '%d:%i:%w' -- "$1" 2>/dev/null; }
+agy_residue_prepare() {
+    local path=$1
+    [ "$DRY_RUN" = 0 ] || return 0
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        echo before
+    elif as_agent_quiet mkdir -- "$path" >/dev/null 2>&1; then
+        agy_residue_id "$path"
+    fi
+}
 agy_probe_residue() {
-    local path=$1 before=$2
-    [ "$before" = 0 ] && [ "$DRY_RUN" = 0 ] || return 0
+    local path=$1 id=$2
+    [ "$DRY_RUN" = 0 ] && [ "$id" != before ] || return 0
     [ -e "$path" ] || [ -L "$path" ] || return 0
-    local -a cmd=(rmdir -- "$path")
-    [ "$(id -un)" = "$AGENT_USER" ] || cmd=(sudo -u "$AGENT_USER" -H -- "${cmd[@]}")
-    if [ -n "$(find "$path" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ] \
-        && "${cmd[@]}" >/dev/null 2>&1; then
-        ok "$path, vuota e assente prima della prova di agy, tolta come $AGENT_USER (#1130)"
+    if [ -n "$id" ] && [ "$(agy_residue_id "$path")" = "$id" ] \
+        && [ -n "$(find "$path" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ] \
+        && as_agent_quiet rmdir -- "$path" >/dev/null 2>&1; then
+        ok "$path, creata da check-host per la prova di agy e vuota dopo, tolta come $AGENT_USER (#1130)"
         return
     fi
-    fail "la prova di agy ha lasciato $path, non una directory vuota di $AGENT_USER: devloop rifiuta i turni e l'avvio finché c'è (guardarla e rimuoverla come $AGENT_USER a loop fermo, ops/host/migrate.md, «Il residuo della prova di agy (#1130)»)"
+    fail "dopo la prova di agy c'è $path, non la directory vuota che check-host aveva creato per la prova (non vuota, sostituita o di origine incerta): devloop rifiuta i turni e l'avvio finché c'è (guardarla e rimuoverla come $AGENT_USER a loop fermo, ops/host/migrate.md, «Il residuo della prova di agy (#1130)»)"
 }
 
 # cli_version USER EXE: EXE --version come USER. Come shell_tool, solo l'esito e il codice di
@@ -1728,11 +1749,10 @@ else
                 fi ;;
             agy)
                 residue=$AGENT_HOME/$AGY_PROBE_RESIDUE
-                residue_before=0
-                { [ -e "$residue" ] || [ -L "$residue" ]; } && residue_before=1
+                residue_id=$(agy_residue_prepare "$residue")
                 shell_tool agy -p "$SHELL_PROMPT" --output-format json \
                     --settings '{"permissions": {"allow": ["command(git --version)"]}}'
-                agy_probe_residue "$residue" "$residue_before" ;;
+                agy_probe_residue "$residue" "$residue_id" ;;
         esac
     done
 fi

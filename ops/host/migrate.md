@@ -5974,18 +5974,28 @@ La prova dello strumento di shell di agy che `check-host.sh` esegue come l'utent
 la verifica delle directory delle CLI di `check-host.sh` viene prima della prova: il controllo
 passava, e il successivo avvio di devloop si rifiutava per una voce sconosciuta.
 
-Dal #1130 `check-host.sh` guarda quella sola voce prima della prova di agy e dopo. La toglie,
-come l'utente degli agent e con `rmdir`, solo se mancava prima della prova e dopo è una directory
-vuota, non un link, dell'utente degli agent: la riga è `ok: …/persistent_terminals, vuota e
-assente prima della prova di agy, tolta come <AGENT_USER> (#1130)`. Non tocca nient'altro:
+Dal #1130 `check-host.sh` guarda quella sola voce prima della prova di agy. L'assenza prima della
+prova non basta ad attribuirla alla prova: un altro processo dell'utente degli agent, per esempio
+un turno di agy di un altro progetto con lo stesso `AGENT_HOME`, può crearla mentre la prova gira.
+Per questo, se manca, `check-host.sh` la crea lui, come l'utente degli agent e con `mkdir`, e ne
+annota l'identità (dispositivo, inode e nascita); la prova la trova già. Dopo la prova toglie, come
+l'utente degli agent e con `rmdir`, solo quella stessa directory, ancora vuota, non un link,
+dell'utente degli agent: la riga è `ok: …/persistent_terminals, creata da check-host per la prova
+di agy e vuota dopo, tolta come <AGENT_USER> (#1130)`. Non tocca nient'altro:
 
 - una `persistent_terminals` che c'era già prima della prova, vuota o no, resta com'è, e la
   verifica delle directory delle CLI la segnala come voce fuori dalla lista;
-- una che la prova lascia non vuota, o che non è una directory vuota dell'utente degli agent,
-  resta, ed è un errore: `la prova di agy ha lasciato …/persistent_terminals, non una directory
-  vuota di <AGENT_USER>`. A loop fermo si guarda che cosa contiene e si cerca da dove viene, come
-  per [una voce sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e la si rimuove
-  come l'utente degli agent.
+- una che dopo la prova non è vuota, non è più quella che `check-host.sh` ha creato (un altro
+  processo l'ha tolta e rifatta), o che `check-host.sh` non ha potuto creare prima della prova (un
+  altro processo l'ha creata per primo, o manca la directory di agy), resta, ed è un errore: `dopo
+  la prova di agy c'è …/persistent_terminals, non la directory vuota che check-host aveva creato
+  per la prova (non vuota, sostituita o di origine incerta)`. A loop fermo si guarda che cosa
+  contiene e si cerca da dove viene, come per [una voce
+  sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e la si rimuove come l'utente
+  degli agent.
+
+Un `check-host.sh` interrotto durante la prova di agy lascia la directory che ha creato: la si
+tratta come una di origine incerta.
 
 La lista delle voci ammesse, il rifiuto all'avvio e i permessi dell'host non cambiano.
 
@@ -6002,10 +6012,10 @@ dell'operatore per la fermata:
    prima della prova; se c'è, si segue [una voce
    sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli) prima di andare avanti;
 4. il controllo completo, come root: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`.
-   Nel passo `CLI degli agent` la prova di agy riesce; se la prova ha creato la directory, c'è
-   la riga `ok` del #1130 qui sopra. In entrambi i casi, dopo il controllo la voce manca;
-5. l'attribuzione: se al passo 4 la riga `ok` del #1130 non c'è, si ripete a mano la prova di agy
-   come al passo 5 di [File delle CLI di root sull'utente degli agent
+   Nel passo `CLI degli agent` la prova di agy riesce e c'è la riga `ok` del #1130 qui sopra;
+   dopo il controllo la voce manca;
+5. l'attribuzione: la riga `ok` del #1130 non dice se agy crea la directory, che trova già
+   creata; si ripete a mano la prova di agy come al passo 5 di [File delle CLI di root sull'utente degli agent
    (#438)](#file-delle-cli-di-root-sullutente-degli-agent-438) e si guarda se la voce compare; dopo
    il primo turno ordinario di agy si guarda se la lascia anche un turno. Una voce lasciata da un
    turno ordinario, o comparsa in un'altra directory delle CLI, non è coperta da questa PR: lo si
