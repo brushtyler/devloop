@@ -5979,9 +5979,15 @@ prova non basta ad attribuirla alla prova: un altro processo dell'utente degli a
 un turno di agy di un altro progetto con lo stesso `AGENT_HOME`, può crearla mentre la prova gira.
 Per questo, se manca, `check-host.sh` la crea lui, come l'utente degli agent e con `mkdir`, e ne
 annota l'identità (dispositivo, inode e nascita); la prova la trova già. Dopo la prova toglie, come
-l'utente degli agent e con `rmdir`, solo quella stessa directory, ancora vuota, non un link,
-dell'utente degli agent: la riga è `ok: …/persistent_terminals, creata da check-host per la prova
-di agy e vuota dopo, tolta come <AGENT_USER> (#1130)`. Non tocca nient'altro:
+l'utente degli agent, solo quella stessa directory, ancora vuota, non un link, dell'utente degli
+agent: la riga è `ok: …/persistent_terminals, creata da check-host per la prova di agy e vuota
+dopo, tolta come <AGENT_USER> (#1130)`. Fra un controllo sul percorso e la rimozione un altro
+processo potrebbe sostituire la directory: per questo `check-host.sh` prima la sposta, con una
+rinomina atomica, su una directory vuota sua nella stessa directory di agy
+(`persistent_terminals.check-host.XXXXXXXX`, con `mktemp -d`, un nome che nessun altro conosce),
+poi controlla l'identità di quello che ha spostato e toglie con `rmdir` solo quel nome. Se ha
+spostato un'altra directory, o la sua non è più vuota, la rimette al suo posto con `mv -n`, che
+non sostituisce quello che un altro processo avesse creato nel frattempo. Non tocca nient'altro:
 
 - una `persistent_terminals` che c'era già prima della prova, vuota o no, resta com'è, e la
   verifica delle directory delle CLI la segnala come voce fuori dalla lista;
@@ -5992,10 +5998,15 @@ di agy e vuota dopo, tolta come <AGENT_USER> (#1130)`. Non tocca nient'altro:
   per la prova (non vuota, sostituita o di origine incerta)`. A loop fermo si guarda che cosa
   contiene e si cerca da dove viene, come per [una voce
   sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e la si rimuove come l'utente
-  degli agent.
+  degli agent. È un errore allo stesso modo una `persistent_terminals` che un altro processo crea
+  mentre `check-host.sh` toglie la sua, dopo la riga `ok`: resta;
+- se `check-host.sh` non può rimettere al suo posto quello che ha spostato, perché nel frattempo un
+  altro processo ha creato un'altra `persistent_terminals`, lascia entrambe e lo dice: `… è in
+  …/persistent_terminals.check-host.XXXXXXXX`. Si guardano tutte e due come sopra.
 
-Un `check-host.sh` interrotto durante la prova di agy lascia la directory che ha creato: la si
-tratta come una di origine incerta.
+Un `check-host.sh` interrotto durante la prova di agy lascia la directory che ha creato, o una
+`persistent_terminals.check-host.XXXXXXXX`: la si tratta come una di origine incerta, e la
+verifica delle directory delle CLI la segnala come voce fuori dalla lista.
 
 La lista delle voci ammesse, il rifiuto all'avvio e i permessi dell'host non cambiano.
 

@@ -1654,12 +1654,19 @@ shell_tool() {
 # un altro processo di AGENT_USER (un turno di agy di un altro progetto con lo stesso AGENT_HOME)
 # può crearla mentre la prova gira. Per questo, se PATH manca, check-host la crea lui prima della
 # prova, come AGENT_USER e con mkdir, e ne annota l'identità (dispositivo, inode, nascita): dopo
-# la prova toglie, con rmdir, solo quella stessa directory, vuota, non un link, di AGENT_USER.
+# la prova toglie solo quella stessa directory, vuota, non un link, di AGENT_USER. Fra un controllo
+# su PATH e rmdir PATH un altro processo potrebbe sostituirla (R2-1 della review): per questo
+# check-host prima la sposta, con una rename atomica, su una directory vuota sua dallo stesso
+# genitore (mktemp -d, un nome che nessun altro conosce), poi controlla l'identità di quello che
+# ha spostato e toglie con rmdir solo il nome suo, che nessun altro processo cambia. Se quello
+# che ha spostato non è la sua directory, o non è più vuota, la rimette al suo posto con mv -n
+# (RENAME_NOREPLACE, non sostituisce quello che un altro avesse creato nel frattempo); se non può,
+# la lascia sul nome di parte e lo dice.
 # agy_residue_prepare PATH stampa l'identità, «before» se PATH c'era già, niente se non ha potuto
 # crearla (un altro l'ha creata nel frattempo, o manca la directory di agy). agy_probe_residue
 # PATH ID, dopo la prova: una voce che c'era già resta com'è, e la segnala la verifica delle
 # directory delle CLI; una non vuota, sostituita o che check-host non ha creato resta ed è un
-# errore.
+# errore, come una che un altro processo crea mentre check-host toglie la sua.
 AGY_PROBE_RESIDUE=.gemini/antigravity-cli/persistent_terminals
 as_agent_quiet() {
     if [ "$(id -un)" = "$AGENT_USER" ]; then
@@ -1669,6 +1676,12 @@ as_agent_quiet() {
     fi
 }
 agy_residue_id() { as_agent_quiet stat -c '%d:%i:%w' -- "$1" 2>/dev/null; }
+# agy_residue_ours PATH ID: PATH è la directory che check-host ha creato (identità ID), vuota,
+# non un link, di AGENT_USER.
+agy_residue_ours() {
+    [ -n "$2" ] && [ "$(agy_residue_id "$1")" = "$2" ] \
+        && [ -n "$(find "$1" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ]
+}
 agy_residue_prepare() {
     local path=$1
     [ "$DRY_RUN" = 0 ] || return 0
@@ -1679,14 +1692,26 @@ agy_residue_prepare() {
     fi
 }
 agy_probe_residue() {
-    local path=$1 id=$2
+    local path=$1 id=$2 aside
     [ "$DRY_RUN" = 0 ] && [ "$id" != before ] || return 0
     [ -e "$path" ] || [ -L "$path" ] || return 0
-    if [ -n "$id" ] && [ "$(agy_residue_id "$path")" = "$id" ] \
-        && [ -n "$(find "$path" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ] \
-        && as_agent_quiet rmdir -- "$path" >/dev/null 2>&1; then
-        ok "$path, creata da check-host per la prova di agy e vuota dopo, tolta come $AGENT_USER (#1130)"
-        return
+    if agy_residue_ours "$path" "$id" \
+        && aside=$(as_agent_quiet mktemp -d -- "$path.check-host.XXXXXXXX" 2>/dev/null); then
+        # La rename sostituisce la directory vuota di parte: da qui il nome di parte è solo di
+        # check-host, e quello che c'è lo controlla e lo toglie senza che altri lo cambino.
+        if ! as_agent_quiet mv -T -- "$path" "$aside" >/dev/null 2>&1; then
+            as_agent_quiet rmdir -- "$aside" >/dev/null 2>&1
+        elif agy_residue_ours "$aside" "$id" \
+            && as_agent_quiet rmdir -- "$aside" >/dev/null 2>&1; then
+            ok "$path, creata da check-host per la prova di agy e vuota dopo, tolta come $AGENT_USER (#1130)"
+        else
+            as_agent_quiet mv -n -T -- "$aside" "$path" >/dev/null 2>&1
+            if [ -e "$aside" ] || [ -L "$aside" ]; then
+                fail "dopo la prova di agy c'era $path, non la directory vuota che check-host aveva creato per la prova, e un altro processo ne ha creata un'altra prima che check-host potesse rimetterla al suo posto: è in $aside (guardarle e rimuoverle come $AGENT_USER a loop fermo, ops/host/migrate.md, «Il residuo della prova di agy (#1130)»)"
+                return
+            fi
+        fi
+        [ -e "$path" ] || [ -L "$path" ] || return 0
     fi
     fail "dopo la prova di agy c'è $path, non la directory vuota che check-host aveva creato per la prova (non vuota, sostituita o di origine incerta): devloop rifiuta i turni e l'avvio finché c'è (guardarla e rimuoverla come $AGENT_USER a loop fermo, ops/host/migrate.md, «Il residuo della prova di agy (#1130)»)"
 }
