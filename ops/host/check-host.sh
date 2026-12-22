@@ -32,7 +32,8 @@
 # per progetto, con i suoi parametri (--params). Per un progetto con SOURCE_REPO, un avviso se il
 # checkout da cui gira non è al tag SOURCE_REF: le copie di root di ops/ si confrontano con
 # quelle del checkout (#687).
-# Non cambia nulla, se non le sessioni e le cache che le CLI degli agent scrivono da sé. Delle
+# Non cambia nulla, se non le sessioni e le cache che le CLI degli agent scrivono da sé, e la
+# directory vuota persistent_terminals che la sua prova di agy crea, che toglie (#1130). Delle
 # prove delle CLI riporta solo l'esito e il codice di uscita, mai il loro output né il testo del
 # modello (#530).
 # Esce con 0 se non trova errori, con 1 altrimenti; gli avvisi non contano come errori.
@@ -1647,6 +1648,28 @@ shell_tool() {
     fail "$cli come $AGENT_USER non esegue git --version con il suo strumento di shell (uscita $status; l'output non si stampa: ripetere la prova a mano, ops/host/migrate.md, una CLI che si ferma con permission denied)"
 }
 
+# Il residuo della prova di agy (#1130): la prova dello strumento di shell di agy può lasciare la
+# directory vuota persistent_terminals fra le voci di agy, che AGENT_CLI_ALLOWED non ha, e il
+# successivo avvio di devloop si rifiuta. agy_probe_residue PATH BEFORE: dopo la prova, PATH si
+# toglie, come AGENT_USER e con rmdir, solo se mancava prima della prova (BEFORE 0), ora è una
+# directory vuota, non un link, di AGENT_USER: la prova l'ha creata. Una voce che c'era già resta
+# com'è, e la segnala la verifica delle directory delle CLI; una che la prova lascia non vuota, o
+# non una directory vuota di AGENT_USER, resta ed è un errore.
+AGY_PROBE_RESIDUE=.gemini/antigravity-cli/persistent_terminals
+agy_probe_residue() {
+    local path=$1 before=$2
+    [ "$before" = 0 ] && [ "$DRY_RUN" = 0 ] || return 0
+    [ -e "$path" ] || [ -L "$path" ] || return 0
+    local -a cmd=(rmdir -- "$path")
+    [ "$(id -un)" = "$AGENT_USER" ] || cmd=(sudo -u "$AGENT_USER" -H -- "${cmd[@]}")
+    if [ -n "$(find "$path" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ] \
+        && "${cmd[@]}" >/dev/null 2>&1; then
+        ok "$path, vuota e assente prima della prova di agy, tolta come $AGENT_USER (#1130)"
+        return
+    fi
+    fail "la prova di agy ha lasciato $path, non una directory vuota di $AGENT_USER: devloop rifiuta i turni e l'avvio finché c'è (guardarla e rimuoverla come $AGENT_USER a loop fermo, ops/host/migrate.md, «Il residuo della prova di agy (#1130)»)"
+}
+
 # cli_version USER EXE: EXE --version come USER. Come shell_tool, solo l'esito e il codice di
 # uscita, senza l'output della CLI.
 cli_version() {
@@ -1703,8 +1726,13 @@ else
                 else
                     shell_tool codex exec --skip-git-repo-check -s read-only "$SHELL_PROMPT"
                 fi ;;
-            agy) shell_tool agy -p "$SHELL_PROMPT" --output-format json \
-                     --settings '{"permissions": {"allow": ["command(git --version)"]}}' ;;
+            agy)
+                residue=$AGENT_HOME/$AGY_PROBE_RESIDUE
+                residue_before=0
+                { [ -e "$residue" ] || [ -L "$residue" ]; } && residue_before=1
+                shell_tool agy -p "$SHELL_PROMPT" --output-format json \
+                    --settings '{"permissions": {"allow": ["command(git --version)"]}}'
+                agy_probe_residue "$residue" "$residue_before" ;;
         esac
     done
 fi

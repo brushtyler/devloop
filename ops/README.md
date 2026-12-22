@@ -708,7 +708,9 @@ ops/
 - **Avvio.** Si avviano con `bash` (`sudo bash ops/host/setup-devloop.sh`), come il launcher di
   devloop con `python3`: non serve il bit di esecuzione.
 - **Root.** `setup-*.sh` vanno eseguiti come root (`sudo`), tranne con `--dry-run`.
-  `check-host.sh` non cambia nulla, ma senza root non legge i file degli altri utenti.
+  `check-host.sh` non cambia nulla, salvo la directory vuota `persistent_terminals` che la sua
+  prova di agy crea e che toglie ([#1130](host/migrate.md#il-residuo-della-prova-di-agy-1130)),
+  ma senza root non legge i file degli altri utenti.
 - **Piattaforma.** Controllano `/etc/os-release` e l'architettura: su una piattaforma diversa da
   quella verificata avvisano e chiedono conferma (`--yes` per non chiederla), non rifiutano.
 - **Verifica.** Tutti superano `bash -n`; un test li esegue con `--dry-run`
