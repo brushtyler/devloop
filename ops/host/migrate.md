@@ -5540,6 +5540,79 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 (che rimette `lib.sh`, `role-wait.sh` e la copia del runbook precedenti) e il pin della versione
 precedente (o `v0.8.0` seguendo la sezione 4 di `#1114`).
 
+## La chiave di episodio condivisa negli avvisi del supervisore (#1120)
+
+Con #1120 `devloop notify` ha `--condition`: il supervisore manda il suo messaggio su un blocco
+che devloop avvisa anche lui (un'escalation all'operatore, un passo sull'host che trattiene
+l'auto-pin, la coda ferma, il tetto delle sue autorizzazioni, il backlog bloccato) con la chiave
+dell'episodio che devloop tiene nel proprio stato, così il piano di controllo lo accorpa con
+l'avviso del dispatcher in un solo elemento
+([reference](../../docs/devloop/reference.md#notify)). Il runbook del supervisore lo prescrive
+nelle sezioni *Notices to the operator (from #593)* e *Blocked by a limit of the operator
+(#1046)*; senza episodio, o senza `[notify] backend = "mailbox"`, resta il percorso libero di
+prima (`mailbox.sh send --to operator`).
+
+La sessione rilegge la copia stabile del runbook, `SUPERVISOR_OPS_DIR/roles/supervisor.md` ([Le
+istruzioni persistenti dei ruoli (#949)](#le-istruzioni-persistenti-dei-ruoli-949)), che il pin
+non aggiorna: serve `setup-supervisor.sh` dal checkout nuovo, che la riscrive. Nessuna chiave
+nuova dell'overlay né del file del progetto, nessun parametro, ACL, unità o copia di root nuovi;
+il sudoers del supervisore ammette già `notify *`. Senza il passo la copia resta quella di
+prima, e la sessione continua a scrivere messaggi liberi, come prima. devloop mergia la PR di
+#1120 come le altre, ma non fa il pin automatico di quel commit né dei successivi finché
+l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1120), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "La chiave di episodio
+   condivisa negli avvisi del supervisore (#1120)"`, che ferma il servizio. Se non esce con
+   codice 0, fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: l'azione nuova è la riscrittura di
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`; le righe `systemctl enable --now` del watchdog e
+   della sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non spiega vuol dire
+   che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica della copia installata e del comando**: la copia uguale a quella del checkout,
+   con la regola nuova, nessun `ERRORE` di `check-host.sh`, e `--condition` noto a `devloop
+   notify` della copia fissata (solo l'aiuto: nessun avviso parte):
+
+   ```bash
+   cmp <checkout>/docs/devloop/roles/supervisor.md <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   grep -c 'The same key as devloop' <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   devloop --project <progetto> notify --help
+   ```
+
+   `cmp` deve uscire con 0, il `grep -c` dare `2` e l'aiuto di `notify` elencare
+   `--condition`;
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`).
+
+Nessuna prova nella sessione del supervisore: un blocco non si provoca a comando. La sessione
+legge la regola nuova quando rilegge la copia stabile (dopo una compattazione, o al suo prossimo
+avvio); il primo blocco reale fa da verifica (l'involucro in `to-operator/` con la stessa riga
+`notice:` dell'avviso di devloop), e il supervisore la annota nel diario. L'agent dell'host non
+riavvia la sessione del ruolo e non scrive nella sessione.
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette la copia di prima, e il pin della versione di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

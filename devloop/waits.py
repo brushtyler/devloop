@@ -23,7 +23,10 @@ Each occurrence of a condition on an issue or a PR is an **episode** (``Episodes
 identity is the time it began: below the threshold nothing is sent; past it one activation;
 the age that grows alone never sends it again; the end of an episode that was notified sends
 one resolution; a new episode on the same issue or PR after a resolution is a reopening, sent
-past the threshold as the activation. An event is delivered once its notice is sent, or there
+past the threshold as the activation. An episode the supervisor told under its key before the
+threshold (``devloop notify --condition``, #1120, ``TOLD_FILE``) counts as told for its end and
+for the next episode: its end sends the resolution, and a new episode after it is a reopening;
+the reminder keeps its threshold. An event is delivered once its notice is sent, or there
 is no mailbox (a line in the log): a failed send is tried again at the next tick, within the
 interval of ``[notify]``. The episodes are in ``FILE`` of the state_dir, so that a restart does
 not send them again; without the state_dir they last as long as the process.
@@ -36,17 +39,26 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .github import GitHubError
 from .i18n import Catalog
-from .notify import ACTIVATION, OFF, REOPENING, RESOLUTION, SENT, Notice
+from .notify import ACTIVATION, OFF, REOPENING, RESOLUTION, SENT, Notice, _Lock
 from .pin import merge_known
 
 ESCALATION = 'operator-escalation'
 HOST_STEP = 'host-step-pending'
 FILE = 'operator-waits.json'
+# The episodes the supervisor told under their key (#1120, ``sharednotice``), maybe before the
+# threshold of the reminder: written by ``devloop notify --condition`` alone (``record_told``);
+# ``Episodes.step`` reads it at each step and never writes it. ``TOLD_LOCK`` (``told_lock``)
+# orders the two: the supervisor holds it from the read of the open episode to the record of its
+# notice, the dispatcher from the read of the record to the save of the episodes, so that an
+# episode told is never closed and dropped as untold in between.
+TOLD_FILE = 'operator-waits-told.json'
+TOLD_LOCK = 'operator-waits-told.lock'
 # The only backend of ``[notify]`` the reminders are sent on (#1052: no external channel).
 CHANNEL = 'mailbox'
 # How long the issue or PR of a resolved episode is remembered, so that a new episode on it is
@@ -183,11 +195,48 @@ class Episodes:
 
     def since(self, condition, subject):
         """The beginning of the open episode of ``condition`` on ``subject``, or None."""
+        episode = self.opened(condition, subject)
+        return episode['since'] if episode is not None else None
+
+    def opened(self, condition, subject):
+        """A copy of the open episode of ``condition`` on ``subject`` (``since``, ``notified``,
+        ``reopening``, ``told``), or None. Only a read: nothing is written."""
         with self._lock:
             for e in self._table(condition)['episodes']:
                 if e['subject'] == subject and e.get('ended') is None:
-                    return e['since']
+                    return dict(e)
         return None
+
+    def _told(self, condition):
+        """``{(subject, since)}``: the episodes of ``condition`` the supervisor told
+        (``TOLD_FILE``), read again at each step, since another process writes it. Without the
+        state_dir, the file or a readable one, none: the reminder at its threshold stays."""
+        if self._path is None:
+            return set()
+        told = _read_told(self._path.parent, self.log)
+        return {(subject, since) for c, subject, since, _ in told if c == condition}
+
+    @contextmanager
+    def _told_locked(self):
+        """``told_lock`` of the state_dir, for ``step``; without the state_dir nothing to
+        order, and a lock that cannot be taken is a line in the log, the step going on without
+        it: the reminders do not stop for it."""
+        if self._path is None:
+            yield
+            return
+        lock = told_lock(self._path.parent)
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            lock.__enter__()
+        except OSError as exc:
+            self.log(f'  {TOLD_LOCK} not taken ({exc.strerror or type(exc).__name__}): a notice '
+                     'of the supervisor sent meanwhile may count as not told')
+            yield
+            return
+        try:
+            yield
+        finally:
+            lock.__exit__(None, None, None)
 
     def checked(self, condition):
         """The time of the previous complete read of ``condition`` (``step``), or None."""
@@ -201,14 +250,24 @@ class Episodes:
         an episode not in ``present`` (or with another beginning) ends, and one in it that is
         not open begins. ``send(event, subject, since)`` delivers an event and returns whether it
         went: the activation (or the reopening) of an open episode past the threshold, once; the
-        resolution of an ended episode that was notified, once. An event not delivered is tried
-        again at the next step. ``checked``, when given, is recorded as the time of the read of
-        ``present``, complete (``checked``). Returns the events delivered, as ``(event, subject,
-        since)``."""
+        resolution of an ended episode that was notified, or that the supervisor told
+        (``TOLD_FILE``, recorded in the episode as ``told``), once. An event not delivered is
+        tried again at the next step. ``checked``, when given, is recorded as the time of the
+        read of ``present``, complete (``checked``). Returns the events delivered, as ``(event,
+        subject, since)``. The step holds ``told_lock`` from the read of ``TOLD_FILE`` to the
+        save: a notice of the supervisor is either recorded before it, or sent after it on the
+        state it saved (#1120)."""
+        with self._told_locked():
+            return self._step(condition, present, now, threshold, send, checked)
+
+    def _step(self, condition, present, now, threshold, send, checked):
+        told = self._told(condition)
         with self._lock:
             table = self._table(condition)
             episodes, resolved = table['episodes'], table['resolved']
             for e in episodes:
+                if (e['subject'], e['since']) in told:
+                    e['told'] = True
                 if e.get('ended') is None and present.get(e['subject']) != e['since']:
                     e['ended'] = now
             for subject, since in present.items():
@@ -216,14 +275,15 @@ class Episodes:
                        for e in episodes):
                     continue
                 again = subject in resolved or any(
-                    e['subject'] == subject and e.get('notified') for e in episodes)
+                    e['subject'] == subject and (e.get('notified') or e.get('told'))
+                    for e in episodes)
                 episodes.append({'subject': subject, 'since': since, 'notified': False,
                                  'ended': None, 'reopening': again})
             done, kept = [], []
             for e in episodes:
                 if e.get('ended') is not None:
-                    if not e.get('notified'):
-                        continue  # below the threshold: it ends without a notice
+                    if not e.get('notified') and not e.get('told'):
+                        continue  # below the threshold and untold: it ends without a notice
                     if send(RESOLUTION, e['subject'], e['since']):
                         done.append((RESOLUTION, e['subject'], e['since']))
                         resolved[e['subject']] = now
@@ -241,6 +301,75 @@ class Episodes:
                 table['checked'] = int(checked)
             self._save()
             return done
+
+
+def wait_notice(condition, subject, since, event, t):
+    """``(notice, label)``: the ``Notice`` of ``event`` of ``condition`` on ``subject``
+    (``subject_key``), whose episode began at ``since``, with the texts ``t``, and the issue or
+    PR as the texts name it. The reminder of the dispatcher and the notice of the supervisor on
+    the same episode (#1120, ``sharednotice``) share it, and so its key."""
+    kind, number = _subject(subject)
+    label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
+    notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
+                    pull=number if kind == 'pr' else 0, episode=str(since), event=event,
+                    urgent=False, stopped=t(f'{condition}:stopped', subject=label),
+                    since=since, action=t(f'{condition}:action', subject=label),
+                    actor=t('actor'), unblocks_itself=False)
+    return notice, label
+
+
+def _read_told(state_dir, log=print):
+    """The episodes told by the supervisor in ``TOLD_FILE`` of ``state_dir``, as ``(condition,
+    subject, since, at)``; none without the file, and with a line in the log for one that cannot
+    be read."""
+    path = Path(state_dir) / TOLD_FILE
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        log(f'  {TOLD_FILE} not readable ({type(exc).__name__}): the notices of the supervisor '
+            'count as not told')
+        return []
+    entries = data.get('told') if isinstance(data, dict) else None
+    return [(e['condition'], e['subject'], e['since'], e['at']) for e in entries or ()
+            if _valid(e) and e.get('condition') in (ESCALATION, HOST_STEP)
+            and isinstance(e.get('at'), (int, float)) and not isinstance(e.get('at'), bool)]
+
+
+def told_lock(state_dir):
+    """The lock of ``TOLD_FILE`` in ``state_dir`` (``TOLD_LOCK``, #1120): ``devloop notify
+    --condition`` holds it from the read of the open episode to ``record_told``, and
+    ``Episodes.step`` from the read of the record to the save of the episodes. A lock of the
+    file (``flock``): not reentrant, also within the same process."""
+    return _Lock(Path(state_dir) / TOLD_LOCK)
+
+
+def record_told(state_dir, condition, subject, since, now, log=print):
+    """Record in ``TOLD_FILE`` of ``state_dir`` that the supervisor told the episode of
+    ``condition`` on ``subject`` begun at ``since`` (#1120, ``sharednotice``); the caller holds
+    ``told_lock``: the next ``Episodes.step`` of the dispatcher copies it in the episode. The
+    records older than ``REMEMBER_SECONDS`` go: their episode has been read by then. Returns
+    whether it was written; a failure is a line in the log."""
+    try:
+        kept = [{'condition': c, 'subject': s, 'since': b, 'at': at}
+                for c, s, b, at in _read_told(state_dir, log)
+                if 0 <= now - at < REMEMBER_SECONDS and (c, s, b) != (condition, subject,
+                                                                      int(since))]
+        kept.append({'condition': condition, 'subject': subject, 'since': int(since),
+                     'at': int(now)})
+        path = Path(state_dir) / TOLD_FILE
+        tmp = path.with_name(f'.{TOLD_FILE}.{os.getpid()}.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump({'told': kept}, fh, indent=2, sort_keys=True)
+            fh.write('\n')
+        os.replace(tmp, path)
+    except OSError as exc:
+        log(f'notify: {TOLD_FILE} not written ({exc.strerror or type(exc).__name__}): the '
+            'dispatcher does not know the notice of the supervisor')
+        return False
+    return True
 
 
 def _valid(e):
@@ -299,13 +428,7 @@ class WaitsMixin:
                 self.log(f'  reminder to the operator {condition} {subject}: {event}: only in '
                          f'the log, the backend {backend} of [notify] is not the {CHANNEL}')
                 return True
-            kind, number = _subject(subject)
-            label = f'PR #{number}' if kind == 'pr' else f'issue #{number}'
-            notice = Notice(condition=condition, issue=number if kind == 'issue' else 0,
-                            pull=number if kind == 'pr' else 0, episode=str(since), event=event,
-                            urgent=False, stopped=t(f'{condition}:stopped', subject=label),
-                            since=since, action=t(f'{condition}:action', subject=label),
-                            actor=t('actor'), unblocks_itself=False)
+            notice, label = wait_notice(condition, subject, since, event, t)
             text = t(f'{condition}:{event}', subject=label[0].upper() + label[1:],
                      since=_when(since), hours=hours)
             return self.notifier.notify(text, notice=notice) in (SENT, OFF)

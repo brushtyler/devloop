@@ -3667,6 +3667,15 @@ possible, but it is not the channel of these notices.
   file that does not parse), the devloop command of the host runs the direct write of the
   watchdog, as the watchdog, once per notice. With Telegram, or without `[notify]`, the watchdog
   writes the notice itself, as before.
+- **The key shared with the supervisor** (#1120). A message of the supervisor about a block that
+  devloop also tells (an escalation to the operator, a step on the host that holds the auto-pin,
+  the stopped queue, the cap of its authorizations, the blocked backlog) goes with `devloop
+  notify --condition`: devloop sends it with the envelope and the key of the open episode of
+  that block in its own state, so that the control plane groups it with devloop's notice in one
+  item; the episode is the start of the block, never the time of the message, and a reopening
+  keeps its own key and event. Without an open episode or without the mailbox nothing is sent,
+  and the supervisor writes its free message in `to-operator/` as before
+  ([reference](reference.md#notify)).
 
 The channel is set up on the host, with the loop stopped (`ops/host/migrate.md`, "Gli avvisi
 nella casella con devloop notify (#1050)"): the root copies and the rule of sudo first, then, on the
@@ -3744,7 +3753,10 @@ backend `telegram` a reminder is only a line in the log, as without `[notify]`.
   it one activation, with what waits and since when, the action that unblocks it and who can
   take it (the operator), and the issue or the PR; the age that grows alone never sends it
   again. The end of an episode that was notified sends one resolution, a distinct event; an
-  episode that ends below the threshold sends nothing. A new episode on the same issue or PR,
+  episode that ends below the threshold sends nothing, unless the supervisor told it under its
+  key (#1120, `devloop notify --condition`): then its end sends the resolution, and the next
+  episode on the same issue or PR is a reopening, while the reminder keeps its threshold. A
+  new episode on the same issue or PR,
   after a resolution, is a reopening, sent past the threshold as an activation. An escalation
   whose label is removed and added again between two ticks, or while devloop is stopped, is a
   new episode too: devloop reads the label events again for the issues and the PRs that GitHub

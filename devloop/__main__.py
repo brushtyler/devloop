@@ -16,8 +16,8 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
-               measures, notify, pin, redact, report, rest, runloop, statusjson, stopextend,
-               testcost, token, tracking, unavailability, waits, watch)
+               measures, notify, pin, redact, report, rest, runloop, sharednotice, statusjson,
+               stopextend, testcost, token, tracking, unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
 from .agents import (TEST_COMMANDS, AgentRunner, agent_modes, checked_commands, command_checks,
@@ -1473,6 +1473,15 @@ def main(argv=None):
     notify_cmd.add_argument('--require-channel', action='store_true',
                             help='exit code 1 also without a channel (#1050: the notice of the '
                                  'watchdog of the roles, which otherwise writes it itself)')
+    notify_cmd.add_argument('--condition', choices=sorted(sharednotice.CONDITIONS),
+                            help='send the message under the key of the open episode of this '
+                                 'condition in the state of devloop, the one of the notices of '
+                                 'the dispatcher (#1120), in the mailbox alone: exit code 3, '
+                                 'nothing sent, without that episode')
+    notify_cmd.add_argument('--issue', type=int, metavar='N',
+                            help='with --condition: the issue of the episode')
+    notify_cmd.add_argument('--pr', type=int, metavar='N',
+                            help='with --condition: the pull request of the episode')
     measure_cmd = sub.add_parser('measure', help='the temporary measures of the operator (#838): '
                                                  'what, since when, why, until when, and how '
                                                  'each is removed')
@@ -1551,7 +1560,10 @@ def run_notify(parser, args):
     PROJECT`` that of the sentinel of the roles at rest (#684,
     ``ops/host/devloop-role-sentinel-failed@.service``). ``--require-channel`` (#1050) exits with
     1 also without a channel: the notice of the watchdog of the roles, which the devloop command
-    of the host then writes in ``to-operator/`` as the watchdog."""
+    of the host then writes in ``to-operator/`` as the watchdog. ``--condition`` (#1120,
+    ``sharednotice``) sends the message under the key of the open episode of the condition
+    (``--issue`` or ``--pr`` for the waits of the operator), the dispatcher's, and exits with
+    ``sharednotice.NOT_SHARED``, nothing sent, without it."""
     if args.key is not None and not notify.KEY.fullmatch(args.key):
         parser.error('notify: --key takes letters, digits and _ . : @ / - (at most 100)')
     for option, value in (('--service-failed', args.service_failed),
@@ -1565,7 +1577,25 @@ def run_notify(parser, args):
                      '--sentinel-failed PROJECT')
     if args.message is not None and not args.message.strip():
         parser.error('notify: the message is empty')
+    if args.condition is None and (args.issue is not None or args.pr is not None):
+        parser.error('notify: --issue and --pr go with --condition')
+    if args.condition is not None:
+        subjects = sharednotice.CONDITIONS[args.condition]
+        given_subjects = [kind for kind, number in (('issue', args.issue), ('pr', args.pr))
+                          if number is not None]
+        if args.message is None or args.key is not None or args.require_channel:
+            parser.error('notify: --condition takes a message, without --key nor '
+                         '--require-channel')
+        if any((n is not None and n < 1) for n in (args.issue, args.pr)):
+            parser.error('notify: --issue and --pr take a number')
+        if (len(given_subjects) != (1 if subjects else 0)
+                or any(kind not in subjects for kind in given_subjects)):
+            wanted = ' or '.join(f'--{kind}' for kind in subjects) or 'neither --issue nor --pr'
+            parser.error(f'notify: --condition {args.condition} takes {wanted}')
     notifier, language = notify.from_overlay(args.local_config, log=log)
+    if args.condition is not None:
+        return sharednotice.send(notifier, args.message, args.condition, args.issue or 0,
+                                 args.pr or 0, language, log)
     t = notify.TEXTS.texts(language)
     if args.test:
         if not notifier.enabled():
