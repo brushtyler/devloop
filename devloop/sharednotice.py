@@ -12,18 +12,23 @@ the dispatcher uses for it:
 - ``operator-escalation`` and ``host-step-pending`` (``waits``, #1052): the open episode of the
   issue or the PR in ``operator-waits.json``, which the dispatcher records at the first tick
   that sees the condition, its episode being the latest ``labeled`` event of the label or the
-  ``at`` of the hold; a reopening when the dispatcher marked it so;
+  ``at`` of the hold; a reopening when the dispatcher marked it so. The message may go before
+  the threshold of the reminder: once sent it is recorded in ``waits.TOLD_FILE``
+  (``waits.record_told``), so that the dispatcher sends the resolution of that episode and takes
+  the next one on the same issue or PR for a reopening, its reminder keeping its threshold;
 - ``queue-stopped``, ``authorization-cap`` and ``queue-blocked`` (``queuenotice``, #1051, #1127):
-  the open episode in ``queue-notices.json``, with its event. An episode whose notice a daily
-  limit suppressed (the cap, or the same block told the same UTC day) sends nothing: no notice
-  beyond the cadences already approved.
+  the open episode in ``queue-notices.json``, with its event, which the dispatcher opens when it
+  tells it. An episode whose notice a daily limit suppressed (the cap, or the same block told
+  the same UTC day) sends nothing: no notice beyond the cadences already approved; nor does an
+  episode of the cap or of the blocked backlog written before #1120, which does not say whether
+  its notice went.
 
 The time of the send is never the episode. Without an open episode, a state that cannot be read
 or a backend other than the mailbox (the dispatcher's notices of these conditions go there
 alone) nothing is sent and the exit code is ``NOT_SHARED``: the supervisor uses its free path
 (``mailbox.sh send --to operator``), as before. The send is that of ``notify.Notifier``, with its
 deduplication of the key and of the event within the interval. Nothing here writes the state of
-the dispatcher.
+the dispatcher: the record of the waits told is a file of its own, which the dispatcher reads.
 """
 
 from pathlib import Path
@@ -32,7 +37,8 @@ from . import notify
 from .i18n import ENGLISH
 from .notify import ACTIVATION, REOPENING, Notice
 from .queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
-from .waits import CHANNEL, ESCALATION, HOST_STEP, TEXTS, Episodes, subject_key, wait_notice
+from .waits import (CHANNEL, ESCALATION, HOST_STEP, TEXTS, Episodes, record_told, subject_key,
+                    wait_notice)
 
 # The conditions with a key shared with the dispatcher, and the subjects each takes.
 CONDITIONS = {ESCALATION: ('issue', 'pr'), HOST_STEP: ('pr',), QUEUE_STOPPED: (),
@@ -67,7 +73,8 @@ def send(notifier, message, condition, issue=0, pull=0, language=ENGLISH, log=pr
     """Send ``message`` of the supervisor under the key of the open episode of ``condition``:
     0 when sent, or not sent because the same key and event were attempted within the interval
     or the episode was not told; 1 when the send failed; ``NOT_SHARED`` when there is no key to
-    share, nothing sent."""
+    share, nothing sent. A wait of the operator sent, or attempted within the interval, is
+    recorded for the dispatcher (``waits.record_told``)."""
     name = condition + (f' on PR #{pull}' if pull else f' on issue #{issue}' if issue else '')
     policy = notifier.policy
     if not policy.enabled() or policy.backend != CHANNEL or notifier.state_dir is None:
@@ -85,4 +92,11 @@ def send(notifier, message, condition, issue=0, pull=0, language=ENGLISH, log=pr
             'dispatcher suppressed the notice of this episode')
         return 0
     outcome = notifier.notify(message, notice=notice)
-    return 1 if outcome in (notify.FAILED, notify.OFF) else 0
+    if outcome in (notify.FAILED, notify.OFF):
+        return 1
+    if condition in (ESCALATION, HOST_STEP):
+        subject = (subject_key('pr', notice.pull) if notice.pull
+                   else subject_key('issue', notice.issue))
+        record_told(notifier.state_dir, condition, subject, int(notice.since), notifier.clock(),
+                    log)
+    return 0

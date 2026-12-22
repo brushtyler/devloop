@@ -578,7 +578,11 @@ class QueueNotices:
         """The open episode of ``condition`` (#1120, ``sharednotice``): ``(episode, since,
         event, told)``, its identity, its start, its event (the activation for a state written
         before #1120) and whether its notice went (False when a daily limit suppressed it); None
-        without one. Only a read: nothing is written."""
+        without one. The stopped queue has no limit, so its episode is always told; one of the
+        cap or of the blocked backlog only with ``told`` recorded as true: before #1120 the cap
+        did not record it, also when the limit suppressed a reopening, and an episode that does
+        not say it counts as not told, never as a notice beyond the limit. Only a read: nothing
+        is written."""
         with self._lock:
             st = self._load().get(condition) or {}
             episode = st.get('open')
@@ -587,7 +591,7 @@ class QueueNotices:
             since = st.get('open_since')
             since = since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0
             event = st.get('event') if st.get('event') in (ACTIVATION, REOPENING) else ACTIVATION
-            return episode, since, event, st.get('told') is not False
+            return episode, since, event, condition == QUEUE_STOPPED or st.get('told') is True
 
     def _send(self, notice, text):
         self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event})')

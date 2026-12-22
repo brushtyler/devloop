@@ -3753,7 +3753,10 @@ backend `telegram` a reminder is only a line in the log, as without `[notify]`.
   it one activation, with what waits and since when, the action that unblocks it and who can
   take it (the operator), and the issue or the PR; the age that grows alone never sends it
   again. The end of an episode that was notified sends one resolution, a distinct event; an
-  episode that ends below the threshold sends nothing. A new episode on the same issue or PR,
+  episode that ends below the threshold sends nothing, unless the supervisor told it under its
+  key (#1120, `devloop notify --condition`): then its end sends the resolution, and the next
+  episode on the same issue or PR is a reopening, while the reminder keeps its threshold. A
+  new episode on the same issue or PR,
   after a resolution, is a reopening, sent past the threshold as an activation. An escalation
   whose label is removed and added again between two ticks, or while devloop is stopped, is a
   new episode too: devloop reads the label events again for the issues and the PRs that GitHub

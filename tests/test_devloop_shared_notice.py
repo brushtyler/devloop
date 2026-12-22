@@ -18,8 +18,8 @@ from unittest import mock
 
 import devloop.__main__ as cli
 import test_devloop_queue_notices as queue_tests
-from devloop import notify, sharednotice
-from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QueueNotices
+from devloop import notify, sharednotice, waits
+from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
 from test_devloop_waits import HOUR, START, Base, Box, confirmed_hold, fields
 
 # The language of the project, as that of ``CFG``: the texts of the envelope in it.
@@ -113,6 +113,40 @@ class EscalationTests(SharedBase):
         self.assertEqual(self.keys(), [('activation', key), ('activation', key)])
         self.assertTrue(any('already attempted' in line for line in self.lines), self.lines)
 
+    def test_told_before_the_threshold_it_is_resolved_and_reopened(self):
+        # The supervisor tells the escalation before the threshold of the reminder, and the
+        # label goes before it: the dispatcher sends the resolution of that episode, and the
+        # next one on the same issue is a reopening, told under its own key.
+        self.gh.escalated[7] = START
+        self.tick()
+        self.assertEqual(self.supervisor('--condition', 'operator-escalation', '--issue', '7'), 0)
+        del self.gh.escalated[7]
+        self.tick(1)
+        again = START + 2 * HOUR
+        self.clock.now = again
+        self.gh.escalated[7] = again
+        self.tick(1)
+        self.assertEqual(self.supervisor('--condition', 'operator-escalation', '--issue', '7'), 0)
+        first = f'operator-escalation:issue-7:{START}'
+        second = f'operator-escalation:issue-7:{again}'
+        self.assertEqual(self.keys(), [('activation', first), ('resolution', first),
+                                       ('reopening', second)])
+        # The reminder keeps its threshold: the reopening of the dispatcher at 12 hours.
+        self.tick(10)
+        self.assertEqual(self.keys()[3:], [])
+        self.tick(1)
+        self.assertEqual(self.keys()[3:], [('reopening', second)])
+
+    def test_a_record_not_readable_leaves_the_reminder(self):
+        self.gh.escalated[7] = START
+        self.tick()
+        (self.state / waits.TOLD_FILE).write_text('{')
+        del self.gh.escalated[7]
+        self.tick(1)
+        self.assertEqual(Box.sent, [])
+        self.assertTrue(any(f'{waits.TOLD_FILE} not readable' in line for line in self.lines),
+                        self.lines)
+
     def test_without_an_open_episode_the_free_path(self):
         # The label was added after the latest tick: no episode yet, and no time of the send.
         self.assertEqual(self.supervisor('--condition', 'operator-escalation', '--issue', '7'),
@@ -147,6 +181,15 @@ class HostStepTests(SharedBase):
         self.tick(24)
         key = f'host-step-pending:pr-12:{START}'
         self.assertEqual(self.keys(), [('activation', key), ('activation', key)])
+
+    def test_told_before_the_threshold_it_is_resolved(self):
+        self.pinner.steps = [confirmed_hold(pr=12, at=START)]
+        self.tick()
+        self.assertEqual(self.supervisor('--condition', 'host-step-pending', '--pr', '12'), 0)
+        self.pinner.steps = []  # the hold released before the threshold
+        self.tick(2)
+        key = f'host-step-pending:pr-12:{START}'
+        self.assertEqual(self.keys(), [('activation', key), ('resolution', key)])
 
 
 class QueueTests(SharedBase):
@@ -199,10 +242,28 @@ class QueueTests(SharedBase):
 
     def test_a_state_before_1120_is_an_activation(self):
         path = self.state / 'queue-notices.json'
-        path.write_text(json.dumps({AUTHORIZATION_CAP: {'open': str(START),
-                                                        'open_since': START}}))
+        path.write_text(json.dumps({QUEUE_STOPPED: {'open': str(START), 'open_since': START}}))
+        self.assertEqual(self.supervisor('--condition', QUEUE_STOPPED), 0)
+        self.assertEqual(self.keys(), [('activation', f'{QUEUE_STOPPED}:-:{START}')])
+
+    def test_a_cap_before_1120_adds_no_notice_beyond_the_limit(self):
+        # Before #1120 the cap recorded neither the event nor whether its notice went, also
+        # for a reopening the daily limit suppressed: that state cannot say it, and the
+        # episode counts as not told.
+        recorder, notices = self.queue()
+        notices.cap_refused(7, 10, self.cfg)
+        notices.cap_check(10, 12, self.cfg)
+        self.clock.now += HOUR
+        notices.cap_refused(8, 12, self.cfg)  # suppressed by the limit of 1 a day
+        self.assertEqual([e for e, *_ in recorder.sent], ['activation', 'resolution'])
+        path = self.state / 'queue-notices.json'
+        state = json.loads(path.read_text())
+        for name in ('event', 'told'):
+            del state[AUTHORIZATION_CAP][name]
+        path.write_text(json.dumps(state))
         self.assertEqual(self.supervisor('--condition', AUTHORIZATION_CAP), 0)
-        self.assertEqual(self.keys(), [('activation', f'{AUTHORIZATION_CAP}:-:{START}')])
+        self.assertEqual(Box.sent, [])
+        self.assertIn('daily limit', self.lines[-1])
 
     def test_without_an_open_episode_the_free_path(self):
         self.assertEqual(self.supervisor('--condition', 'queue-stopped'),
