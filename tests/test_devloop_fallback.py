@@ -55,7 +55,9 @@ class FakeCLI:
         if argv[-1] == '--version':
             return SimpleNamespace(returncode=0, stdout='agy 1.4.2', stderr='')
         model = argv[argv.index('--model') + 1]
-        self.calls.append((model, argv[argv.index('-p') + 1]))
+        # The prompt comes on stdin, the one line of --input-format stream-json (#1124).
+        assert '-p' not in argv, argv
+        self.calls.append((model, json.loads(kw['input'])['message']['content']))
         code, out, err = self.replies.get(model.replace('-', '_'), (0, None, ''))
         if out is None:
             out = json.dumps({'status': 'SUCCESS', 'structured_output': raw_review()})

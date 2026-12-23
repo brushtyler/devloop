@@ -225,9 +225,10 @@ class TelemetryTests(unittest.TestCase):
         # agy's usage covers the whole conversation: it is the turn's only while devloop never
         # continues one. With -c the turn would be the difference from the previous envelope.
         for mode in agents.MODES:
-            argv, _ = agents.build_command(CFG.agent('agy'), mode, 'p', schema_file='s',
-                                           out_file='o')
-            self.assertEqual(argv[:2], ['agy', '-p'])
+            argv, stdin = agents.build_command(CFG.agent('agy'), mode, 'p', schema_file='s',
+                                               out_file='o')
+            self.assertEqual(argv[:3], ['agy', '--input-format', 'stream-json'])
+            self.assertEqual(stdin.count('\n'), 1)  # one message: one turn (#1124)
             self.assertFalse({'-c', '--continue', '--resume', '-r'} & set(argv), argv)
         # Taken as reported, never reduced by an earlier envelope.
         self.assertEqual(agents.telemetry('agy', AGY_ENVELOPE),
