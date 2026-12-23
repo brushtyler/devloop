@@ -5616,9 +5616,12 @@ rimette la copia di prima, e il pin della versione di prima.
 ## Il prompt di agy da stdin (#1124)
 
 Con #1124 devloop passa il prompt di un turno di agy da standard input, non più come argomento
-(`agy -p <prompt>`): una sola riga JSON, `{"type": "user", "message": {"content": "<prompt>"}}`,
+(`agy -p <prompt>`): una sola riga JSON, `{"event": "user", "message": {"content": "<prompt>"}}`,
 con `--input-format stream-json` e `--output-format stream-json`, senza `-p`, e stdin chiuso dopo
-la riga ([reference](../../docs/devloop/reference.md#agy-permissions)). Un prompt oltre
+la riga ([reference](../../docs/devloop/reference.md#agy-permissions)). La riga del primo merge di
+#1124 aveva `type` al posto di `event`, e agy 1.5.13 la rifiuta (codice 1, un `result` `ERROR`,
+il campo `event` mancante): la corregge #1135, e la prova qui sotto vale solo con un checkout che
+contiene quella correzione. Un prompt oltre
 `MAX_ARG_STRLEN` (128 KiB con pagine di 4 KiB) parte, invece di essere rifiutato prima
 dell'avvio come con #1122. I test di devloop lo provano con una CLI simulata; un turno di devloop
 non può eseguire agy autenticato, quindi l'ingresso sulla CLI reale, con `--json-schema` e
@@ -5634,7 +5637,7 @@ nell'overlay); per gli altri bastano i passi 1, 5 e 6.
 ### Comandi
 
 Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
-<checkout> checkout --detach origin/main`, con il merge di #1124), **per ogni progetto dell'host**
+<checkout> checkout --detach origin/main`, con il merge di #1124 e della sua correzione #1135), **per ogni progetto dell'host**
 con un agent agy, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
 successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
 è `PROJECT`, o `_default` senza `PROJECT`:
@@ -5652,8 +5655,9 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 
 3. **la prova autenticata**, come l'utente degli agent, in una directory `<tmp>` nuova che lui
    può leggere, con uno schema minimo e il permesso di un solo comando, come un turno di review
-   di devloop (`--mode plan`). La riga su stdin è quella che devloop scrive; `printf` chiude
-   stdin dopo di essa, e agy deve finire da solo dopo il `result` del turno:
+   di devloop (`--mode plan`). La riga su stdin la scrive `agents.agy_input` del checkout, il
+   codice che devloop userà dopo il pin (#1135), e deve iniziare con `{"event": "user"`; `python3`
+   chiude stdin dopo di essa, e agy deve finire da solo dopo il `result` del turno:
 
    ```bash
    install -d -m 755 <tmp>
@@ -5661,14 +5665,19 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
        > <tmp>/schema.json
    chmod 644 <tmp>/schema.json
    cd <tmp>
-   printf '%s\n' '{"type": "user", "message": {"content": "Run the shell command `git --version` with your shell tool, then put its output in the field answer."}}' \
+   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from devloop import agents; sys.stdout.write(agents.agy_input(sys.argv[2]))' \
+       <checkout> 'Run the shell command `git --version` with your shell tool, then put its output in the field answer.' \
+       | tee <tmp>/stdin.ndjson \
        | sudo -u <AGENT_USER> -H -- <AGENT_HOME>/.local/bin/agy --input-format stream-json \
            --output-format stream-json --json-schema <tmp>/schema.json --mode plan \
            --settings '{"permissions": {"allow": ["command(git --version)"]}}' > <tmp>/agy.ndjson
    echo "exit $?"
    ```
 
-   Deve stampare `exit 0`, senza restare in attesa;
+   Deve stampare `exit 0`, senza restare in attesa, e `head -c 16 <tmp>/stdin.ndjson` deve dare
+   `{"event": "user"`. Con la riga di prima della correzione (`{"type": "user", …}`) agy 1.5.13
+   esce con 1 e un `result` `ERROR` che segnala il campo `event` mancante: in quel caso il
+   checkout non contiene #1135;
 
 4. **la lettura dell'output con il codice di #1124**: `agy_envelope` del checkout legge il
    `result` del turno come lo legge devloop:
@@ -5681,8 +5690,8 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 
    Il `grep -c` deve dare `1` (un solo turno) e `python3` stampare `SUCCESS {'answer': 'git
    version …'}`. Se agy rifiuta un'opzione, non finisce da solo, non scrive il `result`, o il
-   `result` non ha `SUCCESS` e `structured_output`, **non si fa il pin**: si salva `agy.ndjson`
-   in `<lavoro>`, si chiude la manutenzione (passo 6, con la copia fissata di prima, che passa
+   `result` non ha `SUCCESS` e `structured_output`, **non si fa il pin**: si salvano `stdin.ndjson`
+   e `agy.ndjson` in `<lavoro>`, si chiude la manutenzione (passo 6, con la copia fissata di prima, che passa
    ancora il prompt come argomento) e si chiede all'operatore;
 
 5. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.

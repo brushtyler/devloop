@@ -750,7 +750,8 @@ class AgentCommandTests(unittest.TestCase):
     def test_agy_gets_its_prompt_as_one_stream_json_line_on_stdin(self):
         # #1124: the documented input of agy's --input-format stream-json, one ``user`` event a
         # line, with --output-format stream-json and without -p. A prompt with newlines, a
-        # line separator of Unicode and accents is still a single line.
+        # line separator of Unicode and accents is still a single line. #1135: its kind is in
+        # ``event``, with no ``type``, which agy 1.5.13 refused.
         prompt = 'first line\nsecond\r\nthird fourth è "quoted" \\ end'
         for mode in agents.MODES:
             with self.subTest(mode=mode):
@@ -762,7 +763,7 @@ class AgentCommandTests(unittest.TestCase):
                 self.assertEqual(stdin.splitlines(), [stdin[:-1]])
                 self.assertTrue(stdin.isascii())
                 self.assertEqual(json.loads(stdin),
-                                 {'type': 'user', 'message': {'content': prompt}})
+                                 {'event': 'user', 'message': {'content': prompt}})
                 for option in ('--input-format', '--output-format'):
                     self.assertEqual(argv.count(option), 1)
                     self.assertEqual(argv[argv.index(option) + 1], 'stream-json')
@@ -774,6 +775,9 @@ class AgentCommandTests(unittest.TestCase):
         # MAX_ARG_STRLEN before it started. A simulated agy, started as a real process, reads
         # its stdin to the end, so the turn ends only if the runner closes it after the line;
         # the whole prompt arrives there, none of it in argv, and the result reads as before.
+        # #1135: the simulated agy checks each line as agy 1.5.13 did on the host: a line
+        # with ``type`` and without ``event`` (the line of #1134) ends with code 1 and an
+        # ``ERROR`` result; ``{"event": "user", "message": {"content": …}}`` makes the turn.
         result = {'status': 'SUCCESS', 'response': '', 'duration_seconds': 1.5,
                   'num_turns': 1, 'structured_output': raw_review(),
                   'usage': {'input_tokens': 3, 'output_tokens': 2}}
@@ -794,6 +798,13 @@ class AgentCommandTests(unittest.TestCase):
                 'data = sys.stdin.read()\n'  # to the end: it waits until stdin is closed
                 "(here / 'argv.json').write_text(json.dumps(sys.argv[1:]))\n"
                 "(here / 'stdin.txt').write_text(data, encoding='utf-8')\n"
+                'for line in data.splitlines():\n'
+                '    message = json.loads(line)\n'
+                "    if (sorted(message) != ['event', 'message'] or message['event'] != 'user'\n"
+                "            or not isinstance(message['message'].get('content'), str)):\n"
+                "        print(json.dumps({'event': 'result', 'result': {\n"
+                "            'status': 'ERROR', 'error': 'missing field event'}}))\n"
+                '        sys.exit(1)\n'
                 "sys.stdout.write((here / 'out.ndjson').read_text())\n", encoding='utf-8')
             cli.chmod(0o755)
             prompt = 'x' * agents.MAX_ARG_STRLEN + ' è'
@@ -807,7 +818,7 @@ class AgentCommandTests(unittest.TestCase):
             self.assertEqual(sent.count('\n'), 1)
             logged = next(logs.glob('*.prompt.md')).read_text(encoding='utf-8')
             self.assertTrue(logged.startswith(prompt))
-            self.assertEqual(json.loads(sent), {'type': 'user', 'message': {'content': logged}})
+            self.assertEqual(json.loads(sent), {'event': 'user', 'message': {'content': logged}})
             argv = json.loads((bin_dir / 'argv.json').read_text())
             self.assertFalse([a for a in argv if 'xxxx' in a], argv)
             self.assertLess(max(len(a.encode()) for a in argv), agents.MAX_ARG_STRLEN)

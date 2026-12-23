@@ -587,11 +587,13 @@ def build_command(agent, mode, prompt, *, schema_file, out_file, images=()):
 
 
 def agy_input(prompt):
-    """The standard input of an agy turn (#1124): ``prompt`` as the one ``user`` message of
+    """The standard input of an agy turn (#1124): ``prompt`` as the one ``user`` event of
     ``--input-format stream-json``, a JSON object on a single line that ends with a newline.
-    The JSON is ASCII, so no character of the prompt can split the line. The runner closes
-    stdin after it (``run_in_group``): agy ends after the ``result`` of that one turn."""
-    return json.dumps({'type': 'user', 'message': {'content': prompt}}) + '\n'
+    Its kind is in ``event``, as in the documentation of agy and in its own output, not in
+    ``type``: agy 1.5.13 refuses a line without ``event`` (#1135). The JSON is ASCII, so no
+    character of the prompt can split the line. The runner closes stdin after it
+    (``run_in_group``): agy ends after the ``result`` of that one turn."""
+    return json.dumps({'event': 'user', 'message': {'content': prompt}}) + '\n'
 
 
 def agy_settings(agent, mode):

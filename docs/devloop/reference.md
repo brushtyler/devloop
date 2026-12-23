@@ -2432,10 +2432,12 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   user there is no check.
 - **The prompt comes from standard input** (#1124). agy reads the prompt of the turn from
   standard input, as claude and codex do, not as an argument: `agy --input-format stream-json
-  --output-format stream-json …`, without `-p`, gets one line of JSON, `{"type": "user",
+  --output-format stream-json …`, without `-p`, gets one line of JSON, `{"event": "user",
   "message": {"content": "<prompt>"}}` (`agents.agy_input`, ASCII, so no character of the prompt
   splits the line), the format the documentation of Antigravity CLI gives for [prompts streamed
-  from stdin](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin). devloop
+  from stdin](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin). The kind
+  of the line is in `event`, not in `type`: agy 1.5.13 ends with code 1 and an `ERROR` result,
+  the field `event` missing, on a line with `type` instead, the one #1124 first sent (#1135). devloop
   closes standard input after that line, and agy ends after the `result` of that one turn,
   which devloop reads as before (`agy_envelope`). A prompt longer than `MAX_ARG_STRLEN` (32
   pages, 128 KiB with pages of 4 KiB), which Linux refuses as a single argument, starts and
