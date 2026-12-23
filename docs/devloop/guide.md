@@ -4241,6 +4241,11 @@ lowered during the stop and never set beyond a turn's limit plus those 600 secon
 running at the signal nothing is asked, and `TimeoutStopSec` alone applies, as an extension never
 shortens it. The log of the loop says
 `stop: the stop timeout of the service extended by N seconds …` once for each new bound.
+The local tests of an action running at the signal are not interrupted either (#1119): they run
+in a session of their own, the log says `waiting for <action> #N to end`, and their outcome, a
+pass or a real failure with its tests, is recorded as without the stop, with no signal in its
+measures; the `SIGINT` of a terminal to `devloop run` does not reach them. The fixture of
+`tests/test_devloop_stop_extend.py` checks it with a selection really running.
 Without `NotifyAccess` (a unit installed before #978, or `devloop run` outside a service) the
 log says `stop: no NOTIFY_SOCKET …` and the stop is bound by `TimeoutStopSec` as before: the unit
 is updated with `ops/host/migrate.md`, "L'arresto del servizio e i turni in corso (#978)".
