@@ -366,7 +366,7 @@ class AgentCommandTests(unittest.TestCase):
         agy, stdin = agents.build_command(CFG.agent('agy'), 'review', 'p',
                                           schema_file=schema_file, out_file='o')
         self.assertEqual(agy[agy.index('--mode') + 1], 'plan')
-        self.assertIsNone(stdin)
+        self.assertEqual(stdin, agents.agy_input('p'))  # the prompt on stdin (#1124)
         claude, stdin = agents.build_command(CFG.agent('claude'), 'review', 'p',
                                              schema_file=schema_file, out_file='o')
         self.assertEqual(stdin, 'p')
@@ -703,20 +703,25 @@ class AgentCommandTests(unittest.TestCase):
             self.assertEqual(sleeps, [])
             self.assertNotIn('retry', str(ctx.exception))
 
-    def test_an_agy_prompt_over_the_argument_limit_is_refused_before_it_starts(self):
-        # #1122: agy gets its prompt as one argument (``agy -p <prompt>``), and the kernel
-        # refuses one over MAX_ARG_STRLEN: the exec failed with a bare "[Errno 7] Argument list
-        # too long", again at each retry. The turn is refused before it starts, and says why.
+    def test_a_prompt_in_the_arguments_over_the_limit_is_refused_before_it_starts(self):
+        # #1122: a command that gets its prompt as one argument (agy before #1124, ``agy -p
+        # <prompt>``) cannot start one over MAX_ARG_STRLEN: the exec failed with a bare "[Errno
+        # 7] Argument list too long", again at each retry. The turn is refused before it
+        # starts, and says why.
         with tempfile.TemporaryDirectory() as tmp:
             calls, started = [], []
 
             def fake_run(argv, **kw):
                 calls.append(argv)
                 raise AssertionError('not started')
+
+            def in_the_arguments(agent, mode, prompt, **kw):
+                return ['agy', '-p', prompt], None
             runner = agents.AgentRunner(tmp, 10, run=fake_run, sleep=lambda s: None,
                                         on_turn=lambda agent, path: started.append(path))
             prompt = 'x' * agents.MAX_ARG_STRLEN
-            with self.assertRaises(agents.PromptTooLarge) as ctx:
+            with mock.patch.object(agents, 'build_command', in_the_arguments), \
+                    self.assertRaises(agents.PromptTooLarge) as ctx:
                 runner.run(CFG.agent('agy'), 'write', prompt, 'implement', tmp, 'issue-1')
             self.assertEqual((calls, started), ([], []))
             self.assertIsInstance(ctx.exception, agents.StartFailure)  # a tool_failure
@@ -732,13 +737,80 @@ class AgentCommandTests(unittest.TestCase):
         self.assertIsNone(agents.prompt_too_large(agy, 'x' * (limit - 1), None))
         self.assertIsNotNone(agents.prompt_too_large(agy, 'x' * limit, None))
         self.assertIsNotNone(agents.prompt_too_large(agy, 'è' * (limit // 2), None))
-        # claude and codex read it from stdin: no limit of the kernel.
+        # A prompt read from stdin has no limit of the kernel.
         self.assertIsNone(agents.prompt_too_large(claude, 'x' * limit, 'x' * limit))
+        # Every CLI reads it from stdin, agy too since #1124: none gets it in its arguments.
         for kind in ('claude', 'codex', 'agy'):
             argv, stdin = agents.build_command(CFG.agent(kind), 'write', 'p',
                                                schema_file=schema.schema_path('fix'),
                                                out_file='o')
-            self.assertEqual((stdin is None, 'p' in argv), (kind == 'agy', kind == 'agy'))
+            self.assertEqual((stdin is None, 'p' in argv), (False, False))
+            self.assertIsNone(agents.prompt_too_large(CFG.agent(kind), 'x' * limit, stdin))
+
+    def test_agy_gets_its_prompt_as_one_stream_json_line_on_stdin(self):
+        # #1124: the documented input of agy's --input-format stream-json, one ``user`` event a
+        # line, with --output-format stream-json and without -p. A prompt with newlines, a
+        # line separator of Unicode and accents is still a single line.
+        prompt = 'first line\nsecond\r\nthird fourth è "quoted" \\ end'
+        for mode in agents.MODES:
+            with self.subTest(mode=mode):
+                argv, stdin = agents.build_command(CFG.agent('agy'), mode, prompt,
+                                                   schema_file=schema.schema_path('review'),
+                                                   out_file='o')
+                self.assertEqual(stdin, agents.agy_input(prompt))
+                self.assertTrue(stdin.endswith('\n'))
+                self.assertEqual(stdin.splitlines(), [stdin[:-1]])
+                self.assertTrue(stdin.isascii())
+                self.assertEqual(json.loads(stdin),
+                                 {'type': 'user', 'message': {'content': prompt}})
+                for option in ('--input-format', '--output-format'):
+                    self.assertEqual(argv.count(option), 1)
+                    self.assertEqual(argv[argv.index(option) + 1], 'stream-json')
+                self.assertNotIn('-p', argv)
+                self.assertFalse([a for a in argv if 'first line' in a], argv)
+
+    def test_an_agy_prompt_over_the_argument_limit_reaches_a_cli_on_stdin(self):
+        # #1124: before, agy got the prompt as one argument, and #1122 refused a prompt over
+        # MAX_ARG_STRLEN before it started. A simulated agy, started as a real process, reads
+        # its stdin to the end, so the turn ends only if the runner closes it after the line;
+        # the whole prompt arrives there, none of it in argv, and the result reads as before.
+        result = {'status': 'SUCCESS', 'response': '', 'duration_seconds': 1.5,
+                  'num_turns': 1, 'structured_output': raw_review(),
+                  'usage': {'input_tokens': 3, 'output_tokens': 2}}
+        events = [{'event': 'init', 'conversation_id': 'c'},
+                  {'event': 'result', 'result': result}]
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, logs = Path(tmp) / 'bin', Path(tmp) / 'logs'
+            bin_dir.mkdir()
+            (bin_dir / 'out.ndjson').write_text(''.join(json.dumps(e) + '\n' for e in events))
+            cli = bin_dir / 'agy'
+            cli.write_text(
+                f'#!{sys.executable}\n'
+                'import json, pathlib, sys\n'
+                'here = pathlib.Path(__file__).parent\n'
+                "if sys.argv[1:] == ['--version']:\n"
+                "    print('agy 1.5.13')\n"
+                '    sys.exit(0)\n'
+                'data = sys.stdin.read()\n'  # to the end: it waits until stdin is closed
+                "(here / 'argv.json').write_text(json.dumps(sys.argv[1:]))\n"
+                "(here / 'stdin.txt').write_text(data, encoding='utf-8')\n"
+                "sys.stdout.write((here / 'out.ndjson').read_text())\n", encoding='utf-8')
+            cli.chmod(0o755)
+            prompt = 'x' * agents.MAX_ARG_STRLEN + ' è'
+            runner = agents.AgentRunner(logs, 30)
+            with mock.patch.dict(os.environ, {'PATH': f'{bin_dir}{os.pathsep}'
+                                              f'{os.environ.get("PATH", "")}'}):
+                output = runner.run(CFG.agent('agy'), 'review', prompt, 'review', tmp, 'pr-1')
+            self.assertEqual(output, raw_review())
+            self.assertEqual(runner.last_report[0]['duration_ms'], 1500)
+            sent = (bin_dir / 'stdin.txt').read_text(encoding='utf-8')
+            self.assertEqual(sent.count('\n'), 1)
+            logged = next(logs.glob('*.prompt.md')).read_text(encoding='utf-8')
+            self.assertTrue(logged.startswith(prompt))
+            self.assertEqual(json.loads(sent), {'type': 'user', 'message': {'content': logged}})
+            argv = json.loads((bin_dir / 'argv.json').read_text())
+            self.assertFalse([a for a in argv if 'xxxx' in a], argv)
+            self.assertLess(max(len(a.encode()) for a in argv), agents.MAX_ARG_STRLEN)
 
     def test_runner_reports_timeouts(self):
         def fake_run(argv, **kw):

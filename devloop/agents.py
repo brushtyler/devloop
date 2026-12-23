@@ -575,12 +575,23 @@ def build_command(agent, mode, prompt, *, schema_file, out_file, images=()):
         # rejects --effort for some models. stream-json (#920): the ``step_update`` of each
         # tool, the only place that names the target of a denied permission, then the final
         # ``result`` event, which holds what the envelope of ``json`` held (``agy_envelope``).
-        argv = ['agy', '-p', prompt, '--model', agent.model,
+        # The prompt on stdin (#1124), not as an argument (``-p``), which the kernel refuses
+        # over MAX_ARG_STRLEN: ``--input-format stream-json`` reads one message per line, and
+        # the single line of ``agy_input`` makes the single turn.
+        argv = ['agy', '--input-format', 'stream-json', '--model', agent.model,
                 '--output-format', 'stream-json', '--json-schema', str(schema_file),
                 '--mode', 'accept-edits' if mode == 'write' else 'plan',
                 '--settings', json.dumps(agy_settings(agent, mode)), *extra]
-        return argv, None
+        return argv, agy_input(prompt)
     raise ValueError(agent.kind)
+
+
+def agy_input(prompt):
+    """The standard input of an agy turn (#1124): ``prompt`` as the one ``user`` message of
+    ``--input-format stream-json``, a JSON object on a single line that ends with a newline.
+    The JSON is ASCII, so no character of the prompt can split the line. The runner closes
+    stdin after it (``run_in_group``): agy ends after the ``result`` of that one turn."""
+    return json.dumps({'type': 'user', 'message': {'content': prompt}}) + '\n'
 
 
 def agy_settings(agent, mode):
@@ -1176,15 +1187,17 @@ MAX_ARG_STRLEN = 32 * os.sysconf('SC_PAGE_SIZE')
 
 
 class PromptTooLarge(StartFailure):
-    """A turn refused before it started (#1122): its CLI takes the prompt as one argument (agy,
-    ``build_command``), and the prompt is longer than ``MAX_ARG_STRLEN`` allows, so the
-    ``exec`` would fail with ``Argument list too long``, again at each retry. A failure of the
-    tool, as ``StartFailure``: a ``tool_failure``, whose reason says so."""
+    """A turn refused before it started (#1122): its command takes the prompt as one argument
+    (``build_command`` with no standard input), and the prompt is longer than
+    ``MAX_ARG_STRLEN`` allows, so the ``exec`` would fail with ``Argument list too long``,
+    again at each retry. A failure of the tool, as ``StartFailure``: a ``tool_failure``, whose
+    reason says so. Every CLI now reads its prompt from standard input, agy too (#1124): the
+    check stays for a command that would not."""
 
 
 def prompt_too_large(agent, prompt, stdin):
-    """The reason a turn of ``agent`` cannot start with ``prompt`` (#1122), or None: a CLI that
-    does not read it from standard input (``stdin`` None, agy) gets it as one argument, which
+    """The reason a turn of ``agent`` cannot start with ``prompt`` (#1122), or None: a command
+    that does not read it from standard input (``stdin`` None) gets it as one argument, which
     the kernel refuses over ``MAX_ARG_STRLEN`` bytes, its final NUL included."""
     if stdin is not None:
         return None

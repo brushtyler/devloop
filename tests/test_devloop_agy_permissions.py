@@ -919,6 +919,8 @@ class StreamJsonTests(unittest.TestCase):
                                            out_file='o')
             self.assertEqual(argv[argv.index('--output-format') + 1], 'stream-json')
             self.assertEqual(argv.count('--output-format'), 1)
+            # The prompt on stdin (#1124), which agy reads with --input-format stream-json.
+            self.assertEqual(argv[argv.index('--input-format') + 1], 'stream-json')
 
     def test_a_write_file_step_gives_the_target_of_the_denial(self):
         # Failed before #920: the stream was not read, and the target was not reported.

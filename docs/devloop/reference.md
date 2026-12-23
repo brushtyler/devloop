@@ -329,7 +329,8 @@ no longer configured, the first of the pool takes over, but never the agent that
 PR: without an independent reviewer, or if the PR's implementer is no longer configured, the PR
 goes to `agent:needs-operator`. The level-2 pair always comes from the current pool.
 
-Agents run headless: `claude -p`, `codex exec`, `agy -p`, with the schema in
+Agents run headless: `claude -p`, `codex exec`, `agy --input-format stream-json`, each with
+its prompt on standard input and with the schema in
 [`devloop/schemas/`](../../devloop/schemas/). Implementers edit only their worktree; the
 dispatcher process does every commit, push and GitHub write, with the identity of the actor
 it acts for.
@@ -2391,7 +2392,7 @@ the readiness check, and the period of recording only (D8).
 
 ### agy permissions
 
-In headless mode (`agy -p`) agy cannot ask for a permission: a denied tool ends the session with
+In headless mode (`agy --input-format stream-json`, as `agy -p`) agy cannot ask for a permission: a denied tool ends the session with
 exit 0, no output and `jetski: no output produced …` on stderr (#122). devloop therefore gives
 each agy turn its minimal permissions, and treats a stop without output as a failure.
 
@@ -2429,20 +2430,23 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   final newline may be missing), or cannot be read. The message names the extra entries, or
   the size and a SHA-256 prefix of the changed wrapper, never its content. Without an agent
   user there is no check.
-- **The prompt is one argument** (#1122). agy gets the prompt of the turn as an argument
-  (`agy -p <prompt>`), not from standard input as claude and codex do, and Linux refuses a single
-  argument longer than `MAX_ARG_STRLEN` (32 pages, 128 KiB with pages of 4 KiB, its final NUL
-  included): the start would fail with `Argument list too long`, again at each retry. devloop
-  refuses such a turn before it starts (`<agent> not started: its prompt is <n> bytes, and agy
-  takes it as one argument, which the kernel accepts up to <limit> bytes (MAX_ARG_STRLEN)…`,
-  `agents.PromptTooLarge`), a `tool_failure` as any agent that [could not
-  start](protocol.md#failed-agent-turns), also in a sync; the prompt stays in the logs of the
-  turn. The output of the tests in the prompt of a fix has its own limits (see
-  [Local tests](#local-tests)), so that it does not get there. This is the behaviour that
-  remains: a prompt of agy over the limit does not start, and the error says so. Passing the
-  prompt to agy from standard input (`--input-format stream-json`, which agy 1.5.13 declares),
-  which would lift the limit, is out of the scope of #1122 and follows in #1124, after its
-  format is verified on the real CLI.
+- **The prompt comes from standard input** (#1124). agy reads the prompt of the turn from
+  standard input, as claude and codex do, not as an argument: `agy --input-format stream-json
+  --output-format stream-json …`, without `-p`, gets one line of JSON, `{"type": "user",
+  "message": {"content": "<prompt>"}}` (`agents.agy_input`, ASCII, so no character of the prompt
+  splits the line), the format the documentation of Antigravity CLI gives for [prompts streamed
+  from stdin](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin). devloop
+  closes standard input after that line, and agy ends after the `result` of that one turn,
+  which devloop reads as before (`agy_envelope`). A prompt longer than `MAX_ARG_STRLEN` (32
+  pages, 128 KiB with pages of 4 KiB), which Linux refuses as a single argument, starts and
+  arrives whole. Before, agy got it as an argument (`agy -p <prompt>`), and #1122 refused such a
+  turn before it started; that check stays for a command that would get its prompt as an
+  argument (`<agent> not started: its prompt is <n> bytes, and agy takes it as one argument,
+  which the kernel accepts up to <limit> bytes (MAX_ARG_STRLEN)…`, `agents.PromptTooLarge`, a
+  `tool_failure` as any agent that [could not start](protocol.md#failed-agent-turns)), but no
+  CLI devloop runs gets one now. The output of the tests in the prompt of a fix keeps its own
+  limits (see [Local tests](#local-tests)). The authenticated check of this input on the real
+  CLI is a step on the host ([ops/host/migrate.md](../../ops/host/migrate.md#il-prompt-di-agy-da-stdin-1124)).
 - **Files.** Reads and edits stay inside the turn's working directory, which agy enforces
   without rules; `read_file(...)` rules are not used, since they did not restrict reads in the
   tests on agy 1.5.9.

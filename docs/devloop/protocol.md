@@ -205,10 +205,11 @@ while it updates, is started once more after 30 seconds, in the same turn (#218)
 fails again is the turn a failure: `<agent> could not start (again, after one retry)`, an
 escalation of class `tool_failure` whatever the step, a [sync](#conflicts-with-main) with files
 in conflict on sensitive paths included. Any other start error is not retried, and is a
-`tool_failure` too. A turn of agy whose prompt is longer than the kernel accepts in one
-argument (#1122, [agy permissions](reference.md#agy-permissions)) is not started at all: `<agent>
-not started: its prompt is <n> bytes…`, a `tool_failure` that a retry with the same prompt
-would repeat. To keep turns
+`tool_failure` too. A turn whose command would get a prompt longer than the kernel accepts in
+one argument (#1122, [agy permissions](reference.md#agy-permissions)) is not started at all:
+`<agent> not started: its prompt is <n> bytes…`, a `tool_failure` that a retry with the same
+prompt would repeat. Every CLI devloop runs now reads its prompt from standard input, agy too
+(#1124), so none of their turns gets there. To keep turns
 from depending on an update in progress, see the recommendation under
 [Installation as a dedicated user](guide.md#installation-as-a-dedicated-user).
 
@@ -1889,10 +1890,10 @@ they begin with `## Registro devloop`.
 |---|---|---|
 | claude | `--output-format json` | `total_cost_usd`, `duration_ms`, `num_turns`, `usage` (input, output, cache read and cache creation tokens); the real model is the list of the keys of `modelUsage`, with no main model chosen |
 | codex | `codex exec --json`, which devloop now passes | input, output and cached input tokens, summed over the `turn.completed` events (input already includes the cached input). No cost, duration or model |
-| agy | `agy -p … --output-format stream-json`, the top-level keys of the `result` of its last `result` event, the same as those of the envelope of `--output-format json` (#920; never those of the structured output `--json-schema` adds) | `duration_seconds` (as `duration_ms`), `num_turns`, and from `usage` the input, output, cache read and thinking tokens (`cache_read_tokens` as `cache_read_input_tokens`, `thinking_tokens` in its own field). Input **excludes** the cached input, which agy counts apart. `total_tokens` is not kept: in the envelopes observed it is input plus output. No cost or model |
+| agy | `agy --input-format stream-json … --output-format stream-json` (the prompt on stdin, #1124), the top-level keys of the `result` of its last `result` event, the same as those of the envelope of `--output-format json` (#920; never those of the structured output `--json-schema` adds) | `duration_seconds` (as `duration_ms`), `num_turns`, and from `usage` the input, output, cache read and thinking tokens (`cache_read_tokens` as `cache_read_input_tokens`, `thinking_tokens` in its own field). Input **excludes** the cached input, which agy counts apart. `total_tokens` is not kept: in the envelopes observed it is input plus output. No cost or model |
 
 agy's `usage` covers the **whole conversation**, not a single request: it is the turn's because
-devloop starts a new conversation on every turn (`agy -p`, never `-c`). A turn that continued a
+devloop starts a new conversation on every turn (a single message on stdin, never `-c`). A turn that continued a
 conversation would have to subtract the previous envelope of the same conversation.
 
 `thinking_tokens` is a field of its own, filled only by agy: claude counts its thinking inside
