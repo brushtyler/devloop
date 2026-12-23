@@ -355,6 +355,168 @@ class LoopTests(unittest.TestCase):
         self.assertIsNone(ext._thread)  # closed with the loop
 
 
+# The dispatcher of ``SelectionStopTests``, in a process of its own: the loop of `devloop run` in
+# continuous mode with one action, which runs a local selection (``Workspace.run_tests`` with
+# ``module_command``) and writes what the dispatcher would record of it.
+SELECTION_DISPATCHER = '''
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from devloop import runloop
+from devloop.dispatcher import Workers
+from devloop.localtests import module_command
+from devloop.workspace import Workspace
+
+tmp = Path(sys.argv[1])
+work = tmp / 'work'
+ws = Workspace(tmp, 'state', 'main')
+workers = Workers(1)
+started = []
+
+
+def job():
+    passed, tail = ws.run_tests(work, module_command(['test_slow.py']), 120)
+    (tmp / 'result.json').write_text(json.dumps({
+        'passed': passed, 'tail': tail, 'measures': ws.measures(work),
+        'failed': ws.failed_cases(work)}))
+    (tmp / 'STOP').touch()  # the loop ends after the action, also without a signal
+
+
+def tick():
+    if started:
+        return []
+    action = SimpleNamespace(kind='selection', number=1)
+    started.append(action)
+    workers.start(action, [1], job)
+    return [action]
+
+
+with open(tmp / 'loop.log', 'a', encoding='utf-8') as fh:
+    def log(message):
+        print(message, file=fh, flush=True)
+    sys.exit(runloop.Loop(tick, lambda *a: 0, tmp / 'STOP', log=log, workers=workers).run())
+'''
+
+# The module of the selection: it tells when it runs, with its pid, and waits for the stop to
+# have reached the loop (``go``) before it ends; with ``FAIL`` it fails as a real defect would.
+SLOW_MODULE = '''
+import os, time, unittest
+from pathlib import Path
+
+MARK = Path(os.environ['MARK'])
+
+
+class Slow(unittest.TestCase):
+    def test_runs_through_the_stop(self):
+        (MARK / 'started').write_text(str(os.getpid()))
+        deadline = time.monotonic() + 60
+        while not (MARK / 'go').exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        (MARK / 'finished').touch()
+        self.assertFalse(os.environ.get('FAIL'), 'a real failure of the branch')
+'''
+
+
+class SelectionStopTests(unittest.TestCase):
+    """#1119: an ordered stop of the loop while a local selection runs (#978). The service sends
+    ``SIGTERM`` to the dispatcher alone (``KillMode=mixed``); a terminal sends ``SIGINT`` to the
+    process group of `devloop run`. The selection runs in a session of its own
+    (``run_in_group``): the stop does not interrupt it, the loop waits for it, and its outcome,
+    a pass or a real failure, is recorded as without the stop, with no signal in its measures.
+    A ``SIGTERM`` that reaches the test process itself shows in the record instead."""
+
+    TEST = 'test_slow.Slow.test_runs_through_the_stop'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / 'work' / 'tests').mkdir(parents=True)
+        (self.tmp / 'work' / 'tests' / 'test_slow.py').write_text(SLOW_MODULE)
+
+    def wait_for(self, what, seconds=60):
+        deadline = time.monotonic() + seconds
+        while not what():
+            if time.monotonic() > deadline:
+                self.fail(f'timed out; the log of the loop: {self.log()!r}')
+            time.sleep(0.05)
+
+    def log(self):
+        path = self.tmp / 'loop.log'
+        return path.read_text(encoding='utf-8') if path.exists() else ''
+
+    def run_dispatcher(self, signal_it, fail=False, stop=True):
+        """Start the dispatcher, call ``signal_it(dispatcher, test_pid)`` once the selection
+        runs, let the selection end (after the loop logged the stop, with ``stop``), and return
+        ``(exit code, record of the selection)``."""
+        env = {k: v for k, v in os.environ.items() if k not in ('NOTIFY_SOCKET', 'FAIL')}
+        env['MARK'] = str(self.tmp)
+        if fail:
+            env['FAIL'] = '1'
+        with open(self.tmp / 'dispatcher.err', 'w') as err:
+            proc = subprocess.Popen([sys.executable, '-c', SELECTION_DISPATCHER, str(self.tmp)],
+                                    cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=err,
+                                    start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        started = self.tmp / 'started'
+        self.wait_for(started.exists)
+        self.wait_for(lambda: started.read_text().strip())
+        signal_it(proc, int(started.read_text()))
+        if stop:
+            self.wait_for(lambda: 'waiting for selection #1 to end' in self.log())
+        (self.tmp / 'go').touch()
+        code = proc.wait(timeout=120)
+        self.assertTrue((self.tmp / 'result.json').exists(),
+                        (self.tmp / 'dispatcher.err').read_text())
+        return code, json.loads((self.tmp / 'result.json').read_text())
+
+    def assert_not_interrupted(self, record):
+        measures = record['measures']
+        for key in ('signal', 'child_signal', 'shell_signal'):
+            self.assertIsNone(measures[key], (key, record))
+        self.assertFalse(measures['timeout'])
+        self.assertTrue((self.tmp / 'finished').exists())
+
+    def test_the_stop_of_the_service_does_not_interrupt_a_passing_selection(self):
+        code, record = self.run_dispatcher(lambda proc, pid: os.kill(proc.pid, signal.SIGTERM))
+        self.assertEqual(code, 0)
+        self.assertTrue(record['passed'], record['tail'])
+        self.assertEqual(record['failed'], [])
+        self.assert_not_interrupted(record)
+        log = self.log()
+        self.assertIn('stop requested (SIGTERM): no further tick', log)
+        self.assertIn('waiting for selection #1 to end', log)
+
+    def test_the_stop_keeps_a_real_failure_of_the_selection(self):
+        code, record = self.run_dispatcher(lambda proc, pid: os.kill(proc.pid, signal.SIGTERM),
+                                           fail=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(record['passed'])
+        # The failed test is named, as the base and the retry alone need it (#459, #598).
+        self.assertEqual(record['failed'], [self.TEST])
+        self.assertIn('a real failure of the branch', record['tail'])
+        self.assert_not_interrupted(record)
+
+    def test_a_sigint_of_the_terminal_does_not_interrupt_the_selection(self):
+        code, record = self.run_dispatcher(lambda proc, pid: os.killpg(proc.pid, signal.SIGINT))
+        self.assertEqual(code, 0)
+        self.assertTrue(record['passed'], record['tail'])
+        self.assert_not_interrupted(record)
+        self.assertIn('stop requested (SIGINT): no further tick', self.log())
+
+    def test_a_sigterm_that_reaches_the_tests_shows_in_the_record(self):
+        # The contrast: the fixture sees an interruption when there is one. Not a stop of the
+        # loop, which goes on until the action ends.
+        code, record = self.run_dispatcher(lambda proc, pid: os.kill(pid, signal.SIGTERM),
+                                           stop=False)
+        self.assertEqual(code, 0)
+        self.assertFalse(record['passed'])
+        measures = record['measures']
+        self.assertIn('SIGTERM', (measures['signal'], measures['child_signal'],
+                                  measures['shell_signal']), measures)
+        self.assertFalse((self.tmp / 'finished').exists())
+        self.assertNotIn('stop requested (SIGTERM)', self.log())
+
+
 class ProbeTests(unittest.TestCase):
     def test_the_probe_asks_for_the_time_of_its_simulated_turn_and_exits_0(self):
         # The controlled proof of ops/host/migrate.md: a SIGTERM, then a turn of 2 seconds.
