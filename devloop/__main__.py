@@ -680,6 +680,7 @@ def build(args):
                                                keep=keep_pins(cfg)),
                             memory=unavailability.Memory(state),
                             quota_state=quota.Store(state),
+                            quota_alerts=quota.Alerts(state),
                             advisory_results=AdvisoryResults(state),
                             advisory_failures=AdvisoryFailures(state),
                             main_alerts=MainAlerts(state),
