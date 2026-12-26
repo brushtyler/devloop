@@ -2841,12 +2841,14 @@ alerts the supervisor before a group runs out:
   gives no threshold of that window.
 - **The groups expected to have a reading** are only those of the turns of an agent whose CLI
   gives one: today claude (`quota.READERS`); codex and agy join when a reading of theirs exists
-  (ADR 0010, sections 4.2 and 4.3). Each turn of such an agent that ends without a reading
-  records, for its group, the time of the first such turn and of the latest, in
-  `quota-alerts.json`, so the wait survives a restart. The reading is too old when a turn of the
-  group ended without one after it and it is older than `max_age_hours`; with no reading at all,
-  when the first turn that expected one is older than `max_age_hours`. A group without turns
-  since its latest reading, as in an idle night, is never too old: nothing was expected.
+  (ADR 0010, sections 4.2 and 4.3). A group with a reading in `quota-state.json` is one, since
+  only such a turn gives it; each turn of such an agent that ends without a reading records,
+  for its group, the time of the first such turn and of the latest, in `quota-alerts.json`.
+  Both files survive a restart. The reading is too old when its latest `read_at` is older than
+  `max_age_hours`, whether or not a turn of the group ran since, as in an idle night: the
+  thresholds of the group are then blind. With no reading at all, it is when the first turn
+  that expected one is older than `max_age_hours`. The alert names the latest turn without a
+  reading, when there is one.
 - **The alert** names each cause with its kind, the group, the window, the latest reading
   (its time, the use, the status and the reset of each window) and, for `quota_exhausted`, the
   time the memory remembers it until, where available. Each kind is alerted once per group in

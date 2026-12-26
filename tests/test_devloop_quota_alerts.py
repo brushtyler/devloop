@@ -68,7 +68,8 @@ class ThresholdTests(unittest.TestCase):
 
     def test_a_reading_too_old_or_a_window_reset_since_counts_for_no_threshold(self):
         old = {'claude': reading(at=NOW - 3 * HOUR, five=99, seven=99)}
-        self.assertEqual(findings(old, [], {}, Thresholds(), NOW), {})
+        self.assertEqual(list(findings(old, [], {}, Thresholds(), NOW)),
+                         ['quota_stale:claude'])  # too old: no threshold, only stale
         reset = {'claude': reading(at=NOW - HOUR, five=99, seven=99, five_reset=NOW - 60)}
         self.assertEqual(list(findings(reset, [], {}, Thresholds(), NOW)), ['quota_week:claude'])
         # A window without its use, or without a reset: only what is there counts.
@@ -117,17 +118,37 @@ class MissingReadingTests(unittest.TestCase):
         missed = {'claude': {'since': iso(NOW - 10 * HOUR), 'missed_at': iso(NOW - HOUR)}}
         self.assertEqual(list(findings(old, [], missed, Thresholds(), NOW)),
                          ['quota_stale:claude'])
-        # A reading after the latest turn without one: nothing is missing.
-        fresh = {'claude': reading(at=NOW - HOUR + 1, seven=10)}
-        self.assertEqual(findings(fresh, [], missed, Thresholds(), NOW), {})
-        # Recent enough: not yet.
-        recent = {'claude': reading(at=NOW - HOUR - 60, seven=10)}
+        # From the read_at, not from the first turn without one (since): recent enough.
+        recent = {'claude': reading(at=NOW - 2 * HOUR, seven=10)}
         self.assertEqual(findings(recent, [], missed, Thresholds(), NOW), {})
+        # A reading newer than the latest turn without one gets old all the same.
+        later = {'claude': reading(at=NOW - HOUR + 1, seven=10)}
+        self.assertEqual(findings(later, [], missed, Thresholds(), NOW + 2 * HOUR), {
+            'quota_stale:claude': {'kind': 'quota_stale', 'group': 'claude',
+                                   'missed_at': iso(NOW - HOUR), 'hours': 2,
+                                   'read_at': iso(NOW - HOUR + 1),
+                                   'windows': [{'window': 'seven_day', 'used_percent': 10,
+                                                'status': 'allowed',
+                                                'resets_at': iso(NOW + 5 * 24 * HOUR)}]}})
 
-    def test_an_idle_group_or_one_without_a_reader_is_never_stale(self):
-        # No turn of the group since its reading: nothing was expected since.
-        old = {'claude': reading(at=NOW - 30 * HOUR, seven=10)}
-        self.assertEqual(findings(old, [], {}, Thresholds(), NOW), {})
+    def test_a_group_with_a_reading_is_expected_even_idle_and_without_a_missed_turn(self):
+        # A reading comes only from a turn of an agent with a reader: its group is expected,
+        # and its reading too old is stale even when no turn of the group ran since.
+        old = {'claude': reading(at=NOW - 3 * HOUR, seven=10)}
+        found = findings(old, [], {}, Thresholds(), NOW)
+        self.assertEqual(list(found), ['quota_stale:claude'])
+        self.assertNotIn('missed_at', found['quota_stale:claude'])
+        self.assertEqual(found['quota_stale:claude']['read_at'], iso(NOW - 3 * HOUR))
+        fresh = {'claude': reading(at=NOW - 2 * HOUR, seven=10)}
+        self.assertEqual(findings(fresh, [], {}, Thresholds(), NOW), {})
+
+    def test_a_group_without_a_reader_is_never_stale(self):
+        # Neither a reading nor a turn of an agent with a reader: nothing is expected.
+        self.assertEqual(findings({}, exhausted('gpt', since=NOW - 30 * HOUR), {}, Thresholds(),
+                                  NOW), {'quota_exhausted:gpt': {
+                                      'kind': 'quota_exhausted', 'group': 'gpt',
+                                      'since': iso(NOW - 30 * HOUR),
+                                      'until': iso(NOW + 2 * HOUR)}})
 
 
 class AlertsTests(unittest.TestCase):
@@ -269,6 +290,9 @@ class DispatcherQuotaAlertTests(unittest.TestCase):
         self.assertEqual(len(self.published()), 2)
         self.assertIn('`quota_exhausted`', self.published()[1])
         self.assertNotIn('`quota_week`', self.published()[1])  # its reading is too old now
+        self.assertIn('`quota_stale`, reading too old: group `claude`, its latest reading is '
+                      f'older than 2 hours (`max_age_hours`); latest reading at {iso(NOW)}',
+                      self.published()[1])
 
     def test_a_turn_with_a_reader_and_no_reading_is_expected_and_then_stale(self):
         d = self.make()
@@ -286,12 +310,47 @@ class DispatcherQuotaAlertTests(unittest.TestCase):
         self.assertIn('`quota_stale`, lettura troppo vecchia: gruppo `claude`, nessuna lettura '
                       f'dal primo turno che ne attendeva una, alle {iso(NOW)}, più di 2 ore fa',
                       body)
-        # A turn with a reading: the expectation is met.
-        d.runner.last_quota = dict(reading(at=self.clock.now, seven=10), group='claude')
+        # A turn with a reading: the expectation is met while the reading is recent.
+        read_at = self.clock.now
+        d.runner.last_quota = dict(reading(at=read_at, seven=10), group='claude')
         d._record_quota(claude)
-        self.clock.now += 30 * HOUR
+        self.clock.now += 2 * HOUR
         d._watch_quota()
         self.assertEqual(len(self.published()), 1)
+        # Then it gets old, from its read_at, with no turn of the group since: due again after
+        # the window of the first alert.
+        self.clock.now = NOW + 30 * HOUR
+        d._watch_quota()
+        self.assertEqual(len(self.published()), 2)
+        self.assertIn('`quota_stale`, lettura troppo vecchia: gruppo `claude`, la sua ultima '
+                      'lettura ha più di 2 ore (`max_age_hours`); ultimo turno del gruppo senza '
+                      f'lettura alle {iso(NOW)}; ultima lettura alle {iso(read_at)}',
+                      self.published()[1])
+
+    def test_a_turn_with_a_valid_reading_gets_stale_from_its_read_at_across_a_restart(self):
+        # The scenario of the review of #1140: only turns with a valid reading, then none.
+        d = self.make()
+        claude = config.parse_config(with_agent('claude')).agent('claude')
+        d.runner.last_quota = dict(reading(at=NOW, seven=10), group='claude')
+        d._record_quota(claude)
+        self.clock.now = NOW + 2 * HOUR
+        d._watch_quota()
+        self.assertEqual(self.published(), [])
+        # A restart: the reading and the alerts are read again from the state_dir.
+        self.clock.now = NOW + 3 * HOUR
+        restarted = self.make()
+        restarted._watch_quota()
+        (body,) = self.published()
+        self.assertIn('`quota_stale`, lettura troppo vecchia: gruppo `claude`, la sua ultima '
+                      'lettura ha più di 2 ore (`max_age_hours`); ultima lettura alle '
+                      f'{iso(NOW)}: `seven_day`: usata al 10%', body)
+        self.assertNotIn('ultimo turno del gruppo senza lettura', body)
+        # Once per window, across a restart too.
+        self.clock.now += HOUR
+        self.make()._watch_quota()
+        self.assertEqual(len(self.gh.comments), 0)  # a new LedgerGH: nothing published again
+        self.assertEqual(list(Alerts(self.state, clock=self.clock).alerts()),
+                         ['quota_stale:claude'])
 
     def test_without_alert_issue_the_alert_stays_in_the_state_dir_and_the_log(self):
         d = self.make(alert_issue=0)

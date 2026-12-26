@@ -799,9 +799,11 @@ coordinator in the mailbox.
   until its reset while the other groups cover the work; when the implementer or every reviewer
   is left without quota, or the same group runs out day after day, tell the operator in
   `to-operator/`, with the group and the reset. A `quota_stale` (reading too old) says that the
-  turns of a group give no reading any more: when it comes back after its window, open an
-  issue, a proposal, with the turns of the group and their records, since the CLI may have
-  changed its output. `[quota]` is a fact of the project file: you do not change it.
+  thresholds of a group are blind, its latest reading being older than `max_age_hours`. When
+  the alert names no turn without a reading after that reading, the group was only idle since:
+  nothing to do, its next turn reads it again. When it names one after it, or there is no
+  reading at all, the turns of the group give no reading any more: when it comes back after its window, open an issue, a proposal,
+  with the turns of the group and their records, since the CLI may have changed its output. `[quota]` is a fact of the project file: you do not change it.
 - Pin and restart devloop when the procedures say so: never pin a merge that declares a step on
   the host before the operator says the step is done
   ([Step on the host](../guide.md#step-on-the-host)), and never pin or restart during the

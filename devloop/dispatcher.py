@@ -513,9 +513,9 @@ TEXTS = Catalog(
                         '{read_at}'),
         'quota_exhausted': ('\n- `quota_exhausted`, quota exhausted: group `{group}` remembered '
                             'without quota since {since}, until {until}{reading}'),
-        'quota_stale': ('\n- `quota_stale`, reading too old: group `{group}`, a turn of the '
-                        'group at {missed_at} gave no reading, and the latest is older than '
-                        '{hours} hours (`max_age_hours`){reading}'),
+        'quota_stale': ('\n- `quota_stale`, reading too old: group `{group}`, its latest '
+                        'reading is older than {hours} hours (`max_age_hours`){missed}{reading}'),
+        'quota_missed': '; latest turn of the group without one at {missed_at}',
         'quota_stale_none': ('\n- `quota_stale`, reading too old: group `{group}`, no reading '
                              'since the first turn that expected one, at {since}, more than '
                              '{hours} hours ago (`max_age_hours`); latest turn without one at '
@@ -819,9 +819,9 @@ TEXTS = Catalog(
                         'alle {read_at}'),
         'quota_exhausted': ('\n- `quota_exhausted`, quota esaurita: gruppo `{group}` ricordato '
                             'senza quota dalle {since} fino alle {until}{reading}'),
-        'quota_stale': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, un turno '
-                        'del gruppo alle {missed_at} non ha dato una lettura, e l\'ultima ha più '
-                        'di {hours} ore (`max_age_hours`){reading}'),
+        'quota_stale': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, la sua '
+                        'ultima lettura ha più di {hours} ore (`max_age_hours`){missed}{reading}'),
+        'quota_missed': '; ultimo turno del gruppo senza lettura alle {missed_at}',
         'quota_stale_none': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, '
                              'nessuna lettura dal primo turno che ne attendeva una, alle '
                              '{since}, più di {hours} ore fa (`max_age_hours`); ultimo turno '
@@ -4358,8 +4358,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """The quota reading the last turn of ``candidate`` reported, persisted in
         ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091), or None when
         the CLI reported none: then, for an agent whose CLI gives one (``quota.READERS``), its
-        group is expected to have one (``quota.Alerts.expect``, #1093). A write error is logged
-        and never fails the turn."""
+        group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
+        reading already is (``quota.findings``). A write error is logged and never fails the
+        turn."""
         reading = getattr(self.runner, 'last_quota', None)
         if not isinstance(reading, dict) or not reading.get('windows'):
             group = quota_group_of(candidate) if candidate is not None else ''
@@ -4732,8 +4733,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                            until=detail.get('until'), reading=reading(detail))
             elif kind == QUOTA_STALE:
                 if 'read_at' in detail:
+                    missed = (t('quota_missed', missed_at=detail['missed_at'])
+                              if 'missed_at' in detail else '')
                     lines += t('quota_stale', group=detail['group'], hours=f'{detail["hours"]:g}',
-                               missed_at=detail['missed_at'], reading=reading(detail))
+                               missed=missed, reading=reading(detail))
                 else:
                     lines += t('quota_stale_none', group=detail['group'],
                                hours=f'{detail["hours"]:g}', since=detail.get('since'),

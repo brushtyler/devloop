@@ -16,10 +16,12 @@ groups ``unavailability.Memory`` remembers without quota, with the thresholds of
 (``Thresholds``): a threshold of a window exceeded (``quota_week``, ``quota_short``), a group
 without quota (``quota_exhausted``), a reading missing for more than ``max_age_hours``
 (``quota_stale``). Only the groups of the turns of an agent whose CLI gives a reading
-(``READERS``) are expected to have one: ``Alerts.expect`` records, for a group, the first and the
-latest turn that ended without one. ``Alerts`` keeps them in ``<state_dir>/quota-alerts.json``
-with the alerts pending and those already given, as ``testcost.History`` does for #761: each
-kind is alerted once per group in ``window_hours``, then due again while its cause lasts.
+(``READERS``) are expected to have one: those with a reading, and those whose turns ended
+without one, for which ``Alerts.expect`` records the first and the latest such turn. The wait
+counts from the latest ``read_at``, or without any reading from the first such turn.
+``Alerts`` keeps them in ``<state_dir>/quota-alerts.json`` with the alerts pending and those
+already given, as ``testcost.History`` does for #761: each kind is alerted once per group in
+``window_hours``, then due again while its cause lasts.
 """
 
 import fcntl
@@ -350,10 +352,12 @@ def findings(readings, exhausted, expected, thresholds, now):
     ``<kind>:<group>``. ``readings``: ``{group: entry}`` of ``Store.groups``; ``exhausted``:
     ``[(group, record)]`` of ``unavailability.Memory.group_entries``; ``expected``: ``{group:
     {since, missed_at}}`` of ``Alerts.expected``. A threshold counts only on a reading not
-    older than ``max_age_hours`` whose window has not reset yet. A reading is too old when a
-    turn of the group ended without one after it (``missed_at``) and it is older than
-    ``max_age_hours``; with no reading at all, from the first turn that expected one
-    (``since``)."""
+    older than ``max_age_hours`` whose window has not reset yet. The groups expected to have a
+    reading are those of ``expected`` and those with a reading, which only a turn of an agent
+    with a reader (``READERS``) gives: ``quota_stale`` when the latest ``read_at`` is older than
+    ``max_age_hours``; with no reading at all, when the first turn that expected one
+    (``since``) is. The latest turn without a reading (``missed_at``) is in the detail when
+    there is one."""
     found = {}
     max_age = thresholds.max_age_hours * 3600
     for group, reading in sorted(readings.items()):
@@ -378,17 +382,15 @@ def findings(readings, exhausted, expected, thresholds, now):
         if reading is not None:
             detail.update(read_at=reading['read_at'], windows=_windows_view(reading))
         found[f'{EXHAUSTED}:{group}'] = detail
-    for group, wait in sorted(expected.items()):
-        missed = parse_iso(wait.get('missed_at'))
+    for group in sorted(set(expected) | set(readings)):
+        wait = expected.get(group) or {}
         reading = readings.get(group)
-        read = parse_iso(reading.get('read_at')) if reading is not None else None
-        if missed is None or read is not None and read >= missed:
-            continue  # a reading after the latest turn without one: nothing missing
-        start = read if read is not None else parse_iso(wait.get('since'))
+        start = parse_iso(reading.get('read_at') if reading is not None else wait.get('since'))
         if start is None or now - start <= max_age:
             continue
-        detail = {'kind': STALE, 'group': group, 'missed_at': wait['missed_at'],
-                  'hours': thresholds.max_age_hours}
+        detail = {'kind': STALE, 'group': group, 'hours': thresholds.max_age_hours}
+        if wait.get('missed_at'):
+            detail['missed_at'] = wait['missed_at']
         if reading is not None:
             detail.update(read_at=reading['read_at'], windows=_windows_view(reading))
         else:
