@@ -12,11 +12,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
-from .config import agy_effort, key_role
+from .config import agy_effort, key_role, quota_group_of
 from .markdown import agent_bot, devloop_version, header, parse_version
+from .quota import (WINDOWS as CLAUDE_QUOTA_WINDOWS, exhausted_reset_epoch, exhausted_windows,
+                    normalize_window)
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
 from .turnunit import TurnNotClosed, split_outcome
-from .unavailability import MODEL, QUOTA, delimited, reset_match, reset_seconds
+from .unavailability import MODEL, QUOTA, delimited, iso, reset_match, reset_seconds
 from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
                         partial_text, run_in_group)
 
@@ -436,7 +438,7 @@ def error_messages(kind, stdout, stderr):
                 found.append(message)
     else:
         try:
-            envelope = json.loads(agy_envelope(kind, stdout) or '')
+            envelope = json.loads(cli_envelope(kind, stdout) or '')
         except (ValueError, RecursionError):
             envelope = None
         error = envelope_error(kind, envelope) if isinstance(envelope, dict) else None
@@ -480,8 +482,10 @@ def telemetry(kind, stdout):
     model identifiers the CLI reports, or None. Nothing here is authenticated: it is what the
     CLI wrote.
 
-    - claude (``--output-format json``): ``total_cost_usd``, ``duration_ms``, ``num_turns``,
-      ``usage`` and the keys of ``modelUsage``;
+    - claude (the ``result`` event of ``--output-format stream-json --verbose``, ADR 0010,
+      section 4.1, ``claude_envelope``, or the envelope of ``--output-format json``):
+      ``total_cost_usd``, ``duration_ms``, ``num_turns``, ``usage`` and the keys of
+      ``modelUsage``;
     - codex (``--json``): the token usage of every ``turn.completed`` event, summed; its
       ``input_tokens`` already includes the cached input (``cached_input_tokens``). No cost,
       duration or model;
@@ -517,8 +521,8 @@ def telemetry(kind, stdout):
             fields[target] = _count(usage.get(source))
     elif kind == 'claude':
         try:
-            envelope = json.loads(stdout or '')
-        except json.JSONDecodeError:
+            envelope = json.loads(cli_envelope(kind, stdout) or '')
+        except (ValueError, RecursionError):
             return fields, None
         if not isinstance(envelope, dict):
             return fields, None
@@ -569,8 +573,11 @@ def build_command(agent, mode, prompt, *, schema_file, out_file, images=()):
     extra = list(agent.write_args if mode == 'write' else agent.review_args)
     if agent.kind == 'claude':
         schema = Path(schema_file).read_text(encoding='utf-8')
+        # stream-json --verbose (ADR 0010, section 4.1, #1091): one JSON event per line, so
+        # stdout holds the final ``result`` event (same fields as ``json``) and any
+        # ``rate_limit_event`` with the turn's quota windows.
         argv = ['claude', '-p', '--model', agent.model, '--effort', agent.effort,
-                '--output-format', 'json', '--json-schema', schema,
+                '--output-format', 'stream-json', '--verbose', '--json-schema', schema,
                 '--disallowedTools', *CLAUDE_DENIED_TOOLS, '--strict-mcp-config',
                 '--setting-sources', CLAUDE_SETTING_SOURCES,
                 '--settings', json.dumps(CLAUDE_TURN_SETTINGS), *extra]
@@ -910,21 +917,35 @@ def empty_run(kind, stdout, stderr):
     return lines[0][:500] if lines else None
 
 
-def _agy_events(stdout):
-    """The events of an agy ``--output-format stream-json`` output (#920), in order: each line
-    of stdout that is a JSON object with an ``event`` key. Empty for the single envelope of
-    ``--output-format json``, which has none."""
+def _stream_events(stdout, key):
+    """The NDJSON events of a ``stream-json`` output in order: each line of ``stdout`` that is
+    a JSON object with a string ``key`` (``'event'`` for agy, ``'type'`` for claude). Empty when
+    no line holds such an event."""
+    marker = f'"{key}"'
     events = []
     for line in (stdout or '').splitlines():
-        if '"event"' not in line:
+        if marker not in line:
             continue
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if isinstance(event, dict) and isinstance(event.get('event'), str):
+        if isinstance(event, dict) and isinstance(event.get(key), str):
             events.append(event)
     return events
+
+
+def _agy_events(stdout):
+    """The events of an agy ``--output-format stream-json`` output (#920), in order: each line
+    of stdout that is a JSON object with an ``event`` key. Empty for the single envelope of
+    ``--output-format json``, which has none."""
+    return _stream_events(stdout, 'event')
+
+
+def _claude_events(stdout):
+    """The events of a claude ``--output-format stream-json --verbose`` output (#1091), in
+    order: each line of stdout that is a JSON object with a ``type`` key."""
+    return _stream_events(stdout, 'type')
 
 
 def agy_envelope(kind, stdout):
@@ -942,6 +963,79 @@ def agy_envelope(kind, stdout):
     results = [e['result'] for e in events
                if e['event'] == 'result' and isinstance(e.get('result'), dict)]
     return json.dumps(results[-1], ensure_ascii=False) if results else ''
+
+
+def claude_envelope(kind, stdout):
+    """claude's output as the envelope of ``--output-format json`` would hold it (ADR 0010,
+    section 4.1, #1091): for the ``--output-format stream-json --verbose`` events devloop runs
+    claude with, the last ``result`` event as compact JSON, or '' when the stream has events
+    but no ``result`` (the run ended before claude wrote it); stdout as it is for any other
+    output (an envelope of ``json`` without ``type`` included) and for the other CLIs."""
+    if kind != 'claude':
+        return stdout
+    events = _claude_events(stdout)
+    if not events:
+        return stdout
+    results = [e for e in events if e['type'] == 'result']
+    return json.dumps(results[-1], ensure_ascii=False) if results else ''
+
+
+def cli_envelope(kind, stdout):
+    """Normalised JSON envelope for ``kind`` (``agy_envelope`` or ``claude_envelope``)."""
+    if kind == 'agy':
+        return agy_envelope(kind, stdout)
+    if kind == 'claude':
+        return claude_envelope(kind, stdout)
+    return stdout
+
+
+def claude_quota(kind, stdout, *, read_at=None, group=''):
+    """The quota reading attested by the last ``rate_limit_event`` of a claude
+    ``stream-json --verbose`` turn (ADR 0010, sections 3, 4.1 and 4.4, #1091), or None when
+    absent or malformed. Reads only the ``five_hour`` and ``seven_day`` windows of
+    ``unifiedWindows`` (top-level or under ``rate_limit_info``), keeping only the available
+    valid ``status``, ``used_percent`` and ``resets_at`` fields. Never raises."""
+    if kind != 'claude':
+        return None
+    events = [e for e in _claude_events(stdout) if e['type'] == 'rate_limit_event']
+    if not events:
+        return None
+    last = events[-1]
+    unified = last.get('unifiedWindows')
+    if not isinstance(unified, dict):
+        info = last.get('rate_limit_info')
+        unified = info.get('unifiedWindows') if isinstance(info, dict) else None
+    if not isinstance(unified, dict):
+        return None
+    windows = {}
+    for name in CLAUDE_QUOTA_WINDOWS:
+        win = normalize_window(unified.get(name), from_utilization=True)
+        if win is not None:
+            windows[name] = win
+    if not windows:
+        return None
+    reading = {'windows': windows}
+    if group:
+        reading['group'] = group
+    if read_at:
+        reading['read_at'] = read_at
+    return reading
+
+
+def quota_unavailable_reason(text, reading):
+    """The unavailability reason when ``reading`` reports an exhausted quota window (ADR 0010,
+    section 3.2), or None. Explicit request errors (code 400, #443) still never count as
+    unavailability."""
+    codes = explicit_codes(text)
+    if codes and codes <= REQUEST_ERROR_CODES:
+        return None
+    exhausted = exhausted_windows(reading)
+    if not exhausted:
+        return None
+    parts = [f'{name} ({win["status"]}'
+             + (f', resets {win["resets_at"]}' if win.get('resets_at') else '') + ')'
+             for name, win in exhausted]
+    return f'quota exhausted: {", ".join(parts)}'
 
 
 # The tools whose ``step_update`` holds a denied permission that agy names otherwise (#920).
@@ -1129,7 +1223,7 @@ def extract_output(kind, stdout, out_file):
             raise AgentError(f'codex wrote no final message: {exc}') from exc
         return json.loads(text)
     try:
-        envelope = json.loads(agy_envelope(kind, stdout))
+        envelope = json.loads(cli_envelope(kind, stdout))
     except json.JSONDecodeError as exc:
         raise AgentError(f'{kind} output is not JSON: {exc}') from exc
     if not isinstance(envelope, dict):
@@ -1156,7 +1250,7 @@ def left_no_output(kind, stdout, out_file):
         except OSError:
             return True
         return not text.strip()
-    stdout = agy_envelope(kind, stdout)
+    stdout = cli_envelope(kind, stdout)
     if not (stdout or '').strip():
         return True
     try:
@@ -1377,6 +1471,14 @@ class AgentRunner:
     def last_report(self, report):
         self._local.report = report
 
+    @property
+    def last_quota(self):
+        return getattr(self._local, 'quota', None)
+
+    @last_quota.setter
+    def last_quota(self, quota):
+        self._local.quota = quota
+
     @contextmanager
     def cancellable(self, event):
         """The turns this thread runs inside the block stop when ``event`` is set (#521): one
@@ -1414,6 +1516,20 @@ class AgentRunner:
         seconds = reset_seconds(text)
         return None if seconds is None else self._clock() + seconds
 
+    def _unavailable_outcome(self, agent, returncode, text, quota):
+        """``(reason, resets_at, kind)`` when a failed turn counts as unavailable from its
+        CLI error text or from an exhausted quota window in ``quota`` (ADR 0010, section 3.2),
+        else ``(None, None, None)``."""
+        reason = unavailable_reason(agent, returncode, text)
+        quota_reason = quota_unavailable_reason(text, quota)
+        if not reason and not quota_reason:
+            return None, None, None
+        kind = QUOTA if quota_reason else unavailable_kind(agent, text)
+        resets_at = self._resets_at(text)
+        if resets_at is None and kind == QUOTA:
+            resets_at = exhausted_reset_epoch(quota, now=self._clock())
+        return reason or quota_reason, resets_at, kind
+
     def version(self, agent):
         """The CLI version, cached once known; a failed lookup is retried on the next call."""
         if agent.key in self._versions:
@@ -1443,6 +1559,7 @@ class AgentRunner:
         """Run one turn in ``workdir`` and return its schema-valid output. ``images``: the
         reference images attached to a codex turn (#1061, ``build_command``)."""
         self.last_report = None
+        self.last_quota = None
         self.last_command = None
         cancel = getattr(self._local, 'cancel', None)
         if cancel is not None and cancel.is_set():  # no longer needed (#521): never started
@@ -1778,6 +1895,8 @@ class AgentRunner:
             stopped_log(f'could not start{retried}: {exc}')
             raise StartFailure(f'{agent.key} could not start{retried}: {exc}', log) from exc
         self.last_report = telemetry(agent.kind, done.stdout)
+        self.last_quota = claude_quota(agent.kind, done.stdout, read_at=iso(self._clock()),
+                                       group=quota_group_of(agent))
         self.last_command = public_command(agent.kind, done.stdout, workdir, self._env)
         write_log(f'exit {done.returncode}', done.stdout, done.stderr)
         if collect is not None:
@@ -1814,10 +1933,10 @@ class AgentRunner:
             message += denied
             self._refused(agent, message, text, log, workdir)
             if left_no_output(agent.kind, done.stdout, out_file):
-                reason = unavailable_reason(agent, done.returncode, text)
+                reason, resets_at, unavail_kind = self._unavailable_outcome(
+                    agent, done.returncode, text, self.last_quota)
                 if reason:
-                    raise ModelUnavailable(message, log, reason, self._resets_at(text),
-                                           kind=unavailable_kind(agent, text))
+                    raise ModelUnavailable(message, log, reason, resets_at, kind=unavail_kind)
             # A result or a parse error: the turn failed, but not for lack of a model (#121).
             raise AgentError(message, log)
         try:
@@ -1828,10 +1947,11 @@ class AgentRunner:
         except EnvelopeError as exc:
             # The envelope's raw message is in ``exc`` and the refusal quotes it, cleaned.
             self._refused(agent, f'{agent.key} returned an error{denied}', text, log, workdir)
-            reason = unavailable_reason(agent, None, text)
+            reason, resets_at, unavail_kind = self._unavailable_outcome(
+                agent, None, text, self.last_quota)
             if reason:
-                raise ModelUnavailable(str(exc), log, reason, self._resets_at(text),
-                                       kind=unavailable_kind(agent, text)) from exc
+                raise ModelUnavailable(str(exc), log, reason, resets_at,
+                                       kind=unavail_kind) from exc
             if denied:
                 raise EnvelopeError(f'{exc}{denied}', log) from exc
             exc.log = log

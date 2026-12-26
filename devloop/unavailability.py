@@ -75,12 +75,16 @@ def iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _epoch(value):
+def parse_iso(value):
+    """Parse a UTC ISO 8601 timestamp (``YYYY-MM-DDTHH:MM:SSZ``) to epoch seconds, or None."""
     try:
         return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(
             tzinfo=timezone.utc).timestamp()
     except (TypeError, ValueError):
         return None
+
+
+_epoch = parse_iso
 
 
 def _valid(entry):

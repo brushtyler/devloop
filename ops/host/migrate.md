@@ -5705,6 +5705,87 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 **Rollback**: il pin della versione di prima, che passa di nuovo il prompt ad agy come argomento
 (con il rifiuto di #1122 oltre `MAX_ARG_STRLEN`). Il passo non cambia nessun file dell'host.
 
+## Lettura della quota di Claude Code dai turni (#1091)
+
+Con #1091 (ADR 0010, Q10-2) devloop esegue i turni di Claude Code con `--output-format
+stream-json --verbose` al posto di `--output-format json`, legge il risultato strutturato e la
+telemetria dall'evento finale `result` (`agents.claude_envelope`) e, dall'ultimo
+`rate_limit_event` del turno, le finestre `five_hour` e `seven_day` di `unifiedWindows`
+(`agents.claude_quota`), registrando nel record del turno (`quota`) e in
+`<STATE_DIR>/quota-state.json` solo stato, percentuale, ora della lettura e reset disponibili
+([reference](../../docs/devloop/reference.md#claude-code-quota-readings),
+[protocol](../../docs/devloop/protocol.md#evidence-and-telemetry)). Un evento assente o malformato
+non ferma il turno e lascia la lettura assente.
+
+I test di devloop coprono il parser con sole fixture sintetiche costruite dai campi dell'ADR 0010:
+nel repository non c'è una cattura reale di `rate_limit_event`. La verifica del formato reale si
+esegue qui, dopo il merge, confrontando con il parser l'output `stream-json` di un **turno
+ordinario di claude già eseguito**, senza avviare alcun turno dedicato (nessun consumo di quota
+aggiuntivo). Nessuna chiave nuova dell'overlay o del file di progetto, nessuno script, unità,
+sudoers o ACL nuovi. devloop mergia la PR di #1091 come le altre e trattiene il pin automatico
+finché il pin a mano di questo passo non completa il passaggio
+([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+**Campione di quota esaurita mancante.** Questa verifica copre un turno ordinario riuscito (con
+finestre in stato consentito o senza `rate_limit_event`); manca ancora un campione reale di quota
+esaurita (`status` `rejected` con `resetsAt`), che resta coperto dalla sola fixture sintetica
+finché un turno reale di Claude Code non lo mostra.
+
+Il passo vale per i progetti dell'host con almeno un agent claude (`kind = "claude"` nel file del
+progetto o nell'overlay); per gli altri bastano i passi 1, 2 e 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1091), **per ogni progetto dell'host**
+con un agent claude, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Lettura della quota di
+   Claude Code dai turni (#1091)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+3. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`);
+
+4. **il confronto sul primo turno ordinario di claude già eseguito** (senza turni dedicati):
+   appena il loop ha completato un turno ordinario di claude con la copia nuova (un log
+   `<STATE_DIR>/logs/*-claude-*.log` il cui blocco `--- stdout` contiene eventi `stream-json`),
+   passare il suo `stdout` al parser del checkout e controllare `<STATE_DIR>/quota-state.json`:
+
+   ```bash
+   LOG=$(ls -t <STATE_DIR>/logs/*-claude-*.log | head -n 1)
+   python3 -I -c '
+   import json, sys
+   sys.path.insert(0, sys.argv[1])
+   from devloop import agents
+   text = open(sys.argv[2], encoding="utf-8").read()
+   stdout = text.split("\n--- stdout\n", 1)[1].rsplit("\n--- stderr\n", 1)[0]
+   env = json.loads(agents.claude_envelope("claude", stdout) or "{}")
+   fields, models = agents.telemetry("claude", stdout)
+   q = agents.claude_quota("claude", stdout, read_at="2026-01-01T00:00:00Z", group="claude")
+   print("result:", bool(env.get("structured_output")), "is_error:", env.get("is_error"))
+   print("telemetry:", fields, "models:", models)
+   print("quota:", q)
+   ' <checkout> "$LOG"
+   test -f <STATE_DIR>/quota-state.json && cat <STATE_DIR>/quota-state.json
+   ```
+
+   Confrontare `quota` e `<STATE_DIR>/quota-state.json` con la riga `rate_limit_event` nel log
+   (se la CLI l'ha emessa): devono coincidere le finestre `five_hour` e `seven_day` con solo
+   `status`, `used_percent`, `read_at` e `resets_at` disponibili, e `result` / `telemetry` devono
+   restare completi. Se la CLI ha emesso un `rate_limit_event` con una forma diversa che il parser
+   non riconosce (`quota: None`), il turno non si è comunque fermato: aprire o aggiornare un'issue
+   con la sola struttura dei campi (senza dettagli dell'host né dell'account).
+
+**Rollback**: il pin della versione di prima, che torna a eseguire i turni di claude con
+`--output-format json`. Il passo non cambia nessun file di sistema dell'host; un
+`<STATE_DIR>/quota-state.json` eventualmente scritto è ignorato dalle versioni precedenti e può
+essere lasciato o rimosso a loop fermo.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
