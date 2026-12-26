@@ -1353,7 +1353,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
-                 operator_waits=None, visual_snapshots=None, conditional_selections=None):
+                 operator_waits=None, visual_snapshots=None, conditional_selections=None,
+                 quota_state=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1468,6 +1469,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The models found unavailable (``unavailability.Memory``, #151), or None: every turn
         # starts from the configured model.
         self.memory = memory
+        # Latest quota readings per quota group (``quota.Store``, ADR 0010, section 4.4,
+        # #1091), or None: updated when a turn's CLI reports quota windows.
+        self.quota_state = quota_state
         # The advisory turns run and not yet published (#369, ``AdvisoryResults``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.advisory_results = (advisory_results if advisory_results is not None
@@ -4291,13 +4295,36 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             for turn in journal.link(found, self.cfg.repo):
                 self.log(f'  legacy turn {turn} linked to the work of its issue')
 
-    def _close_turn(self, entry, outcome, error=None):
+    def _record_quota(self, candidate=None):
+        """The quota reading the last turn of ``candidate`` reported, persisted in
+        ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091), or None when
+        the CLI reported none. A write error is logged and never fails the turn."""
+        reading = getattr(self.runner, 'last_quota', None)
+        if not isinstance(reading, dict) or not reading.get('windows'):
+            return None
+        group = quota_group_of(candidate) if candidate is not None else reading.get('group', '')
+        record = dict(reading)
+        if group:
+            record['group'] = group
+        else:
+            record.pop('group', None)
+        if self.quota_state is not None and group:
+            try:
+                self.quota_state.record(group, record)
+            except OSError as exc:
+                self.log(f'  quota state for group {group} not recorded: {exc}')
+        return record
+
+    def _close_turn(self, entry, outcome, error=None, candidate=None):
         """Close a turn's record with what the CLI attested and the last command its output
         exposes (#215); for an agy turn stopped on a denied permission, the permission and the
-        command agy reports (#479). A failed write leaves the turn open, and the next tick marks it
-        incomplete. If its outcome cannot be written in the journal (#362), with
-        ``block_uncertain_turns`` no other turn of its work starts (``_check_turns``): the next
-        one of this step, a retry or a fallback, is refused and the step escalates."""
+        command agy reports (#479); and any quota reading reported by the CLI (ADR 0010,
+        section 4.4, #1091), also persisted in ``self.quota_state``. A failed write leaves the
+        turn open, and the next tick marks it incomplete. If its outcome cannot be written in
+        the journal (#362), with ``block_uncertain_turns`` no other turn of its work starts
+        (``_check_turns``): the next one of this step, a retry or a fallback, is refused and the
+        step escalates."""
+        quota = self._record_quota(candidate)
         if entry is None:
             return
         denied = error if isinstance(error, PermissionDenied) else None
@@ -4305,7 +4332,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.ledger.close_turn(entry, outcome, getattr(self.runner, 'last_report', None),
                                    error, getattr(self.runner, 'last_command', None),
                                    denied.command if denied else None,
-                                   (denied.permission or 'non riportato') if denied else None)
+                                   (denied.permission or 'non riportato') if denied else None,
+                                   quota=quota)
         except GitHubError as exc:
             self.log(f'  turn record on #{entry.number} not closed: {exc}')
 
@@ -5066,17 +5094,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                              **({'images': images} if images else {}))
             except TurnCancelled as exc:
                 # No longer needed (#521): no other model runs, and the turn is not a failure.
-                self._close_turn(entry, 'cancelled', exc)
+                self._close_turn(entry, 'cancelled', exc, candidate=candidate)
                 raise
             except ModelUnavailable as exc:
-                self._close_turn(entry, 'unavailable', exc)
+                self._close_turn(entry, 'unavailable', exc, candidate=candidate)
                 models.tried.append((candidate.model, f'{exc} ({exc.reason})'))
                 self.log(f'  {candidate.key}: model {candidate.model} unavailable: {exc.reason}'
                          + self._remember(models.agent, candidate, exc, models))
                 failed = exc
                 continue
             except NoOutput as exc:
-                self._close_turn(entry, 'failure', exc)
+                self._close_turn(entry, 'failure', exc, candidate=candidate)
                 if models.left:
                     # Not usable for this turn, maybe only for a moment: the next model runs,
                     # and nothing is remembered (#222).
@@ -5099,7 +5127,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 raise ModelsUnavailable(models.agent.key, models.tried, exc.log,
                                         last_failed=True) from exc
             except PermissionDenied as exc:
-                self._close_turn(entry, 'failure', exc)
+                self._close_turn(entry, 'failure', exc, candidate=candidate)
                 error = self._permission_denied(candidate, exc,
                                                 retry=candidate.model not in retried)
                 if error is None:
@@ -5121,7 +5149,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 raise ModelsUnavailable(models.agent.key, models.tried, exc.log,
                                         last_failed=True) from exc
             except AgentError as exc:
-                self._close_turn(entry, 'failure', exc)
+                self._close_turn(entry, 'failure', exc, candidate=candidate)
                 if not models.tried:
                     raise
                 # Any other failure ends the turn as before, but after models were tried or left
@@ -5132,9 +5160,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 error.tail, error.timed_out = exc.tail, exc.timed_out
                 raise error from exc
             except Exception as exc:  # not the agent's failure: the turn is closed all the same
-                self._close_turn(entry, 'failure', f'{type(exc).__name__}: {exc}')
+                self._close_turn(entry, 'failure', f'{type(exc).__name__}: {exc}',
+                                 candidate=candidate)
                 raise
-            self._close_turn(entry, 'success')
+            self._close_turn(entry, 'success', candidate=candidate)
             models.left.insert(0, candidate)  # available: later attempts of the action use it
             self._forget(models.agent, candidate)
             if candidate.fallback_for:

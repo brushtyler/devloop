@@ -3971,7 +3971,10 @@ parallel), so `devloop follow pr-<N>` looks at all of them and follows the newes
 reviewer's while a review runs, the fixer's while a fix runs. It reads local files only and needs no GitHub access. Ctrl-C
 stops it. Antigravity sessions are not supported. For this reason devloop runs `codex exec`
 without `--ephemeral` (and with `--json`, for the [telemetry](protocol.md#evidence-and-telemetry)): Codex saves the session of every turn in `~/.codex/sessions`, and these
-transcripts stay there after the turn.
+transcripts stay there after the turn. Claude turns run with `--output-format stream-json
+--verbose` (#1091, [Claude Code quota readings](reference.md#claude-code-quota-readings)), which
+keeps the session transcripts in `~/.claude/projects` unchanged for `devloop follow` and stores
+the latest quota reading per group in `<state_dir>/quota-state.json`.
 
 ### Waking the supervising agent
 

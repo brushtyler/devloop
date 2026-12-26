@@ -2662,7 +2662,9 @@ fallback_models = [
   there, `invalid model selection` and `not recognized as a known model`, #763, and `404`, #1090)
   or `Resets in <duration>`, or the exit code is in `unavailable_exit_codes` (default none).
   `quota_patterns` (same syntax, optional in `[agents.<key>]` and the overlay; default
-  `RESOURCE_EXHAUSTED`, `quota`, `429`) plus `Resets in <duration>` distinguish **quota
+  `RESOURCE_EXHAUSTED`, `quota`, `429`) plus `Resets in <duration>` — and, for claude, an
+  exhausted window (`status` `rejected` or `exhausted`) in the turn's last `rate_limit_event`
+  (#1091, ADR 0010, section 3.2) — distinguish **quota
   exhaustion** from **single-model unavailability** (ADR 0010, section 3.2): an unavailability
   matched by none of them (a retired or unknown model, `404`, a listed exit code without a quota
   pattern) counts as single-model unavailability, so same-group fallbacks remain valid; quota
@@ -2751,7 +2753,9 @@ resets, sometimes days later. So that each turn does not try it again first, dev
 - **Until when.** If the text of the error contains `Resets in <duration>`, the duration being
   whole hours, minutes and seconds, in this order, each optional and at least one present
   (`152h4m35s`, `4m`, `30s`), the model or group is skipped until the time the error was detected
-  plus that duration. Any other format counts as no indication: it is skipped for
+  plus that duration. For a claude turn that failed with an exhausted quota window in its last
+  `rate_limit_event` and no `Resets in` in the error text, the latest future `resetsAt` among the
+  exhausted windows sets the time (#1091). Any other format counts as no indication: it is skipped for
   `fallback_memory_seconds` of the agent (default 3600, at least 1). An agy empty run (#222)
   is never recorded: it may be transient. An agy model denied a permission twice in one turn,
   when the turn moves on to the next model (#319, [agy permissions](#agy-permissions)), is
@@ -2788,6 +2792,35 @@ resets, sometimes days later. So that each turn does not try it again first, dev
 [agents.agy-reviewer]
 fallback_memory_seconds = 3600  # when the error does not say when the model is back
 ```
+
+#### Claude Code quota readings
+
+devloop invokes claude turns with `--output-format stream-json --verbose` (#1091, ADR 0010,
+sections 4.1 and 4.4, Q10-2), collecting quota data from the turns it already runs without any
+dedicated turn:
+
+- **Result and telemetry.** `agents.claude_envelope` extracts the last `result` event of the
+  NDJSON stream, which carries the same fields as `--output-format json` (`structured_output`,
+  `is_error`, `total_cost_usd`, `duration_ms`, `num_turns`, `usage`, `modelUsage`). A stream
+  with events and no `result` reads as empty stdout; single-JSON `--output-format json` output
+  without stream events is still read as before. `agents.error_messages` keeps reading only the
+  explicit error of the `result` envelope and stderr, never `assistant` or `user` tool-output
+  events (#777).
+- **Quota windows.** From the last `rate_limit_event` of the turn, `agents.claude_quota` reads
+  the `five_hour` and `seven_day` windows of `unifiedWindows` (top-level or under
+  `rate_limit_info`), keeping only the available valid fields: `status`, `used_percent`
+  (`utilization` converted to `0..100`) and `resets_at` (`resetsAt` in UTC ISO 8601), plus the
+  reading timestamp (`read_at`, UTC) and the model's quota group. Missing fields stay absent,
+  and a missing or malformed `rate_limit_event` never fails a turn.
+- **Persistence.** When a turn produces a quota reading, the dispatcher records `quota` in the
+  turn's [ledger record](protocol.md#evidence-and-telemetry) and updates the latest reading for
+  the model's quota group in `<state_dir>/quota-state.json` (`devloop/quota.py`, schema version
+  1, locked with `quota-state.lock` and written atomically via `os.replace`). A turn without a
+  reading leaves `quota` absent from its record and leaves `quota-state.json` unchanged; an
+  older `read_at` never overwrites a newer reading of the same group.
+- **Host check.** Verifying the parser against the `stream-json` output of a real ordinary
+  claude turn (without running any dedicated turn) is a post-merge host step documented in
+  [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-claude-code-dai-turni-1091).
 
 ## Review level and policy receipt
 

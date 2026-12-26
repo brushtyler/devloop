@@ -16,8 +16,8 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
-               measures, notify, pin, redact, report, rest, runloop, sharednotice, statusjson,
-               stopextend, testcost, token, tracking, unavailability, waits, watch)
+               measures, notify, pin, quota, redact, report, rest, runloop, sharednotice,
+               statusjson, stopextend, testcost, token, tracking, unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
 from .agents import (TEST_COMMANDS, AgentRunner, agent_modes, checked_commands, command_checks,
@@ -679,6 +679,7 @@ def build(args):
                                                fetch_lock=ws.shared_lock,
                                                keep=keep_pins(cfg)),
                             memory=unavailability.Memory(state),
+                            quota_state=quota.Store(state),
                             advisory_results=AdvisoryResults(state),
                             advisory_failures=AdvisoryFailures(state),
                             main_alerts=MainAlerts(state),

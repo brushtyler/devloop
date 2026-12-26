@@ -457,7 +457,7 @@ class Ledger:
         return entry
 
     def close_turn(self, entry, outcome, report=None, error=None, last_command=None,
-                   denied_command=None, denied_permission=None):
+                   denied_command=None, denied_permission=None, quota=None):
         """Close a turn: ``outcome`` is ``success``, ``failure``, ``unavailable`` or
         ``cancelled`` (stopped because its result was no longer needed, #521); ``report``
         the CLI's ``(fields, models)`` (``agents.telemetry``), None when the CLI did not
@@ -466,7 +466,8 @@ class Ledger:
         command headless agy denied, already cleaned (``agents.denied_command``), None when agy
         does not report it (#479); ``denied_permission`` the permission headless agy denied, for
         a turn stopped on one, None otherwise: the daily summary counts those turns per model
-        from it, whether agy reports the command or not (#479).
+        from it, whether agy reports the command or not (#479); ``quota`` the quota reading the
+        CLI reported (ADR 0010, section 4.4, #1091), omitted when absent.
 
         The journal records the outcome first (``returned`` for ``success``, ``failed``
         otherwise); if it cannot, the record stays open and the turn becomes ``uncertain`` at
@@ -480,6 +481,8 @@ class Ledger:
             changes['denied_command'] = denied_command
         if denied_permission:
             changes['denied_permission'] = denied_permission
+        if quota:
+            changes['quota'] = quota
         if entry.turn is not None:
             self.journal.outcome(entry.turn, JOURNAL_OUTCOME[outcome], error,
                                  usage=observed(fields) if entry.measure else None)
@@ -636,6 +639,9 @@ TEXTS = Catalog(
         'denied_command': 'Denied command (reported by agy)',
         'error': 'Error',
         'telemetry': '**Telemetry** (declared by the CLI, not authenticated):',
+        'quota': '**Quota** (reported by the CLI, not authenticated):',
+        'quota_group': 'Group',
+        'quota_read_at': 'Read at',
         'request': 'request snapshot',
         'request_note': ('Snapshot **at the takeover** of the issue (`agent:ready` → '
                          '`agent:working`), not at the time of the label.'),
@@ -741,6 +747,9 @@ TEXTS = Catalog(
         'denied_command': 'Comando negato (riportato da agy)',
         'error': 'Errore',
         'telemetry': '**Telemetria** (dichiarata dalla CLI, non autenticata):',
+        'quota': '**Quota** (riportata dalla CLI, non autenticata):',
+        'quota_group': 'Gruppo',
+        'quota_read_at': 'Letta il',
         'request': 'snapshot della richiesta',
         'request_note': ('Snapshot **alla presa in carico** dell\'issue (`agent:ready` → '
                          '`agent:working`), non all\'istante della label.'),
@@ -882,6 +891,29 @@ def _render_turn(t, r, title=None):
         parts.append(f'- **{t("error")}:** {" ".join(str(r["error"]).split())}')
     parts += ['', t('telemetry'), '',
               _rows(t, [(k, telemetry.get(k)) for k in TELEMETRY_FIELDS])]
+    if isinstance(r.get('quota'), dict):
+        quota = r['quota']
+        quota_rows = []
+        if quota.get('group'):
+            quota_rows.append((t('quota_group'), quota['group']))
+        if quota.get('read_at'):
+            quota_rows.append((t('quota_read_at'), quota['read_at']))
+        windows = quota.get('windows')
+        if isinstance(windows, dict):
+            for name, win in windows.items():
+                if not isinstance(win, dict):
+                    continue
+                bits = []
+                if win.get('status') is not None:
+                    bits.append(f'status={win["status"]}')
+                if win.get('used_percent') is not None:
+                    bits.append(f'{win["used_percent"]}%')
+                if win.get('resets_at') is not None:
+                    bits.append(f'resets={win["resets_at"]}')
+                if bits:
+                    quota_rows.append((name, ', '.join(bits)))
+        if quota_rows:
+            parts += ['', t('quota'), '', _rows(t, quota_rows)]
     return parts
 
 
