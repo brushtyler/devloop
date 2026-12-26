@@ -787,6 +787,21 @@ coordinator in the mailbox.
   with a `/devloop approve` on the issue that counts (#644): then your `agent:ready` starts it,
   while your reason holds for the current text. Never take an approval of the operator written
   without the command, or by anyone else, for one.
+- Judge the alerts of the [quota](../reference.md#alerts-of-the-quota) of the agents ("Quota of
+  the agents near its limit, exhausted or not read", on `[run].alert_issue`; without it a
+  `WARNING` line of `run.log` you find at the periodic check, #1093, ADR 0010, section 4.5).
+  Each names its kind, the group, the window, the latest reading and the reset, where
+  available, once per kind and group in `window_hours`. They stop nothing: the queue goes on,
+  and a group without quota is skipped by its turns as before. A `quota_week` or a
+  `quota_short` (a threshold exceeded) asks you to spend the group with care until its reset:
+  put in the queue first the work that does not need it, and leave a large one for after the
+  reset, with your reason in a comment. A `quota_exhausted` (quota exhausted) needs nothing
+  until its reset while the other groups cover the work; when the implementer or every reviewer
+  is left without quota, or the same group runs out day after day, tell the operator in
+  `to-operator/`, with the group and the reset. A `quota_stale` (reading too old) says that the
+  turns of a group give no reading any more: when it comes back after its window, open an
+  issue, a proposal, with the turns of the group and their records, since the CLI may have
+  changed its output. `[quota]` is a fact of the project file: you do not change it.
 - Pin and restart devloop when the procedures say so: never pin a merge that declares a step on
   the host before the operator says the step is done
   ([Step on the host](../guide.md#step-on-the-host)), and never pin or restart during the

@@ -48,7 +48,8 @@ default; the ``playwright.browsers`` of #1065, none by default; the ``visual_ref
 #1061, off by default, a key of the overlay only, with its ``ci_workflow`` and ``ci_artifact``
 of #1062, none by default; the ``quota_group`` (empty by default, using the built-in table),
 ``quota_patterns`` (``RESOURCE_EXHAUSTED``, ``quota``, ``429``) and ``404`` in
-``unavailable_patterns`` of #1090, ADR 0010). A change of the
+``unavailable_patterns`` of #1090, ADR 0010; the ``quota`` of #1093, the thresholds of the
+code by default). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),

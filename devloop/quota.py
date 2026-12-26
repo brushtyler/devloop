@@ -10,6 +10,16 @@ The latest reading per quota group lives in ``<state_dir>/quota-state.json`` (ve
 under the exclusive ``flock`` of ``quota-state.lock`` and atomic ``os.replace``, matching
 ``unavailability.Memory``. A reading older than the one already stored for the same group does
 not overwrite it. A file that cannot be read, or whose content is invalid, counts as empty.
+
+The alerts of the quota (ADR 0010, section 4.5, #1093) compare those readings, and the quota
+groups ``unavailability.Memory`` remembers without quota, with the thresholds of ``[quota]``
+(``Thresholds``): a threshold of a window exceeded (``quota_week``, ``quota_short``), a group
+without quota (``quota_exhausted``), a reading missing for more than ``max_age_hours``
+(``quota_stale``). Only the groups of the turns of an agent whose CLI gives a reading
+(``READERS``) are expected to have one: ``Alerts.expect`` records, for a group, the first and the
+latest turn that ended without one. ``Alerts`` keeps them in ``<state_dir>/quota-alerts.json``
+with the alerts pending and those already given, as ``testcost.History`` does for #761: each
+kind is alerted once per group in ``window_hours``, then due again while its cause lasts.
 """
 
 import fcntl
@@ -18,7 +28,9 @@ import math
 import os
 import re
 import time
+import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -201,13 +213,39 @@ def _valid_groups(raw):
     return found
 
 
-class Store:
+class _LockedState:
+    """A JSON file of ``state_dir`` read (``_read`` of the subclass) under the exclusive
+    ``flock`` of its lock file, and written back (``_write``) atomically when changed."""
+
+    def __init__(self, state_dir, file, lock):
+        self.path = Path(state_dir) / file
+        self._lock_path = Path(state_dir) / lock
+
+    def _replace(self, payload):
+        tmp = self.path.with_name(f'.{self.path.name}.{os.getpid()}.tmp')
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        os.replace(tmp, self.path)
+
+    @contextmanager
+    def _locked(self):
+        """The state read under the exclusive lock and written back atomically when
+        changed."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path, 'w') as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            data = self._read()
+            before = json.dumps(data, sort_keys=True)
+            yield data
+            if json.dumps(data, sort_keys=True) != before:
+                self._write(data)
+
+
+class Store(_LockedState):
     """Latest quota reading per quota group, persisted in ``<state_dir>/quota-state.json``
     as ``{"version": 1, "groups": {group: {"read_at": ..., "windows": {...}}}}``."""
 
     def __init__(self, state_dir, clock=time.time):
-        self.path = Path(state_dir) / FILE
-        self._lock_path = Path(state_dir) / LOCK
+        super().__init__(state_dir, FILE, LOCK)
         self._clock = clock
 
     def _read(self):
@@ -224,23 +262,7 @@ class Store:
         if not groups:
             self.path.unlink(missing_ok=True)
             return
-        payload = {'version': VERSION, 'groups': groups}
-        tmp = self.path.with_name(f'.{self.path.name}.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        os.replace(tmp, self.path)
-
-    @contextmanager
-    def _locked(self):
-        """The quota state read under the exclusive lock and written back atomically when
-        changed."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._lock_path, 'w') as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            data = self._read()
-            before = json.dumps(data, sort_keys=True)
-            yield data
-            if json.dumps(data, sort_keys=True) != before:
-                self._write(data)
+        self._replace({'version': VERSION, 'groups': groups})
 
     def record(self, group, reading):
         """Record ``reading`` as the latest quota reading for ``group`` when valid and not
@@ -277,3 +299,209 @@ class Store:
         """``[(group, entry), ...]`` for every recorded quota group, sorted by group name."""
         raw = self._read()['groups']
         return [(group, dict(raw[group])) for group in sorted(raw)]
+
+
+# The alerts of the quota (ADR 0010, section 4.5, #1093) ------------------------------------
+ALERT_FILE = 'quota-alerts.json'
+ALERT_LOCK = 'quota-alerts.lock'
+ALERT_VERSION = 1
+# A threshold of a window exceeded, a group remembered without quota, a reading too old.
+WEEK, SHORT, EXHAUSTED, STALE = 'quota_week', 'quota_short', 'quota_exhausted', 'quota_stale'
+KINDS = (WEEK, SHORT, EXHAUSTED, STALE)
+# The window each threshold reads, and the key of ``Thresholds`` that gives it.
+THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', 'short_percent')}
+# The agent kinds whose turns give a reading (``agents.claude_quota``): only the quota groups of
+# their turns are expected to have one (``quota_stale``). Codex and agy join when they have one.
+READERS = frozenset({'claude'})
+# The keys of ``[quota]`` (``Thresholds``).
+KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours')
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """``[quota]`` (ADR 0010, section 4.5, #1093), each a number above 0. ``week_percent``: the
+    use of the weekly window (``seven_day``) of a group beyond which ``quota_week`` is alerted;
+    ``short_percent``: the same for the five-hour window (``five_hour``), ``quota_short``; both
+    at most 100. ``window_hours``: how long an alert of a kind and a group silences the next
+    ones of the same kind and group. ``max_age_hours``: how old a reading may be before
+    ``quota_stale``, and before it no longer counts for the thresholds."""
+    week_percent: float = 80
+    short_percent: float = 90
+    window_hours: float = 24
+    max_age_hours: float = 2
+
+
+def _window_view(name, win):
+    """The fields of the window ``win`` an alert shows, those available only."""
+    view = {'window': name}
+    for key in ('used_percent', 'status', 'resets_at'):
+        if key in win:
+            view[key] = win[key]
+    return view
+
+
+def _windows_view(reading):
+    return [_window_view(name, win) for name, win in sorted(reading['windows'].items())
+            if isinstance(win, dict)]
+
+
+def findings(readings, exhausted, expected, thresholds, now):
+    """``{key: detail}`` of the alerts of the quota whose cause holds at ``now``, ``key`` being
+    ``<kind>:<group>``. ``readings``: ``{group: entry}`` of ``Store.groups``; ``exhausted``:
+    ``[(group, record)]`` of ``unavailability.Memory.group_entries``; ``expected``: ``{group:
+    {since, missed_at}}`` of ``Alerts.expected``. A threshold counts only on a reading not
+    older than ``max_age_hours`` whose window has not reset yet. A reading is too old when a
+    turn of the group ended without one after it (``missed_at``) and it is older than
+    ``max_age_hours``; with no reading at all, from the first turn that expected one
+    (``since``)."""
+    found = {}
+    max_age = thresholds.max_age_hours * 3600
+    for group, reading in sorted(readings.items()):
+        read = parse_iso(reading.get('read_at'))
+        if read is None or now - read > max_age:
+            continue
+        for kind, (name, key) in THRESHOLD_WINDOWS.items():
+            win = reading['windows'].get(name)
+            if not isinstance(win, dict) or _finite_float(win.get('used_percent')) is None:
+                continue
+            resets = parse_iso(win.get('resets_at'))
+            if resets is not None and resets <= now:
+                continue  # the window has reset since: its use is no longer this
+            limit = getattr(thresholds, key)
+            if win['used_percent'] > limit:
+                found[f'{kind}:{group}'] = dict(_window_view(name, win), kind=kind, group=group,
+                                                threshold=limit, read_at=reading['read_at'])
+    for group, record in exhausted:
+        detail = {'kind': EXHAUSTED, 'group': group, 'since': record.get('since'),
+                  'until': record.get('until')}
+        reading = readings.get(group)
+        if reading is not None:
+            detail.update(read_at=reading['read_at'], windows=_windows_view(reading))
+        found[f'{EXHAUSTED}:{group}'] = detail
+    for group, wait in sorted(expected.items()):
+        missed = parse_iso(wait.get('missed_at'))
+        reading = readings.get(group)
+        read = parse_iso(reading.get('read_at')) if reading is not None else None
+        if missed is None or read is not None and read >= missed:
+            continue  # a reading after the latest turn without one: nothing missing
+        start = read if read is not None else parse_iso(wait.get('since'))
+        if start is None or now - start <= max_age:
+            continue
+        detail = {'kind': STALE, 'group': group, 'missed_at': wait['missed_at'],
+                  'hours': thresholds.max_age_hours}
+        if reading is not None:
+            detail.update(read_at=reading['read_at'], windows=_windows_view(reading))
+        else:
+            detail['since'] = wait['since']
+        found[f'{STALE}:{group}'] = detail
+    return found
+
+
+def _empty_alerts():
+    return {'expected': {}, 'alerts': {}, 'pending': []}
+
+
+def _valid_wait(entry):
+    return (isinstance(entry, dict) and parse_iso(entry.get('since')) is not None
+            and parse_iso(entry.get('missed_at')) is not None)
+
+
+def _valid_alert(entry):
+    return isinstance(entry, dict) and _finite_float(entry.get('at')) is not None
+
+
+def _valid_pending(entry):
+    return (isinstance(entry, dict) and isinstance(entry.get('key'), str)
+            and _finite_float(entry.get('at')) is not None and isinstance(entry.get('due'), dict)
+            and all(isinstance(detail, dict) for detail in entry['due'].values()))
+
+
+class Alerts(_LockedState):
+    """The alerts of the quota of a project (ADR 0010, section 4.5, #1093), in
+    ``<state_dir>/quota-alerts.json`` under the exclusive ``flock`` of ``quota-alerts.lock``:
+    ``{"version": 1, "expected": {group: {since, missed_at}}, "alerts": {key: {at, detail}},
+    "pending": [{key, at, due}]}``. A file that cannot be read, or whose content is invalid,
+    counts as empty.
+
+    As ``testcost.History``, an alert goes through two states: ``check`` makes it **pending**,
+    with a stable ``key``, and a pending ``<kind>:<group>`` is not due again; ``settle`` records
+    it **alerted** once published, from the time of its check: its kind and group are then
+    silent for ``window_hours``, and due again after it, while the cause lasts. An alert whose
+    publication failed stays pending (``Dispatcher._flush_quota``)."""
+
+    def __init__(self, state_dir, clock=time.time):
+        super().__init__(state_dir, ALERT_FILE, ALERT_LOCK)
+        self.clock = clock
+
+    def _read(self):
+        try:
+            data = json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError, ValueError, RecursionError):
+            return _empty_alerts()
+        if not isinstance(data, dict) or data.get('version') != ALERT_VERSION:
+            return _empty_alerts()
+        expected = data.get('expected') if isinstance(data.get('expected'), dict) else {}
+        alerts = data.get('alerts') if isinstance(data.get('alerts'), dict) else {}
+        pending = data.get('pending') if isinstance(data.get('pending'), list) else []
+        return {'expected': {group: {'since': wait['since'], 'missed_at': wait['missed_at']}
+                             for group, wait in expected.items()
+                             if isinstance(group, str) and group and _valid_wait(wait)},
+                'alerts': {key: entry for key, entry in alerts.items()
+                           if isinstance(key, str) and _valid_alert(entry)},
+                'pending': [entry for entry in pending if _valid_pending(entry)]}
+
+    def _write(self, data):
+        self._replace(dict(data, version=ALERT_VERSION))
+
+    def expect(self, group):
+        """Record that a turn of ``group``, of an agent with a reader (``READERS``), ended now
+        without a reading: the first such time stays (``since``), the latest replaces the one
+        before (``missed_at``). ``OSError`` when the file cannot be written."""
+        if not isinstance(group, str) or not group:
+            return
+        now = iso(self.clock())
+        with self._locked() as data:
+            wait = data['expected'].get(group)
+            data['expected'][group] = {'since': wait['since'] if wait else now,
+                                       'missed_at': now}
+
+    def expected(self):
+        """``{group: {since, missed_at}}`` of the groups expected to have a reading."""
+        return self._read()['expected']
+
+    def check(self, readings, exhausted, thresholds):
+        """The ``{key: detail}`` of ``findings`` now whose ``<kind>:<group>`` was neither
+        alerted in ``window_hours`` nor pending, made one pending alert. ``OSError`` when the
+        file cannot be written."""
+        now = self.clock()
+        window = thresholds.window_hours * 3600
+        with self._locked() as data:
+            found = findings(readings, exhausted, data['expected'], thresholds, now)
+            waiting = {key for entry in data['pending'] for key in entry['due']}
+            due = {}
+            for key, detail in found.items():
+                last = data['alerts'].get(key)
+                if key in waiting or last is not None and now - last['at'] < window:
+                    continue
+                due[key] = detail
+            if due:
+                data['pending'].append({'key': f'quota:{uuid.uuid4().hex[:16]}', 'at': now,
+                                        'due': due})
+        return due
+
+    def pending(self):
+        """The alerts not published yet, oldest first: ``{key, at, due}``."""
+        return list(self._read()['pending'])
+
+    def settle(self, key):
+        """Record the pending alert ``key`` as alerted: each of its ``<kind>:<group>``, from
+        the time of its check. ``OSError`` when the file cannot be written."""
+        with self._locked() as data:
+            for entry in [p for p in data['pending'] if p['key'] == key]:
+                data['pending'].remove(entry)
+                for item, detail in entry['due'].items():
+                    data['alerts'][item] = {'at': entry['at'], 'detail': detail}
+
+    def alerts(self):
+        """The latest alert of each ``<kind>:<group>``, ``{key: {at, detail}}``."""
+        return dict(self._read()['alerts'])

@@ -23,6 +23,8 @@ from .pathglob import GlobError
 from .pathglob import check as check_glob
 from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL,
                      ReviewPolicy, model_name, split_model)
+from .quota import KEYS as QUOTA_KEYS
+from .quota import Thresholds as QuotaThresholds
 from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
 from .supervision import (MAX_CAPACITY, MAX_CAPACITY_HOURS, MAX_DAILY_GRANTS,
@@ -1086,6 +1088,9 @@ class Config:
     # The thresholds of the cost of the local tests (``[test_cost]``, #761), a fact of the
     # project: beyond one, an alert to the supervisor, never a stop.
     test_cost: Thresholds = Thresholds()
+    # The thresholds of the alerts of the quota of the agents (``[quota]``, ADR 0010, section
+    # 4.5, #1093), a fact of the project: beyond one, an alert to the supervisor, never a stop.
+    quota: QuotaThresholds = QuotaThresholds()
     # The browsers of Playwright the agent user needs (``[playwright] browsers``, #1065), a fact
     # of the project: none by default. devloop only checks their names; ops/host/check-host.sh
     # checks them in the agent user's cache against the lockfile of the main branch.
@@ -1959,18 +1964,35 @@ def parse_test_cost(table):
     """``[test_cost]`` (#761), facts of the project, each optional: the thresholds of the cost
     of the local tests (``testcost.Thresholds``), each a number above 0. Anything else stops
     devloop."""
+    return Thresholds(**_positive_numbers(table, 'test_cost', TEST_COST_KEYS))
+
+
+def _positive_numbers(table, name, keys):
+    """The keys of the table ``[name]`` of thresholds, each optional among ``keys`` and a
+    number above 0, as floats. Anything else stops devloop."""
     if not isinstance(table, dict):
-        raise ConfigError('test_cost: expected a table')
-    unknown = set(table) - set(TEST_COST_KEYS)
+        raise ConfigError(f'{name}: expected a table')
+    unknown = set(table) - set(keys)
     if unknown:
-        raise ConfigError(f'test_cost: unknown keys {sorted(unknown)}')
+        raise ConfigError(f'{name}: unknown keys {sorted(unknown)}')
     values = {}
     for key, value in table.items():
         if (not isinstance(value, (int, float)) or isinstance(value, bool)
                 or not math.isfinite(value) or value <= 0):
-            raise ConfigError(f'test_cost.{key}: expected a number above 0')
+            raise ConfigError(f'{name}.{key}: expected a number above 0')
         values[key] = float(value)
-    return Thresholds(**values)
+    return values
+
+
+def parse_quota(table):
+    """``[quota]`` (ADR 0010, section 4.5, #1093), facts of the project, each optional: the
+    thresholds of the alerts of the quota (``quota.Thresholds``), each a number above 0, the two
+    percentages at most 100. Anything else stops devloop."""
+    values = _positive_numbers(table, 'quota', QUOTA_KEYS)
+    for key in ('week_percent', 'short_percent'):
+        if values.get(key, 0) > 100:
+            raise ConfigError(f'quota.{key}: expected a percentage above 0 and at most 100')
+    return QuotaThresholds(**values)
 
 
 INTEGRITY_KEYS = ('test_paths', 'rules', 'thresholds')
@@ -3047,6 +3069,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
     ci_rerun = ci_rerun and bool(tests.ci_log_format) and bool(tests.selection)
     prepare = parse_prepare(data.get('prepare', {}))
     test_cost = parse_test_cost(data.get('test_cost', {}))
+    quota_thresholds = parse_quota(data.get('quota', {}))
     playwright_browsers = parse_playwright(data.get('playwright', {}))
     block_uncertain = (_require(data, 'block_uncertain_turns', bool, 'config')
                        if 'block_uncertain_turns' in data else Config.block_uncertain_turns)
@@ -3121,7 +3144,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         apps=apps, app_key_dir=key_dir, agent_stall_action=stall_action,
         local_tests=local_tests, ci_rerun_unrelated=ci_rerun, reuse_local_tests=reuse_tests,
         tests=tests, prepare=prepare,
-        test_cost=test_cost, playwright_browsers=playwright_browsers, integrity=parse_integrity(data.get('integrity', {})),
+        test_cost=test_cost, quota=quota_thresholds, playwright_browsers=playwright_browsers, integrity=parse_integrity(data.get('integrity', {})),
         block_uncertain_turns=block_uncertain, story_identity=story_identity,
         publication_outbox=outbox, attempt_identity=attempt_identity, budget=budget,
         merge=merge, supervisor=supervisor,
@@ -3269,6 +3292,7 @@ OVERLAY_KEYS = {
               'ci_log_format': None},
     'prepare': dict.fromkeys(PREPARE_KEYS),
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
+    'quota': dict.fromkeys(QUOTA_KEYS),
     'playwright': {'browsers': None},
     'integrity': dict.fromkeys(INTEGRITY_KEYS),
     'prompts': _PROMPTS_KEYS,
@@ -3388,6 +3412,9 @@ PROJECT_FACTS = {
     'prepare': dict.fromkeys(PREPARE_KEYS),
     # The thresholds of the cost of the local tests (#761): alerts to the supervisor only.
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
+    # The thresholds of the alerts of the quota (ADR 0010, section 4.5, #1093): alerts to the
+    # supervisor only.
+    'quota': dict.fromkeys(QUOTA_KEYS),
     # The browsers of Playwright of the agent user (#1065): checked by check-host.sh alone.
     'playwright': {'browsers': None},
 }
