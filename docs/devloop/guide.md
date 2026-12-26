@@ -1846,6 +1846,14 @@ the operator, and the queue goes on. The supervisor judges it
 ([runbook](roles/supervisor.md#tasks)). The measures, the history, the thresholds and their
 defaults are in the [reference](reference.md#cost-of-the-local-tests).
 
+The quota of the agents is alerted in the same way (#1093, ADR 0010): a quota group beyond 80%
+of its weekly window or 90% of its five-hour window (`[quota]`), a group remembered without
+quota, or one whose turns give no reading for more than two hours, gives one alert per kind and
+group in a window (24 hours by default) on `[run].alert_issue`, for the supervisor, with the
+group, the window, the latest reading and the reset; no ping to the operator, and the work that
+can still run goes on. The kinds, the thresholds and their defaults are in the
+[reference](reference.md#alerts-of-the-quota).
+
 A verification already green is not run again (#863): when the latest run of the same issue or
 PR on the same tree, with the same command, environment and pinned copy of devloop, passed
 without warnings of cost, the dispatcher records a reused `verification` that names it instead

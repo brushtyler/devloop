@@ -245,6 +245,9 @@ from .reviewerchoice import status_lines as reviewer_status_lines
 from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role,
                      quota_group_of)
+from .quota import EXHAUSTED as QUOTA_EXHAUSTED
+from .quota import READERS as QUOTA_READERS
+from .quota import STALE as QUOTA_STALE
 from .unavailability import QUOTA
 from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
                       label_styles,
@@ -497,6 +500,30 @@ TEXTS = Catalog(
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
+        'quota_title': 'Quota of the agents near its limit, exhausted or not read',
+        'quota_text': ('devloop found these quota groups of the agents beyond a threshold of '
+                       '`[quota]`, without quota, or without a recent reading:{lines}\n\n'
+                       'An alert to the supervisor, not a stop: the queue goes on with the work '
+                       'that can still run, and a group without quota is skipped by its turns '
+                       'as before. Each kind is alerted once per group in {window} hours.'),
+        'quota_week': ('\n- `quota_week`, threshold exceeded: group `{group}`, weekly window '
+                       '{window}, beyond {threshold}% (`week_percent`); read at {read_at}'),
+        'quota_short': ('\n- `quota_short`, threshold exceeded: group `{group}`, five-hour '
+                        'window {window}, beyond {threshold}% (`short_percent`); read at '
+                        '{read_at}'),
+        'quota_exhausted': ('\n- `quota_exhausted`, quota exhausted: group `{group}` remembered '
+                            'without quota since {since}, until {until}{reading}'),
+        'quota_stale': ('\n- `quota_stale`, reading too old: group `{group}`, a turn of the '
+                        'group at {missed_at} gave no reading, and the latest is older than '
+                        '{hours} hours (`max_age_hours`){reading}'),
+        'quota_stale_none': ('\n- `quota_stale`, reading too old: group `{group}`, no reading '
+                             'since the first turn that expected one, at {since}, more than '
+                             '{hours} hours ago (`max_age_hours`); latest turn without one at '
+                             '{missed_at}'),
+        'quota_reading': '; latest reading at {read_at}: {windows}',
+        'quota_used': '{percent}% used',
+        'quota_status': 'status `{status}`',
+        'quota_resets': 'resets at {resets}',
         'not_measured': 'not measured',
         'attempt_unreadable': 'the journal of the turns is not readable: {error}',
         'attempt_bound': 'ties it to the attempt `{attempt}`',
@@ -778,6 +805,31 @@ TEXTS = Catalog(
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
                            'contesa con altro, non necessariamente un problema della suite'),
+        'quota_title': 'Quota degli agent vicina al limite, esaurita o non rilevata',
+        'quota_text': ('devloop ha trovato questi gruppi di quota degli agent oltre una soglia '
+                       'di `[quota]`, senza quota, o senza una lettura recente:{lines}\n\n'
+                       'Un avviso al supervisore, non un arresto: la coda continua con i lavori '
+                       'ancora eseguibili, e i turni saltano come prima un gruppo senza quota. '
+                       'Ogni tipo si segnala una volta per gruppo in {window} ore.'),
+        'quota_week': ('\n- `quota_week`, soglia superata: gruppo `{group}`, finestra '
+                       'settimanale {window}, oltre il {threshold}% (`week_percent`); letta alle '
+                       '{read_at}'),
+        'quota_short': ('\n- `quota_short`, soglia superata: gruppo `{group}`, finestra di '
+                        'cinque ore {window}, oltre il {threshold}% (`short_percent`); letta '
+                        'alle {read_at}'),
+        'quota_exhausted': ('\n- `quota_exhausted`, quota esaurita: gruppo `{group}` ricordato '
+                            'senza quota dalle {since} fino alle {until}{reading}'),
+        'quota_stale': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, un turno '
+                        'del gruppo alle {missed_at} non ha dato una lettura, e l\'ultima ha più '
+                        'di {hours} ore (`max_age_hours`){reading}'),
+        'quota_stale_none': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, '
+                             'nessuna lettura dal primo turno che ne attendeva una, alle '
+                             '{since}, più di {hours} ore fa (`max_age_hours`); ultimo turno '
+                             'senza lettura alle {missed_at}'),
+        'quota_reading': '; ultima lettura alle {read_at}: {windows}',
+        'quota_used': 'usata al {percent}%',
+        'quota_status': 'stato `{status}`',
+        'quota_resets': 'ricarica alle {resets}',
         'not_measured': 'non misurato',
         'attempt_unreadable': 'il journal dei turni non è leggibile: {error}',
         'attempt_bound': 'le associa il tentativo `{attempt}`',
@@ -1354,7 +1406,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
                  operator_waits=None, visual_snapshots=None, conditional_selections=None,
-                 quota_state=None):
+                 quota_state=None, quota_alerts=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1472,6 +1524,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # Latest quota readings per quota group (``quota.Store``, ADR 0010, section 4.4,
         # #1091), or None: updated when a turn's CLI reports quota windows.
         self.quota_state = quota_state
+        # The alerts of the quota and the groups expected to have a reading (``quota.Alerts``,
+        # ADR 0010, section 4.5, #1093), or None: no alert of the quota. Its pending alerts are
+        # published by one thread at a time (``_flush_quota``).
+        self.quota_alerts = quota_alerts
+        self._quota_lock = threading.Lock()
         # The advisory turns run and not yet published (#369, ``AdvisoryResults``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.advisory_results = (advisory_results if advisory_results is not None
@@ -3093,6 +3150,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._resume_publications()
             self._signal_dropped()
             self._flush_test_cost()
+            self._watch_quota()
             self._watch_main()
         self._transition_labels(dry_run)
         if not dry_run:
@@ -3167,6 +3225,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._resume_publications()
         self._signal_dropped()
         self._flush_test_cost()
+        self._watch_quota()
         self._watch_main()
         self._transition_labels(False)
         # The runtime defaults of the project (ADR 0012, P12-5): an action running keeps the
@@ -4298,9 +4357,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _record_quota(self, candidate=None):
         """The quota reading the last turn of ``candidate`` reported, persisted in
         ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091), or None when
-        the CLI reported none. A write error is logged and never fails the turn."""
+        the CLI reported none: then, for an agent whose CLI gives one (``quota.READERS``), its
+        group is expected to have one (``quota.Alerts.expect``, #1093). A write error is logged
+        and never fails the turn."""
         reading = getattr(self.runner, 'last_quota', None)
         if not isinstance(reading, dict) or not reading.get('windows'):
+            group = quota_group_of(candidate) if candidate is not None else ''
+            if (self.quota_alerts is not None and group
+                    and getattr(candidate, 'kind', None) in QUOTA_READERS):
+                try:
+                    self.quota_alerts.expect(group)
+                except OSError as exc:
+                    self.log(f'  the turn of quota group {group} without a reading is not '
+                             f'recorded: {type(exc).__name__}')
             return None
         group = quota_group_of(candidate) if candidate is not None else reading.get('group', '')
         record = dict(reading)
@@ -4560,16 +4629,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         that certainly failed is published again. Without ``[run].alert_issue`` there is
         nowhere to publish: the log and the history are all, and each is recorded alerted at
         once. Never raises."""
-        if self.test_cost is None:
+        self._flush_alerts(self.test_cost, self._test_cost_lock, 'the cost of the local tests',
+                           self._test_cost_body)
+
+    def _flush_alerts(self, store, lock, what, body):
+        """Publish the pending alerts of ``store`` (``testcost.History`` for #761,
+        ``quota.Alerts`` for #1093: ``pending`` and ``settle``), about ``what``, with the text
+        ``body(entry)``, holding ``lock``: the rule of ``_flush_test_cost``. Never raises."""
+        if store is None:
             return
-        with self._test_cost_lock:
+        with lock:
             issue = self.cfg.run.alert_issue
             outbox = getattr(self.identities, 'outbox', None)
             try:
-                pending = self.test_cost.pending()
+                pending = store.pending()
                 states = outbox.alerts() if pending and outbox is not None and issue else {}
             except GitHubError as exc:
-                self.log(f'  the alerts of the cost of the local tests are not checked: {exc}')
+                self.log(f'  the alerts of {what} are not checked: {exc}')
                 return
             for entry in pending:
                 state = states.get(entry['key'])
@@ -4577,28 +4653,96 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                     continue  # uncertain: the outbox reconciles it
                 if issue and state is None:
                     try:
-                        self._publish_alert(issue, self._test_cost_body(entry), [entry['key']])
+                        self._publish_alert(issue, body(entry), [entry['key']])
                     except Exception as exc:  # its class, never its output
                         if self._alert_uncertain(exc, [entry['key']]):
-                            self.log(f'  the alert of the cost of the local tests on #{issue} '
-                                     f'has an uncertain outcome ({type(exc).__name__}): the '
-                                     'outbox reconciles it, and no other alert is published '
-                                     'meanwhile')
+                            self.log(f'  the alert of {what} on #{issue} has an uncertain '
+                                     f'outcome ({type(exc).__name__}): the outbox reconciles '
+                                     'it, and no other alert is published meanwhile')
                         else:
-                            self.log(f'  the alert of the cost of the local tests on #{issue} '
-                                     f'could not be published ({type(exc).__name__}): tried '
-                                     'again at the next tick')
+                            self.log(f'  the alert of {what} on #{issue} could not be '
+                                     f'published ({type(exc).__name__}): tried again at the '
+                                     'next tick')
                         continue
-                    self.log(f'  alert of the cost of the local tests published on #{issue}')
+                    self.log(f'  alert of {what} published on #{issue}')
                 elif issue:
-                    self.log(f'  alert of the cost of the local tests found published on '
-                             f'#{issue}: recorded in the state_dir')
+                    self.log(f'  alert of {what} found published on #{issue}: recorded in the '
+                             'state_dir')
                 try:
-                    self.test_cost.settle(entry['key'])
+                    store.settle(entry['key'])
                 except OSError as exc:
-                    self.log(f'  the alert of the cost of the local tests is not recorded in '
-                             f'the state_dir: {type(exc).__name__}')
+                    self.log(f'  the alert of {what} is not recorded in the state_dir: '
+                             f'{type(exc).__name__}')
                     return
+
+    def _watch_quota(self):
+        """The alerts of the quota (ADR 0010, section 4.5, #1093), at each tick: the latest
+        readings of the groups (``self.quota_state``) and the groups remembered without quota
+        (``self.memory``) against ``[quota]`` (``quota.Alerts.check``); each cause whose kind
+        and group was neither alerted in ``window_hours`` nor pending becomes a pending alert to
+        the supervisor, published at once (``_flush_quota``). Never raises, never stops the
+        queue: a group without quota is skipped by its turns as before, and the work that can
+        still run goes on. Nothing without ``self.quota_alerts``."""
+        if self.quota_alerts is None:
+            return
+        issue = self.cfg.run.alert_issue
+        try:
+            readings = self.quota_state.groups() if self.quota_state is not None else {}
+            exhausted = self.memory.group_entries() if self.memory is not None else []
+            due = self.quota_alerts.check(readings, exhausted, self.cfg.quota)
+        except OSError as exc:
+            self.log(f'  the alerts of the quota are not recorded in the state_dir: '
+                     f'{type(exc).__name__}')
+            return
+        if due:
+            self.log('  WARNING: the quota of the agents: ' + ', '.join(due)
+                     + ('' if issue else '; no [run].alert_issue is configured: the alert is '
+                                         'kept only in the state_dir (quota-alerts.json) and in '
+                                         'this log'))
+        self._flush_quota()
+
+    def _flush_quota(self):
+        """Publish the pending alerts of the quota (``quota.Alerts.pending``), as
+        ``_flush_test_cost`` does those of the cost of the tests. Never raises."""
+        self._flush_alerts(self.quota_alerts, self._quota_lock, 'the quota', self._quota_body)
+
+    def _quota_body(self, entry):
+        """The alert of the pending ``entry`` (``quota.Alerts.pending``): to the supervisor, on
+        ``[run].alert_issue``, without the ping of the operator nor mentions. Each cause with
+        its group, its window, the latest reading and the reset, where available."""
+        t = TEXTS.texts(self.cfg.language)
+
+        def window(view):
+            parts = [t('quota_used', percent=f'{view["used_percent"]:g}')
+                     if 'used_percent' in view else '',
+                     t('quota_status', status=view['status']) if 'status' in view else '',
+                     t('quota_resets', resets=view['resets_at']) if 'resets_at' in view else '']
+            return f'`{view["window"]}`: ' + ', '.join(p for p in parts if p)
+
+        def reading(detail):
+            if 'read_at' not in detail:
+                return ''
+            return t('quota_reading', read_at=detail['read_at'],
+                     windows='; '.join(window(v) for v in detail.get('windows', ())))
+        lines = ''
+        for detail in entry['due'].values():
+            kind = detail.get('kind')
+            if kind == QUOTA_EXHAUSTED:
+                lines += t('quota_exhausted', group=detail['group'], since=detail.get('since'),
+                           until=detail.get('until'), reading=reading(detail))
+            elif kind == QUOTA_STALE:
+                if 'read_at' in detail:
+                    lines += t('quota_stale', group=detail['group'], hours=f'{detail["hours"]:g}',
+                               missed_at=detail['missed_at'], reading=reading(detail))
+                else:
+                    lines += t('quota_stale_none', group=detail['group'],
+                               hours=f'{detail["hours"]:g}', since=detail.get('since'),
+                               missed_at=detail['missed_at'])
+            else:
+                lines += t(kind, group=detail['group'], threshold=f'{detail["threshold"]:g}',
+                           window=window(detail), read_at=detail['read_at'])
+        return publishable(dispatcher_header() + f'\n## {t("quota_title")}\n\n' + t(
+            'quota_text', lines=lines, window=f'{self.cfg.quota.window_hours:g}'))
 
     def _test_cost_body(self, entry):
         """The alert of the pending ``entry`` (``testcost.History.pending``): to the

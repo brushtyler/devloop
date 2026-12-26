@@ -637,7 +637,7 @@ names it (a key of the overlay is told so: `set it in the local overlay`):
 
 | Kind | Keys | How it composes |
 |---|---|---|
-| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), [`[playwright]`](#browsers-of-playwright), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]`, `[playwright]` and `[prompts]` merge key by key); the overlay replaces them in turn |
+| Facts | `test_cmd`, `local_tests`, [`[tests]`](#local-tests), [`[prepare]`](#preparing-the-worktree), [`[test_cost]`](#cost-of-the-local-tests), [`[quota]`](#alerts-of-the-quota), [`[playwright]`](#browsers-of-playwright), `language`, `priority_labels`, `[docs.map]`, `[prompts]` ([data in the prompts](#project-data-in-the-prompts)) | replace the installation's value (`[docs.map]`, `[tests]`, `[prepare]`, `[test_cost]`, `[quota]`, `[playwright]` and `[prompts]` merge key by key); the overlay replaces them in turn |
 | Restrictions | `protected_paths`, `blocked_labels`, `[review_policy] sensitive_paths` and `sensitive_path_lists`, `[review_policy.zero] checks`, `[merge] operator_only_paths`, [`[integrity]`](#integrity-check-of-the-diff) `test_paths`, `rules` and `thresholds` | only add: the entries of the installation and of the overlay (or the code's default) stay, those of the project file that are not there follow. An empty list removes nothing. `[review_policy.zero] checks` only add to the checks of the installation and the overlay: the project file never turns level 0 on, and a check with none below stops devloop |
 
 Every other key, the trust keys (`repo`, `trusted_users`, `[apps]`, `[merge] mode` and
@@ -2821,6 +2821,66 @@ dedicated turn:
 - **Host check.** Verifying the parser against the `stream-json` output of a real ordinary
   claude turn (without running any dedicated turn) is a post-merge host step documented in
   [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-claude-code-dai-turni-1091).
+
+#### Alerts of the quota
+
+At each tick the dispatcher compares the latest reading of each quota group
+(`quota-state.json`, above) and the quota groups the [memory](#fallback-models) remembers
+without quota with the thresholds of `[quota]` (#1093, ADR 0010, section 4.5, Q10-4), and
+alerts the supervisor before a group runs out:
+
+| Kind | What it says | When |
+|---|---|---|
+| `quota_week` | threshold exceeded | the use of the weekly window (`seven_day`) of a group goes beyond `week_percent` |
+| `quota_short` | threshold exceeded | the use of the five-hour window (`five_hour`) goes beyond `short_percent` |
+| `quota_exhausted` | quota exhausted | the memory remembers the group without quota, until its reset |
+| `quota_stale` | reading too old | a group that should have a reading has none newer than `max_age_hours` |
+
+- **The thresholds** count only on a valid reading: not older than `max_age_hours`, of a window
+  whose reset (`resets_at`) has not passed yet. A reading without `used_percent` for a window
+  gives no threshold of that window.
+- **The groups expected to have a reading** are only those of the turns of an agent whose CLI
+  gives one: today claude (`quota.READERS`); codex and agy join when a reading of theirs exists
+  (ADR 0010, sections 4.2 and 4.3). Each turn of such an agent that ends without a reading
+  records, for its group, the time of the first such turn and of the latest, in
+  `quota-alerts.json`, so the wait survives a restart. The reading is too old when a turn of the
+  group ended without one after it and it is older than `max_age_hours`; with no reading at all,
+  when the first turn that expected one is older than `max_age_hours`. A group without turns
+  since its latest reading, as in an idle night, is never too old: nothing was expected.
+- **The alert** names each cause with its kind, the group, the window, the latest reading
+  (its time, the use, the status and the reset of each window) and, for `quota_exhausted`, the
+  time the memory remembers it until, where available. Each kind is alerted once per group in
+  `window_hours`; after it, the same cause, while it lasts, is alerted again. An alert due is
+  first kept pending in `<state_dir>/quota-alerts.json` (version 1, under the lock of
+  `quota-alerts.lock` and written atomically), and a pending kind and group is not due again;
+  once published it is recorded with the time of its check, and the window starts from there,
+  also across a restart. Publication, retries and the outbox follow the rule of the
+  [cost of the local tests](#cost-of-the-local-tests): a comment of the dispatcher on
+  `[run].alert_issue`, "Quota of the agents near its limit, exhausted or not read" ("Quota
+  degli agent vicina al limite, esaurita o non rilevata" in Italian), for the supervisor, with
+  no ping of `[notify]` and no mention of the operator; without `[run].alert_issue` it is only
+  in `quota-alerts.json` and in a `WARNING` line of the log.
+- **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
+  without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
+  that cannot be read counts as empty; one that cannot be written is a line of the log.
+
+`[quota]` is a fact of the project, as `[test_cost]`: it belongs in the
+[project file](#project-file), the overlay may replace its keys, and the installation sets none.
+Every key is optional, a number above 0, the two percentages at most 100; any other value or key
+stops devloop at startup:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `week_percent` | `80` | The use of the weekly window beyond which `quota_week` is alerted |
+| `short_percent` | `90` | The use of the five-hour window beyond which `quota_short` is alerted |
+| `window_hours` | `24` | How long an alert of a kind and a group silences the next ones of the same kind and group |
+| `max_age_hours` | `2` | How old a reading may be before `quota_stale`, and before it counts for no threshold |
+
+```toml
+[quota]
+week_percent = 75
+max_age_hours = 4
+```
 
 ## Review level and policy receipt
 
