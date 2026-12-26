@@ -24,6 +24,7 @@ from .pathglob import check as check_glob
 from .policy import (AGY_LEVELS, MAX_LEVEL, MIN_LEVEL, SECOND_REVIEWER_MODES, ZERO_LEVEL,
                      ReviewPolicy, model_name, split_model)
 from .quota import KEYS as QUOTA_KEYS
+from .quota import SWITCHES as QUOTA_SWITCHES
 from .quota import Thresholds as QuotaThresholds
 from .testcost import KEYS as TEST_COST_KEYS
 from .testcost import Thresholds
@@ -1987,12 +1988,20 @@ def _positive_numbers(table, name, keys):
 def parse_quota(table):
     """``[quota]`` (ADR 0010, section 4.5, #1093), facts of the project, each optional: the
     thresholds of the alerts of the quota (``quota.Thresholds``), each a number above 0, the two
-    percentages at most 100. Anything else stops devloop."""
+    percentages at most 100, and ``agy_reader`` (#1142), true or false, off by default. Anything
+    else stops devloop."""
+    switches = {}
+    if isinstance(table, dict):
+        switches = {key: table[key] for key in QUOTA_SWITCHES if key in table}
+        table = {key: value for key, value in table.items() if key not in switches}
+    for key, value in switches.items():
+        if not isinstance(value, bool):
+            raise ConfigError(f'quota.{key}: expected true or false')
     values = _positive_numbers(table, 'quota', QUOTA_KEYS)
     for key in ('week_percent', 'short_percent'):
         if values.get(key, 0) > 100:
             raise ConfigError(f'quota.{key}: expected a percentage above 0 and at most 100')
-    return QuotaThresholds(**values)
+    return QuotaThresholds(**values, **switches)
 
 
 INTEGRITY_KEYS = ('test_paths', 'rules', 'thresholds')
@@ -3292,7 +3301,7 @@ OVERLAY_KEYS = {
               'ci_log_format': None},
     'prepare': dict.fromkeys(PREPARE_KEYS),
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
-    'quota': dict.fromkeys(QUOTA_KEYS),
+    'quota': dict.fromkeys(QUOTA_KEYS + QUOTA_SWITCHES),
     'playwright': {'browsers': None},
     'integrity': dict.fromkeys(INTEGRITY_KEYS),
     'prompts': _PROMPTS_KEYS,
@@ -3413,8 +3422,8 @@ PROJECT_FACTS = {
     # The thresholds of the cost of the local tests (#761): alerts to the supervisor only.
     'test_cost': dict.fromkeys(TEST_COST_KEYS),
     # The thresholds of the alerts of the quota (ADR 0010, section 4.5, #1093): alerts to the
-    # supervisor only.
-    'quota': dict.fromkeys(QUOTA_KEYS),
+    # supervisor only; and the reader of agy (#1142), off by default.
+    'quota': dict.fromkeys(QUOTA_KEYS + QUOTA_SWITCHES),
     # The browsers of Playwright of the agent user (#1065): checked by check-host.sh alone.
     'playwright': {'browsers': None},
 }

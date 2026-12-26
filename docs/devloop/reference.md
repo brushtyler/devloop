@@ -2822,6 +2822,48 @@ dedicated turn:
   claude turn (without running any dedicated turn) is a post-merge host step documented in
   [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-claude-code-dai-turni-1091).
 
+#### agy quota readings
+
+agy reports no quota in its turns: only the `/usage` screen of its interactive session shows it
+(ADR 0010, sections 2 and 4.3). `python3 ops/host/agy-usage.py --state-dir DIR` reads it offline (#1142,
+Q10-8, decision D-C, option (c)): it opens agy in a virtual terminal (a pseudo-terminal of 50 x
+160, with a minimal screen emulator), waits for the screen to settle, types `/usage`, checks that
+the input shows it, sends Enter and reads the screen once agy stops drawing (`--settle`, 2
+seconds), within `--timeout` (60 seconds). It types nothing else, so it sends no prompt to the
+model and spends no quota, and it stops agy (`SIGTERM` to its process group, then `SIGKILL`)
+whatever the outcome. It reads and writes no credentials, never touches agy's `settings.json`
+and installs nothing.
+
+- **The expected screen**, from the fields of the ADR (the comparison with the real screen
+  follows the step on the host of #1106): a title line per group, `Gemini` (group
+  `agy-gemini`) and `Claude and GPT` (also `Claude & GPT`, `Claude e GPT`; group
+  `agy-claude-gpt`), the whole line once the box frame is stripped; under it, one line per
+  limit, its label (`Weekly`, `7-day`: `seven_day`; `5-hour`: `five_hour`), the percentage
+  left (`72% remaining` or `left`) and the time to the reset (`Resets in 3d 4h`, `2 hours, 15
+  minutes`), in this order on the same line. Other lines, such as the models of a group, the
+  account or the percentage of the context, are ignored and never recorded.
+- **The reading** is in the format of the [Claude Code readings](#claude-code-quota-readings)
+  (`quota.normalize_entry`): the time of the reading (`read_at`) and, per window,
+  `used_percent` (100 minus the percentage left) and `resets_at` (the reading time plus the
+  time to the reset, UTC), with no `status`, which the screen does not give. It is recorded for
+  the two groups with `quota.Store.record`, under the lock of `quota-state.lock` and written
+  atomically; an older reading never overwrites a newer one.
+- **The refusal.** A screen that is not recognised whole records nothing, and counts as a
+  reading absent, never as a value (ADR 0010, D-C): a group or a window missing, a group or a
+  window twice, a line that names a limit or a percentage left or used and is not a limit line
+  (as `28% used`, or the percentage on another line), a percentage above 100, a reset that is
+  not a duration. So do the CLI absent, the time limit exceeded (a screen that never settles),
+  agy quitting first, or its input not showing `/usage` (then Enter is never sent). The script
+  exits with 1 and the reason on stderr, without the text of the screen; with 0 once the two
+  groups are recorded; with 2 for a wrong argument.
+- **Use by devloop.** Only with `[quota] agy_reader = true` ([below](#alerts-of-the-quota)),
+  off by default: the turns of agy then expect a reading of their group, and a reading counts
+  for the thresholds only within `max_age_hours`, as any other; past it, `quota_stale`. Off,
+  devloop behaves as before (D-C, option (a)): agy has no reading, and its quota acts only
+  through the memory of the quota groups. The onboarding of the interactive session, the timer
+  and the check of `check-host.sh` are the step on the host of #1106: until then agy stays
+  without a reading.
+
 #### Alerts of the quota
 
 At each tick the dispatcher compares the latest reading of each quota group
@@ -2839,10 +2881,14 @@ alerts the supervisor before a group runs out:
 - **The thresholds** count only on a valid reading: not older than `max_age_hours`, of a window
   whose reset (`resets_at`) has not passed yet. A reading without `used_percent` for a window
   gives no threshold of that window.
-- **The groups expected to have a reading** are only those of the turns of an agent whose CLI
-  gives one: today claude (`quota.READERS`); codex and agy join when a reading of theirs exists
-  (ADR 0010, sections 4.2 and 4.3). A group with a reading in `quota-state.json` is one, since
-  only such a turn gives it; each turn of such an agent that ends without a reading records,
+- **The groups expected to have a reading** are only those of the turns of an agent with a
+  reader (`quota.readers`): claude, whose CLI gives one; agy only with `agy_reader` on, whose
+  reader is [offline](#agy-quota-readings) (#1142); codex joins when a reading of its exists
+  (ADR 0010, section 4.2). A group with a reading in `quota-state.json` is one, since only such
+  a reader gives it; with `agy_reader` off, the readings and the waits of the groups of agy
+  (`agy-gemini`, `agy-claude-gpt`) count for nothing, as before #1142, while a group of agy
+  remembered without quota is alerted as before. Each turn of such an agent that ends without
+  a reading records,
   for its group, the time of the first such turn and of the latest, in `quota-alerts.json`.
   Both files survive a restart. The reading is too old when its latest `read_at` is older than
   `max_age_hours`, whether or not a turn of the group ran since, as in an idle night: the
@@ -2868,8 +2914,8 @@ alerts the supervisor before a group runs out:
 
 `[quota]` is a fact of the project, as `[test_cost]`: it belongs in the
 [project file](#project-file), the overlay may replace its keys, and the installation sets none.
-Every key is optional, a number above 0, the two percentages at most 100; any other value or key
-stops devloop at startup:
+Every key is optional: a number above 0, the two percentages at most 100, and `agy_reader`
+true or false; any other value or key stops devloop at startup:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -2877,6 +2923,7 @@ stops devloop at startup:
 | `short_percent` | `90` | The use of the five-hour window beyond which `quota_short` is alerted |
 | `window_hours` | `24` | How long an alert of a kind and a group silences the next ones of the same kind and group |
 | `max_age_hours` | `2` | How old a reading may be before `quota_stale`, and before it counts for no threshold |
+| `agy_reader` | `false` | The groups of agy have a reader, the [offline one](#agy-quota-readings): the operator turns it on only after its step on the host (#1106) |
 
 ```toml
 [quota]
