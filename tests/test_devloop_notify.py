@@ -433,9 +433,42 @@ class MailboxBackendTests(unittest.TestCase):
         from devloop import agents
         self.notifier().notify('testo', notice=notify.Notice(
             condition='c', episode='e', stopped='s', since=1, action='a', actor='b',
-            unblocks_itself=True, unblocks_at='t'))
+            unblocks_itself=True, unblocks_at='t', correlation='quota/claude'))
         for detector in (agents._PEM, agents._CREDENTIAL, agents._ASSIGNED):
             self.assertIsNone(detector.search(FakeChannel.sent[0]))
+
+    def test_the_correlation_is_its_own_last_line_only_when_set(self):
+        # #1097: the same key for the same cause in every project, never in the identity.
+        notice = notify.Notice(condition='quota_week', episode='claude.1700000000',
+                               correlation='quota/claude')
+        self.notifier().notify('vicina al limite', notice=notice)
+        head = FakeChannel.sent[0].partition('\n\n')[0].splitlines()
+        self.assertEqual(head[-2:], ['self-unblock: not available', 'correlation: quota/claude'])
+        self.assertEqual(envelope_lines(FakeChannel.sent[0])[0]['notice'],
+                         'quota_week:-:claude.1700000000')
+        fresh_channel()
+        self.notifier().notify('x', notice=dataclasses.replace(notice, correlation=''),
+                               force=True)  # the same identity: within its interval
+        self.assertNotIn('correlation', envelope_lines(FakeChannel.sent[0])[0])
+        fresh_channel()
+        self.assertEqual(self.notifier().notify(
+            'x', notice=dataclasses.replace(notice, correlation='a b')), notify.FAILED)
+        self.assertEqual(FakeChannel.sent, [])
+
+    def test_tell_sends_in_the_mailbox_alone(self):
+        # The rule of the notices of the conditions (#1051, #1052, #1097), in one place.
+        notice = notify.Notice(condition='queue-stopped', episode='1')
+        self.assertTrue(notify.tell(self.notifier(), 'ferma', notice, self.lines.append, 'q'))
+        self.assertEqual(len(FakeChannel.sent), 1)
+        # Held back by the interval: not delivered, to try again.
+        self.assertFalse(notify.tell(self.notifier(), 'ferma', notice, self.lines.append, 'q'))
+        # Another backend: a line of the log alone, delivered.
+        fresh_channel()
+        self.assertTrue(notify.tell(self.notifier(TELEGRAM), 'ferma', notice, self.lines.append,
+                                    'q'))
+        self.assertEqual(FakeChannel.sent, [])
+        self.assertEqual(self.lines[-1], 'q: only in the log, the backend telegram of [notify] '
+                                         'is not the mailbox')
 
 
 class MailboxChannelTests(unittest.TestCase):
@@ -934,7 +967,8 @@ class DocumentTests(unittest.TestCase):
         n = notify.Notifier(MAILBOX, None, repo='o/r', log=lambda m: None,
                             channels={'mailbox': FakeMailbox})
         fresh_channel()
-        n.notify('x', key='k')
+        # With a correlation (#1097), so that its optional last line is compared too.
+        n.notify('x', notice=notify.Notice(condition='c', episode='e', correlation='quota/g'))
         names = [line.split(':')[0] for line in FakeChannel.sent[0].split('\n\n')[0].splitlines()]
         documented = section[section.index('devloop-notice: 1'):]
         documented = documented[:documented.index('\n\n')].splitlines()
