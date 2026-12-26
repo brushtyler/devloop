@@ -3815,12 +3815,17 @@ external channel; with the backend `telegram` each event is a line in the log al
   of the window, or the end of the memory). Nothing of the account: the readings keep only
   percentages, statuses and times.
 - **Delivery.** An event counts as delivered once sent in the mailbox, or as a line of the log
-  without it. It is recorded delivered before the send, and given back when the send fails: a
-  failed send, or one that the interval of its key holds back, is tried again at the next ticks,
-  and a notice sent is never sent twice, not even when the state_dir cannot be written after it
-  or the dispatcher stops right after it. One whose record fails is not sent, and tried again.
-  The episodes are in `quota-alerts.json` of the
-  state_dir, beside the alerts of #1093, so that a restart neither repeats nor forgets them. A
+  without it, and stays due until that is recorded, after the send: a failed send, one that the
+  interval of its key holds back, or one that a stop of the dispatcher interrupts before its
+  record is tried again at the next ticks, never lost. The mailbox gives no receipt, so the
+  delivery is at least once: every copy of an event carries the same line `delivery` of the
+  envelope (`<key>@<event>.<n>`, `n` the number of the re-arm), distinct for each re-arm, and
+  the control plane keeps one copy. A record that fails after the send is written again by the
+  same dispatcher without another send; only a stop between the send and its record tells the
+  event again. An episode whose activation may have gone (marked before the send) ends with its
+  resolution. The episodes are in `quota-alerts.json` of the
+  state_dir, beside the alerts of #1093, so that a restart forgets none, and repeats only the
+  event of a stop between its send and its record, with the same `delivery`. A
   notice stops nothing: the turns that can still run go on, as with the alerts.
 
 ### Vulnerabilities: private advisories

@@ -309,7 +309,11 @@ class Notice:
     whether it unblocks by itself, ``unblocks_at`` when. An empty value is ``NOT_AVAILABLE`` in
     the envelope. ``correlation``, when set, is a key the same in every project for the same
     cause outside them (the quota group of #1097, ``quota/<group>``), its own last line of the
-    envelope, never part of the identity."""
+    envelope, never part of the identity. ``delivery``, when set, is a key the same in every copy
+    of one event and distinct at each re-arm of it (the quota of #1097, ``<key>@<event>.<n>``):
+    a caller that tells an event again when it cannot know whether its send went (a stop right
+    after it) gives the copy the same value, so that the reader keeps one; never part of the
+    identity either."""
     condition: str
     issue: int = 0
     pull: int = 0
@@ -323,6 +327,7 @@ class Notice:
     unblocks_itself: bool | None = None
     unblocks_at: str = ''
     correlation: str = ''
+    delivery: str = ''
 
     @classmethod
     def free(cls, key):
@@ -345,6 +350,8 @@ class Notice:
             raise ValueError('the event is not valid')
         if self.correlation and not KEY.fullmatch(self.correlation):
             raise ValueError('the correlation is not valid')
+        if self.delivery and not KEY.fullmatch(self.delivery):
+            raise ValueError('the delivery is not valid')
         for number in (self.issue, self.pull):
             if not isinstance(number, int) or isinstance(number, bool) or number < 0:
                 raise ValueError('the issue or the pull request is not valid')
@@ -391,6 +398,8 @@ def envelope(repo, message, key, notice):
              ('subject', notice.subject()), ('episode', notice.episode), ('notice', key),
              ('stopped', notice.stopped), ('since', since), ('unblock-action', notice.action),
              ('unblock-by', notice.actor), ('self-unblock', itself)]
+    if notice.delivery:
+        lines.append(('delivery', notice.delivery))
     if notice.correlation:
         lines.append(('correlation', notice.correlation))
     text = message.strip()

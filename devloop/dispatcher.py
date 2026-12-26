@@ -1596,6 +1596,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # published by one thread at a time (``_flush_quota``).
         self.quota_alerts = quota_alerts
         self._quota_lock = threading.Lock()
+        # The ``delivery`` of the notices of the quota sent but not yet recorded delivered
+        # (#1097, ``_notify_quota``): this dispatcher records them again without a new send.
+        self._quota_sent = set()
         # The advisory turns run and not yet published (#369, ``AdvisoryResults``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.advisory_results = (advisory_results if advisory_results is not None
@@ -4788,45 +4791,65 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _notify_quota(self):
         """Tell the episodes of the quota to the control plane in the mailbox (#1097,
         ``quota.Alerts.notices``), at each tick after the alerts: from the dispatcher, so also
-        with the supervisor stopped, and without ``[run].alert_issue``. Each event is recorded
-        delivered (``quota.Alerts.delivered``) before it goes: sent, without a channel, or as a
-        line of the log with another backend (``notify.tell``); one whose record fails is not
-        sent, and one whose send failed, or that the interval of its key holds back, is given
-        back (``quota.Alerts.release``) and tried again at the next tick. So a notice sent is
-        never sent again, not even when the state_dir cannot be written after it. Never
-        raises."""
+        with the supervisor stopped, and without ``[run].alert_issue``. An event stays due in the
+        state_dir until it is recorded delivered (``quota.Alerts.delivered``) **after** it went:
+        sent, without a channel, or as a line of the log with another backend (``notify.tell``).
+        A failed send, or one that the interval of its key holds back, stays due and is tried
+        again at the next tick; so does one that a stop interrupts before the record, never
+        lost. The mailbox gives no receipt, so the delivery is at least once: every copy of an
+        event carries the same ``delivery`` line (``<key>@<event>.<seq>``, distinct at each
+        re-arm), and the control plane keeps one. A send whose record fails is remembered by
+        this dispatcher (``_quota_sent``), which records it again without sending it again.
+        Before the send the event is marked (``quota.Alerts.sending``), so that an episode whose
+        activation may have gone ends with its resolution; when the mark cannot be written the
+        event is not sent, and tried again. Never raises."""
         if self.quota_alerts is None:
             return
         t = TEXTS.texts(self.cfg.language)
         with self._quota_lock:
             try:
-                for event in self.quota_alerts.notices():
-                    notice, text = self._quota_notice(event, t)
-                    what = f'  quota notice {notice.key()} ({notice.event})'
-                    # Recorded before the send, given back when it fails: a notice sent is
-                    # never sent again, also when the state_dir is not writable after it.
-                    try:
-                        self.quota_alerts.delivered(event['item'], event['event'],
-                                                    event['since'])
-                    except OSError as exc:
-                        self.log(f'{what}: not recorded in the state_dir '
-                                 f'({type(exc).__name__}): not sent, tried again at the next '
-                                 'tick')
-                        continue
-                    if self.notifier is None:
-                        self.log(f'{what}: only in the log, no notifier')
-                    elif not tell(self.notifier, text, notice, self.log, what):
-                        try:
-                            self.quota_alerts.release(event)
-                        except OSError as exc:
-                            self.log(f'{what}: not delivered, and still recorded as delivered '
-                                     f'in the state_dir ({type(exc).__name__}): not tried '
-                                     'again')
+                events = [(event, *self._quota_notice(event, t))
+                          for event in self.quota_alerts.notices()]
+                self._quota_sent &= {notice.delivery for _, notice, _ in events}
+                for event, notice, text in events:
+                    what = f'  quota notice {notice.delivery}'
+                    if notice.delivery not in self._quota_sent:
+                        if not self._send_quota(event, notice, text, what):
                             continue
-                        self.log(f'{what}: not delivered, tried again at the next tick')
+                        self._quota_sent.add(notice.delivery)
+                    try:
+                        self.quota_alerts.delivered(event)
+                    except OSError as exc:
+                        self.log(f'{what}: sent, not recorded in the state_dir '
+                                 f'({type(exc).__name__}): recorded at the next tick, without '
+                                 'another send')
+                        continue
+                    self._quota_sent.discard(notice.delivery)
             except Exception as exc:  # only a notice: its class, never its output
                 self.log(f'  the notices of the quota not told ({type(exc).__name__}): tried '
                          'again at the next tick')
+
+    def _send_quota(self, event, notice, text, what):
+        """Send the notice of ``event`` (``_notify_quota``), marked before it goes: whether it
+        went (``notify.tell``). Not sent when the mark cannot be written; a failed send clears
+        the mark, and stays due."""
+        try:
+            self.quota_alerts.sending(event)
+        except OSError as exc:
+            self.log(f'{what}: not marked in the state_dir ({type(exc).__name__}): not sent, '
+                     'tried again at the next tick')
+            return False
+        if self.notifier is None:
+            self.log(f'{what}: only in the log, no notifier')
+            return True
+        if tell(self.notifier, text, notice, self.log, what):
+            return True
+        try:
+            self.quota_alerts.unsent(event)
+        except OSError:
+            pass  # the mark stays: at worst a resolution of an activation that did not go
+        self.log(f'{what}: not delivered, tried again at the next tick')
+        return False
 
     def _quota_notice(self, event, t):
         """``(notice, text)`` of an event of ``quota.Alerts.notices`` (#1097): the condition is
@@ -4859,7 +4882,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                         urgent=False, stopped=stopped, since=since,
                         action=t('quota_action', group=group), actor=t('quota_actor'),
                         unblocks_itself=itself, unblocks_at=at, correlation=f'quota/{part}')
-        return notice, text
+        return replace(
+            notice, delivery=f'{notice.key()}@{notice.event}.{event["seq"]}'), text
 
     def _test_cost_body(self, entry):
         """The alert of the pending ``entry`` (``testcost.History.pending``): to the

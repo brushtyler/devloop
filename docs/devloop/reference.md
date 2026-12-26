@@ -468,6 +468,7 @@ since: <UTC time> | not available
 unblock-action: <the action that unblocks it> | not available
 unblock-by: <who can take it> | not available
 self-unblock: yes[, <when>] | no | not available
+delivery: <key>             (only when the notice has one)
 correlation: <key>          (only when the notice has one)
 
 <text>
@@ -484,7 +485,10 @@ class is `urgent` for `run-stopped`, `run-refused`, `service-failed`, `sentinel-
 metadata it does not have are `not available`. The line `correlation`, the last one, is only in
 a notice that has one: a key the same in every project for the same cause outside them, today
 `quota/<group>` of the [notices of the quota](#alerts-of-the-quota) (#1097), never part of the
-identity. No name of a line ends with a word of a secret
+identity. The line `delivery`, before it, is only in a notice that has one: a key the same in
+every copy of one event and distinct at each re-arm of it, today `<key>@<event>.<n>` of the
+notices of the quota, so that a copy told again after a stop between its send and its record is
+recognized and kept once; never part of the identity either. No name of a line ends with a word of a secret
 (key, token, …), which the script would refuse. Telegram keeps the text alone, as before.
 
 `devloop run` writes the backend in the file `notify` of the stream of the events (`mailbox`,
@@ -2880,11 +2884,18 @@ alerts the supervisor before a group runs out:
   available quota). The key is
   `<kind>:-:<group>.<since>`, the group as it is when it is a part of a key of at most 28
   characters, else `g` and 12 hexadecimal digits of its SHA-256; the envelope ends with
-  `correlation: quota/<group>`, the same in every project. An event is recorded delivered
-  before it goes (`quota.Alerts.delivered`): sent, without a channel, or as a line of the log
-  with another backend; one that failed or that the interval held back is given back
-  (`quota.Alerts.release`) and tried again at the next tick, and one whose record fails is not
-  sent. So a notice sent is never sent again.
+  `correlation: quota/<group>`, the same in every project. An event stays due until it is
+  recorded delivered after it went (`quota.Alerts.delivered`): sent, without a channel, or as
+  a line of the log with another backend; one that failed, that the interval held back, or
+  that a stop interrupted before its record is tried again at the next tick, never lost. The
+  mailbox gives no receipt, so the delivery is at least once: each copy of an event carries the
+  same line `delivery: <key>@<event>.<n>`, `n` the number of the re-arm of the episode (0 for
+  its first event and for its resolution), and the control plane keeps one. A send whose record
+  fails is recorded again by the same dispatcher without another send; only a stop before the
+  record sends a copy. Before the send an activation or a reopening is marked
+  (`quota.Alerts.sending`, `tried` of the episode, cleared by `quota.Alerts.unsent` when the
+  send fails), so that an episode whose notice may have gone ends with its resolution; when
+  the mark cannot be written the event is not sent, and tried again.
 - **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
   without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
   that cannot be read counts as empty; one that cannot be written is a line of the log.

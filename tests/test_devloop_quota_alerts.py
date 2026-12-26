@@ -435,7 +435,7 @@ class EpisodeTests(unittest.TestCase):
         """The events due, each recorded delivered: ``[(item, event, since)]``."""
         told = []
         for event in self.alerts.notices():
-            self.alerts.delivered(event['item'], event['event'], event['since'])
+            self.alerts.delivered(event)
             told.append((event['item'], event['event'], event['since']))
         return told
 
@@ -467,6 +467,7 @@ class EpisodeTests(unittest.TestCase):
         (event,) = self.alerts.notices()
         self.assertEqual((event['event'], event['since'], event['detail']['used_percent']),
                          ('activation', NOW, 92))
+        self.assertEqual(event['seq'], 1)  # a delivery of its own, distinct from the first
 
     def test_an_undelivered_event_stays_due_without_a_copy(self):
         self.alerts.check({}, exhausted(), Thresholds())
@@ -475,7 +476,8 @@ class EpisodeTests(unittest.TestCase):
         self.clock.now += HOUR
         self.alerts.check({}, exhausted(), Thresholds())
         self.assertEqual([e['since'] for e in self.alerts.notices()], [NOW])
-        self.alerts.delivered('quota_exhausted:claude', 'activation', NOW - 1)  # another one
+        self.alerts.delivered({'item': 'quota_exhausted:claude', 'event': 'activation',
+                               'since': NOW - 1, 'seq': 0})  # another one
         self.assertEqual(len(self.alerts.notices()), 1)
 
     def test_the_end_of_a_threshold_is_ascertained_only_by_a_newer_reading(self):
@@ -566,22 +568,50 @@ class EpisodeTests(unittest.TestCase):
                           Thresholds())
         self.assertEqual(self.tell_all(), [('quota_exhausted:claude', 'resolution', NOW)])
 
-    def test_a_released_event_is_due_again_as_it_was(self):
+    def test_an_event_stays_due_until_recorded_after_its_send(self):
+        # #1097, R2-1: marked before the send, never given up before it is recorded delivered.
         self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
         (event,) = self.alerts.notices()
-        self.assertFalse(event['told'])
-        self.alerts.delivered(event['item'], event['event'], event['since'])
-        self.assertEqual(self.alerts.notices(), [])
-        self.alerts.release(event)
+        self.alerts.sending(event)
+        self.assertEqual(Alerts(self.state, clock=self.clock).notices(), [event])
+        self.alerts.unsent(event)
         self.assertEqual(self.alerts.notices(), [event])
-        self.tell_all()
+        self.alerts.sending(event)
+        self.alerts.delivered(event)
+        self.assertEqual(self.alerts.notices(), [])
         self.clock.now += 60
         self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
         (resolution,) = self.alerts.notices()
-        self.alerts.delivered(resolution['item'], resolution['event'], resolution['since'])
-        self.alerts.release(resolution)
-        self.alerts.release(resolution)  # never a copy
+        self.alerts.sending(resolution)
+        self.alerts.unsent(resolution)
         self.assertEqual(self.alerts.notices(), [resolution])
+        self.alerts.delivered(resolution)
+        self.alerts.delivered(resolution)  # recorded twice: still one
+        self.assertEqual(self.alerts.notices(), [])
+
+    def test_a_record_of_an_older_re_arm_leaves_the_newer_due(self):
+        self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
+        (first,) = self.alerts.notices()
+        self.alerts.delivered(first)
+        self.settle()
+        self.clock.now = NOW + 25 * HOUR
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=92)}, [], Thresholds())
+        (second,) = self.alerts.notices()
+        self.assertEqual((first['seq'], second['seq']), (0, 1))
+        self.alerts.delivered(first)  # a record late, of the delivery before
+        self.assertEqual(self.alerts.notices(), [second])
+        self.alerts.delivered(second)
+        self.assertEqual(self.alerts.notices(), [])
+
+    def test_an_activation_that_may_have_gone_ends_with_its_resolution(self):
+        # A stop after the send and before its record: the episode ends while it is down.
+        self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
+        (event,) = self.alerts.notices()
+        self.alerts.sending(event)
+        self.clock.now += 60
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
+        self.assertEqual([(e['item'], e['event']) for e in self.alerts.notices()],
+                         [('quota_week:claude', 'resolution')])
 
     def test_a_missing_reading_ends_with_a_fresh_one(self):
         self.alerts.expect('claude')
@@ -749,39 +779,115 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         self.make()._watch_quota()  # a restart: nothing again
         self.assertEqual(len(Box.sent), 1)
 
-    def test_a_notice_sent_is_never_sent_again_when_its_record_fails_after_it(self):
-        # #1097, R1-2: the state not writable right after the send, then a restart.
+    def test_a_notice_whose_record_fails_after_the_send_is_not_sent_again(self):
+        # #1097, R1-2: the state not writable right after the send; this dispatcher records it
+        # later without another send.
         d = self.make()
         self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
-        write = Alerts._write
-
-        def failing_after_the_send(alerts, data):
-            if Box.sent:
-                raise OSError('read-only')
-            write(alerts, data)
-        with mock.patch.object(Alerts, '_write', failing_after_the_send):
+        with mock.patch.object(Alerts, 'delivered', side_effect=OSError('read-only')):
+            d._watch_quota()
+            self.clock.now += 901
             d._watch_quota()
         self.assertEqual(len(Box.sent), 1)
-        for _ in range(3):
+        self.assertTrue([line for line in self.logs
+                         if 'sent, not recorded in the state_dir' in line])
+        self.assertEqual(len(self.quota_alerts.notices()), 1)  # still due: never lost
+        d._watch_quota()
+        self.assertEqual(self.quota_alerts.notices(), [])
+        for _ in range(2):
             self.clock.now += 901
             d._watch_quota()
             self.make()._watch_quota()
         self.assertEqual(len(Box.sent), 1)
-        self.assertEqual(self.quota_alerts.notices(), [])
 
-    def test_an_unwritable_record_sends_nothing_and_is_tried_again(self):
+    def test_a_stop_before_the_send_loses_nothing(self):
+        # #1097, R2-1: the dispatcher stops as it is about to send; the restart sends it.
         d = self.make()
         self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
-        d._watch_quota()  # the activation, then an episode due again at the re-arm
-        with mock.patch.object(Alerts, 'delivered', side_effect=OSError('read-only')):
-            self.clock.now += 25 * HOUR
-            self.memory.record_group('claude', 'quota', NOW + 30 * HOUR)
-            d._watch_quota()
+        with mock.patch('devloop.dispatcher.tell', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                d._watch_quota()
+        self.assertEqual(Box.sent, [])
+        self.assertEqual(len(self.quota_alerts.notices()), 1)
+        self.make()._watch_quota()
+        (text,) = Box.sent
+        self.assertEqual(envelope_fields(text)['event'], 'activation')
+        self.assertEqual(self.quota_alerts.notices(), [])
+
+    def test_a_stop_after_the_send_tells_it_again_with_the_same_delivery(self):
+        # The mailbox gives no receipt: a copy after a stop before the record, recognizable.
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
+        with mock.patch.object(Alerts, 'delivered', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                d._watch_quota()
         self.assertEqual(len(Box.sent), 1)
-        self.assertTrue([line for line in self.logs if 'not recorded in the state_dir' in line])
+        self.clock.now += 901
+        self.make()._watch_quota()
+        self.assertEqual(len(Box.sent), 2)
+        first, again = (envelope_fields(text) for text in Box.sent)
+        self.assertEqual(first['delivery'], f'quota_exhausted:-:claude.{NOW}@activation.0')
+        self.assertEqual(again['delivery'], first['delivery'])
+        self.assertEqual(self.quota_alerts.notices(), [])
+        self.clock.now += 901
+        self.make()._watch_quota()
+        self.assertEqual(len(Box.sent), 2)
+
+    def test_a_stop_after_the_send_still_ends_the_episode_with_its_resolution(self):
+        d = self.make()
+        self.store.record('claude', reading(seven=85))
+        with mock.patch.object(Alerts, 'delivered', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                d._watch_quota()
+        self.clock.now += 60
+        self.store.record('claude', reading(at=self.clock.now, seven=10))
+        self.make()._watch_quota()
+        self.assertEqual([envelope_fields(text)['event'] for text in Box.sent],
+                         ['activation', 'resolution'])
+        self.assertEqual(self.quota_alerts.notices(), [])
+
+    def test_a_failed_resolution_whose_mark_cannot_be_cleared_is_not_lost(self):
+        # #1097, R2-1: the send of the resolution fails, the state cannot be written after it,
+        # then a restart.
+        d = self.make()
+        self.store.record('claude', reading(seven=85))
+        d._watch_quota()
+        self.clock.now += 60
+        self.store.record('claude', reading(at=self.clock.now, seven=10))
+        Box.fail = True
+        with mock.patch.object(Alerts, 'unsent', side_effect=OSError('read-only')):
+            d._watch_quota()
+        Box.fail = False
+        self.clock.now += 901
+        self.make()._watch_quota()
+        self.assertEqual([envelope_fields(text)['event'] for text in Box.sent],
+                         ['activation', 'resolution'])
+        self.assertEqual(self.quota_alerts.notices(), [])
+
+    def test_each_re_arm_has_a_delivery_of_its_own(self):
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 30 * HOUR)
+        d._watch_quota()
+        for entry in self.quota_alerts.pending():
+            self.quota_alerts.settle(entry['key'])
+        self.clock.now += 25 * HOUR
+        d._watch_quota()
+        first, second = (envelope_fields(text) for text in Box.sent)
+        self.assertEqual(first['notice'], second['notice'])
+        self.assertEqual((first['delivery'], second['delivery']),
+                         (f'quota_exhausted:-:claude.{NOW}@activation.0',
+                          f'quota_exhausted:-:claude.{NOW}@activation.1'))
+
+    def test_an_unwritable_mark_sends_nothing_and_is_tried_again(self):
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
+        with mock.patch.object(Alerts, 'sending', side_effect=OSError('read-only')):
+            d._watch_quota()
+        self.assertEqual(Box.sent, [])
+        self.assertTrue([line for line in self.logs if 'not marked in the state_dir' in line])
         self.assertEqual(len(self.quota_alerts.notices()), 1)
         d._watch_quota()
-        self.assertEqual(len(Box.sent), 2)
+        self.assertEqual(len(Box.sent), 1)
         self.assertEqual(self.quota_alerts.notices(), [])
 
     def test_the_same_quota_has_the_same_correlation_in_every_project(self):
@@ -814,7 +920,7 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         d._watch_quota()
         self.assertEqual(Box.sent, [])
         self.assertTrue([line for line in self.logs
-                         if f'quota notice quota_exhausted:-:claude.{NOW} (activation): only '
+                         if f'quota notice quota_exhausted:-:claude.{NOW}@activation.0: only '
                             'in the log, the backend telegram' in line])
         self.assertEqual(self.quota_alerts.notices(), [])
 

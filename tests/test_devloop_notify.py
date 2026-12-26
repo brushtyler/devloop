@@ -455,6 +455,26 @@ class MailboxBackendTests(unittest.TestCase):
             'x', notice=dataclasses.replace(notice, correlation='a b')), notify.FAILED)
         self.assertEqual(FakeChannel.sent, [])
 
+    def test_the_delivery_is_a_line_before_the_correlation_only_when_set(self):
+        # #1097, R2-1: the same value in every copy of one event, never in the identity.
+        notice = notify.Notice(condition='quota_week', episode='claude.1700000000',
+                               correlation='quota/claude',
+                               delivery='quota_week:-:claude.1700000000@activation.2')
+        self.notifier().notify('vicina al limite', notice=notice)
+        head = FakeChannel.sent[0].partition('\n\n')[0].splitlines()
+        self.assertEqual(head[-2:], ['delivery: quota_week:-:claude.1700000000@activation.2',
+                                     'correlation: quota/claude'])
+        self.assertEqual(envelope_lines(FakeChannel.sent[0])[0]['notice'],
+                         'quota_week:-:claude.1700000000')
+        fresh_channel()
+        self.notifier().notify('x', notice=dataclasses.replace(notice, delivery=''),
+                               force=True)
+        self.assertNotIn('delivery', envelope_lines(FakeChannel.sent[0])[0])
+        fresh_channel()
+        self.assertEqual(self.notifier().notify(
+            'x', notice=dataclasses.replace(notice, delivery='a b')), notify.FAILED)
+        self.assertEqual(FakeChannel.sent, [])
+
     def test_tell_sends_in_the_mailbox_alone(self):
         # The rule of the notices of the conditions (#1051, #1052, #1097), in one place.
         notice = notify.Notice(condition='queue-stopped', episode='1')
@@ -967,8 +987,10 @@ class DocumentTests(unittest.TestCase):
         n = notify.Notifier(MAILBOX, None, repo='o/r', log=lambda m: None,
                             channels={'mailbox': FakeMailbox})
         fresh_channel()
-        # With a correlation (#1097), so that its optional last line is compared too.
-        n.notify('x', notice=notify.Notice(condition='c', episode='e', correlation='quota/g'))
+        # With a delivery and a correlation (#1097), so that their optional lines are compared
+        # too.
+        n.notify('x', notice=notify.Notice(condition='c', episode='e', correlation='quota/g',
+                                           delivery='c:-:e@activation.0'))
         names = [line.split(':')[0] for line in FakeChannel.sent[0].split('\n\n')[0].splitlines()]
         documented = section[section.index('devloop-notice: 1'):]
         documented = documented[:documented.index('\n\n')].splitlines()
