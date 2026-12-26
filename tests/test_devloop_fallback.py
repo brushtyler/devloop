@@ -55,7 +55,9 @@ class FakeCLI:
         if argv[-1] == '--version':
             return SimpleNamespace(returncode=0, stdout='agy 1.4.2', stderr='')
         model = argv[argv.index('--model') + 1]
-        self.calls.append((model, argv[argv.index('-p') + 1]))
+        # The prompt comes on stdin, the one line of --input-format stream-json (#1124).
+        assert '-p' not in argv, argv
+        self.calls.append((model, json.loads(kw['input'])['message']['content']))
         code, out, err = self.replies.get(model.replace('-', '_'), (0, None, ''))
         if out is None:
             out = json.dumps({'status': 'SUCCESS', 'structured_output': raw_review()})
@@ -270,7 +272,10 @@ class FallbackTurnTests(unittest.TestCase):
         return p
 
     def test_quota_on_neon_reruns_the_review_on_hydrogen(self):
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
+        # Single-model unavailability (retired model) reruns on Hydrogen in the same quota group;
+        # quota exhaustion skips same-group fallbacks (ADR 0010, section 3.3).
+        retired = RETIRED['not recognized as a known model']
+        cli = FakeCLI(gemini_4_neon_high=(1, '', retired))
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(agents.AgentRunner(tmp, 10, run=cli))
             d._do_review(self.agy_pr())
@@ -359,7 +364,8 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertNotIn(CODEX_FALLBACK, body)
 
     def test_every_model_unavailable_goes_to_a_human_with_the_models_tried(self):
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA),
+        retired = RETIRED['not recognized as a known model']
+        cli = FakeCLI(gemini_4_neon_high=(1, '', retired),
                       gemini_4_hydrogen_high=(1, '', 'HTTP 429: rate limit, giving up'))
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make(agents.AgentRunner(tmp, 10, run=cli))
@@ -370,16 +376,17 @@ class FallbackTurnTests(unittest.TestCase):
         self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
         body = self.gh.comments[-1][1]
         self.assertIn('Il passo `review` è fallito: no model of `agy` was available', body)
-        self.assertIn(f'- `{NEON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
+        self.assertIn(f'- `{NEON}`: agy exited with 1 (`not recognized as a known model`', body)
         self.assertIn(f'- `{HYDROGEN}`: agy exited with 1 (`429`', body)
         self.assertIn('Log locale:', body)
 
     def test_another_error_on_the_fallback_lists_the_models_tried(self):
+        retired = RETIRED['not recognized as a known model']
         cases = {'cli error': ((1, '', 'segmentation fault'), 'agy exited with 1'),
                  'invalid output': ((0, 'not JSON', ''), 'agy output is not JSON'),
                  'timeout': ((subprocess.TimeoutExpired('agy', 1), '', ''), 'agy timed out')}
         for name, (reply, why) in cases.items():
-            cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA), gemini_4_hydrogen_high=reply)
+            cli = FakeCLI(gemini_4_neon_high=(1, '', retired), gemini_4_hydrogen_high=reply)
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 d = self.make(agents.AgentRunner(tmp, 10, run=cli))
                 p = self.agy_pr()
@@ -390,7 +397,8 @@ class FallbackTurnTests(unittest.TestCase):
                 body = self.gh.comments[-1][1]
                 self.assertIn('Il passo `review` è fallito: the last model tried for `agy` failed',
                               body)
-                self.assertIn(f'- `{NEON}`: agy exited with 1 (`RESOURCE_EXHAUSTED`', body)
+                self.assertIn(f'- `{NEON}`: agy exited with 1 (`not recognized as a known model`',
+                              body)
                 self.assertIn(f'- `{HYDROGEN}`: {why}', body)
                 self.assertIn('Log locale:', body)
 

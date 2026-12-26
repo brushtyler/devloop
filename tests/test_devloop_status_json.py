@@ -63,7 +63,10 @@ NOTICE_TYPES = {'direction': dict, 'notify': dict, 'tracking': dict}
 # Those #1012 added: the admitted commands and the transition of the operator label; the open
 # findings of integrity are a key added to each PR (``PR_ADDED_KEYS``).
 FINAL_TYPES = {'commands': dict, 'label_transition': dict}
-TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES, **NOTICE_TYPES, **FINAL_TYPES}
+# Those #1090 added: the quota groups remembered unavailable (ADR 0010, Q10-1).
+QUOTA_GROUP_TYPES = {'unavailable_quota_groups': list}
+TOP_TYPES = {**V1_TYPES, **PARITY_TYPES, **CHOICE_TYPES, **NOTICE_TYPES, **FINAL_TYPES,
+             **QUOTA_GROUP_TYPES}
 COMMANDS_KEYS = {'test_cmd', 'module_test_cmd', 'turns'}
 TURN_KEYS = {'agent', 'mode', 'key', 'test_cmd', 'module_test_cmd'}
 TRANSITION_KEYS = {'old', 'new', 'old_exists', 'new_exists', 'state'}
@@ -91,6 +94,7 @@ BEHIND_KEYS = {'copy', 'commit', 'base_commit', 'ancestor', 'changed_files'}
 FAILED_KEYS = {'sha', 'ref', 'reason', 'step', 'at'}
 HELD_KEYS = {'pr', 'issue', 'head', 'merge', 'outside', 'uncertain', 'alerted', 'step'}
 UNAVAILABLE_KEYS = {'agent', 'model', 'since', 'until', 'reason'}
+UNAVAILABLE_GROUP_KEYS = {'group', 'since', 'until', 'reason'}
 MEASURE_KEYS = {'key', 'family', 'what', 'since', 'by', 'reason', 'until', 'until_at', 'past',
                 'condition', 'value', 'default', 'undo', 'registered', 'in_force'}
 CONDITION_KEYS = {'kind', 'number', 'state', 'note'}
@@ -173,6 +177,8 @@ class SchemaTests(StatusCase):
         self.assertEqual(data['label_transition'], {
             'old': LEGACY_NEEDS_OPERATOR, 'new': OPERATOR, 'old_exists': False,
             'new_exists': False, 'state': None})
+        # #1090: no quota group remembered unavailable.
+        self.assertEqual(data['unavailable_quota_groups'], [])
 
     def test_the_queue_and_the_next_actions(self):
         d = self.make({1: ({READY}, [added(READY, 2)]), 2: ({READY}, [added(READY, 1)])})
@@ -463,6 +469,7 @@ COVERED = (
     ('pin.failed', re.compile(r'auto-pin failed')),
     ('pin.held', re.compile(r'  (#\d+|an unknown PR) \(')),
     ('unavailable_models', re.compile(r'\S+ skips model \S+ until ')),
+    ('unavailable_quota_groups', re.compile(r'quota group \S+ unavailable until ')),
     ('measures', re.compile(r'measure \S+: ')),
     ('budget.stories', re.compile(r'budget (?!#)\S+ \(radice #')),
     ('budget.no_story', re.compile(r'budget #\d+: ')),
@@ -708,8 +715,9 @@ class ParityTests(StatusCase):
              'at': NOW, 'attempt': 1, 'alerted': True},
             {'pr': 43, 'head': 'f' * 40, 'step': 'another step', 'at': NOW, 'attempt': 1,
              'alerted': False, 'outside': True}]}), encoding='utf-8')
-        unavailability.Memory(self.state, clock=lambda: NOW).record(
-            'codex', 'gpt-x', 'quota exhausted', FAR)
+        memory = unavailability.Memory(self.state, clock=lambda: NOW)
+        memory.record('codex', 'gpt-x', 'quota exhausted', FAR)
+        memory.record_group('agy-gemini', 'RESOURCE_EXHAUSTED', FAR)
         measures.Registry(self.state, clock=lambda: NOW).add(
             'pin-auto', by='operator', reason='a test of the auto-pin', until='2099-01-01',
             what='[pin] auto = false', undo='[pin] auto = true')
@@ -755,8 +763,8 @@ class ParityTests(StatusCase):
         d = self.fixture()
         self.populate(d)
         sections, data = self.compare(d)
-        for name in ('pin.behind', 'pin.failed', 'pin.held', 'unavailable_models', 'measures',
-                     'budget.stories', 'budget.no_story'):
+        for name in ('pin.behind', 'pin.failed', 'pin.held', 'unavailable_models',
+                     'unavailable_quota_groups', 'measures', 'budget.stories', 'budget.no_story'):
             self.assertTrue(sections[name], name)  # the fixture shows every section
         self.assertEqual(data['diagnostics'], [])
         v1_reader(self, data)
@@ -791,6 +799,14 @@ class ParityTests(StatusCase):
         self.assertEqual(line, f'{model["agent"]} skips model {model["model"]} until '
                                f'{model["until"]} (unavailable since {model["since"]}: '
                                f'{model["reason"]})')
+        # The quota groups unavailable (#1090).
+        [line], [group] = sections['unavailable_quota_groups'], data['unavailable_quota_groups']
+        self.assertEqual(set(group), UNAVAILABLE_GROUP_KEYS)
+        self.assertEqual(group, {'group': 'agy-gemini', 'since': unavailability.iso(NOW),
+                                 'until': unavailability.iso(FAR),
+                                 'reason': 'RESOURCE_EXHAUSTED'})
+        self.assertEqual(line, f'quota group {group["group"]} unavailable until {group["until"]} '
+                               f'(since {group["since"]}: {group["reason"]})')
         # The measures: one by hand, one with an end devloop verifies, the raise of a cap.
         found = {m['key']: m for m in data['measures']}
         self.assertEqual(set(found), {'pin-auto', 'pin-check', 'pin-done',
@@ -872,9 +888,26 @@ class ParityTests(StatusCase):
         self.assertEqual({name: sections[name] for name, _ in COVERED},
                          {name: [] for name, _ in COVERED})
         self.assertEqual(data['pin'], {'behind': None, 'failed': None, 'held': []})
-        self.assertEqual((data['unavailable_models'], data['measures'], data['diagnostics']),
-                         ([], [], []))
+        self.assertEqual((data['unavailable_models'], data['unavailable_quota_groups'],
+                          data['measures'], data['diagnostics']), ([], [], [], []))
         self.assertEqual(data['budget'], {'enabled': False, 'stories': [], 'no_story': []})
+
+    def test_only_a_quota_group_unavailable_leaves_unavailable_models_empty(self):
+        self.cfg = CFG
+        d = self.make()
+        self.pinner(d)
+        unavailability.Memory(self.state, clock=lambda: NOW).record_group(
+            'agy-gemini', 'RESOURCE_EXHAUSTED', FAR)
+        sections, data = self.compare(d)
+        self.assertEqual(data['unavailable_models'], [])
+        self.assertEqual(sections['unavailable_models'], [])
+        self.assertEqual(data['unavailable_quota_groups'], [
+            {'group': 'agy-gemini', 'since': unavailability.iso(NOW),
+             'until': unavailability.iso(FAR), 'reason': 'RESOURCE_EXHAUSTED'}])
+        self.assertEqual(sections['unavailable_quota_groups'], [
+            f'quota group agy-gemini unavailable until {unavailability.iso(FAR)} '
+            f'(since {unavailability.iso(NOW)}: RESOURCE_EXHAUSTED)'])
+        v1_reader(self, data)
 
     def test_the_parts_not_read_are_diagnostics(self):
         d = self.fixture()
@@ -1531,14 +1564,15 @@ class CompatibilityTests(StatusCase):
         self.assertEqual(data['schema_version'], statusjson.SCHEMA_VERSION)
         self.assertEqual(statusjson.KEYS[:len(V1_TYPES)], tuple(V1_TYPES))
         self.assertTrue(data['queue'] and data['escalations'] and data['next'])
-        # #1002 adds after the keys of #998, and #1005 after those of #1002: each keeps its
-        # place and its type.
+        # #1002 adds after the keys of #998, #1005 after those of #1002, #1012 after those of
+        # #1005, and #1090 after those of #1012: each keeps its place and its type.
         self.assertEqual(statusjson.KEYS,
                          (*V1_TYPES, *PARITY_TYPES, *CHOICE_TYPES, *NOTICE_TYPES,
-                          *FINAL_TYPES))
+                          *FINAL_TYPES, *QUOTA_GROUP_TYPES))
         self.assertEqual({k: type(data[k]) for k in PARITY_TYPES}, PARITY_TYPES)
         self.assertEqual({k: type(data[k]) for k in CHOICE_TYPES}, CHOICE_TYPES)
         self.assertEqual({k: type(data[k]) for k in FINAL_TYPES}, FINAL_TYPES)
+        self.assertEqual({k: type(data[k]) for k in QUOTA_GROUP_TYPES}, QUOTA_GROUP_TYPES)
 
     def test_a_reader_of_v1_reads_the_object_with_every_new_field(self):
         # #1005: the fields of the direction, the notices and the tracking issues, all filled.
@@ -1650,7 +1684,9 @@ class EscalationContractTests(unittest.TestCase):
                     *TRACKING_KEYS, *TRACKING_ISSUE_KEYS, tracking.TRACKING_ACTIVE,
                     # #1012.
                     *COMMANDS_KEYS, *TURN_KEYS, *TRANSITION_KEYS, *INTEGRITY_KEYS,
-                    *PR_ADDED_KEYS, *statusjson.TRANSITION_STATES):
+                    *PR_ADDED_KEYS, *statusjson.TRANSITION_STATES,
+                    # #1090.
+                    *UNAVAILABLE_GROUP_KEYS):
             self.assertIn(f'`{key}`', text, key)
 
 

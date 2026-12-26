@@ -1281,7 +1281,10 @@ Once the keys are renamed, claude can join the reviewer pool as its third review
 With `[review_policy] provider_quorum = true`, off by default, every agent declares its
 `provider`; a reviewer must differ by tuple from everyone who wrote the PR, at least one
 reviewer of the round is of another provider, a reviewer never falls back on a model of an
-author's provider, and a new round skips a reviewer whose models are all remembered unavailable.
+author's provider, and a new round skips a reviewer whose models are all remembered unavailable
+(a reviewer whose quota group is remembered exhausted is skipped at a new round even without
+`provider_quorum` or `fallback_models`, never mid-round and never dropping an owner of an open
+finding: ADR 0010, section 3.3, #1090).
 See
 [Reviewers by provider and the third reviewer](reference.md#reviewers-by-provider-and-the-third-reviewer).
 With `[review_policy] fallback_provider_ban = true` (#410, ADR 0005, P5-6), off by default and
@@ -2204,7 +2207,7 @@ next to the review; one for the trust policy gets none (#434, see
 
 | Class | When | Critical |
 |---|---|---|
-| `tool_failure` | The agent or its model produced no result: a crash, a timeout, a stall with `agent_stall_action = "abort"`, no model available, a denied permission, a [refusal of the provider](reference.md#fallback-models) for the turn's content (named, never remembered as an unavailable model, #777), a block for [background work still running](reference.md#no-background-work-in-a-turn), an agent that [could not start](protocol.md#failed-agent-turns) even after its retry (also in a sync with conflicts on sensitive paths), a turn of agy whose prompt is longer than one argument may be (`not started: its prompt is <n> bytes`, #1122; the prompt from standard input follows in #1124) | No |
+| `tool_failure` | The agent or its model produced no result: a crash, a timeout, a stall with `agent_stall_action = "abort"`, no model available, a denied permission, a [refusal of the provider](reference.md#fallback-models) for the turn's content (named, never remembered as an unavailable model, #777), a block for [background work still running](reference.md#no-background-work-in-a-turn), an agent that [could not start](protocol.md#failed-agent-turns) even after its retry (also in a sync with conflicts on sensitive paths), a turn whose command would get a prompt longer than one argument may be (`not started: its prompt is <n> bytes`, #1122; since #1124 agy too reads its prompt from standard input, so no CLI devloop runs gets there) | No |
 | `preflight_default` | A failed [readiness check](#readiness-check-before-implementation) whose gaps are all `default_available`, with no split | No |
 | `sync_failed` | A [sync](protocol.md#conflicts-with-main) that failed, with no file in conflict under a sensitive path (`sensitive_paths`) or `operator_only_paths`; one whose agent could not start is a `tool_failure` | No |
 | `push_failed` | The push of the branch of an implementation, a fix or a sync that failed twice for a [transient error of GitHub](#transient-errors-of-the-push) (a 5xx answer, a connection lost): the commits of the turn are kept for a retry | No |
@@ -3667,6 +3670,15 @@ possible, but it is not the channel of these notices.
   file that does not parse), the devloop command of the host runs the direct write of the
   watchdog, as the watchdog, once per notice. With Telegram, or without `[notify]`, the watchdog
   writes the notice itself, as before.
+- **The key shared with the supervisor** (#1120). A message of the supervisor about a block that
+  devloop also tells (an escalation to the operator, a step on the host that holds the auto-pin,
+  the stopped queue, the cap of its authorizations, the blocked backlog) goes with `devloop
+  notify --condition`: devloop sends it with the envelope and the key of the open episode of
+  that block in its own state, so that the control plane groups it with devloop's notice in one
+  item; the episode is the start of the block, never the time of the message, and a reopening
+  keeps its own key and event. Without an open episode or without the mailbox nothing is sent,
+  and the supervisor writes its free message in `to-operator/` as before
+  ([reference](reference.md#notify)).
 
 The channel is set up on the host, with the loop stopped (`ops/host/migrate.md`, "Gli avvisi
 nella casella con devloop notify (#1050)"): the root copies and the rule of sudo first, then, on the
@@ -3744,7 +3756,10 @@ backend `telegram` a reminder is only a line in the log, as without `[notify]`.
   it one activation, with what waits and since when, the action that unblocks it and who can
   take it (the operator), and the issue or the PR; the age that grows alone never sends it
   again. The end of an episode that was notified sends one resolution, a distinct event; an
-  episode that ends below the threshold sends nothing. A new episode on the same issue or PR,
+  episode that ends below the threshold sends nothing, unless the supervisor told it under its
+  key (#1120, `devloop notify --condition`): then its end sends the resolution, and the next
+  episode on the same issue or PR is a reopening, while the reminder keeps its threshold. A
+  new episode on the same issue or PR,
   after a resolution, is a reopening, sent past the threshold as an activation. An escalation
   whose label is removed and added again between two ticks, or while devloop is stopped, is a
   new episode too: devloop reads the label events again for the issues and the PRs that GitHub
@@ -3793,7 +3808,7 @@ on the host. Telegram takes the details of the host, never a secret nor a vulner
 devloop="python3 -m devloop --project-config .devloop/project.toml --local-config .devloop/config.local.toml"
 $devloop setup            # create the agent:* labels, the priority:* labels, the review level labels (reviews:0 only when level 0 is on) and the impl:<kind> and rev:<kind> labels of the admitted agents (see Choose who works on an issue or a PR)
 $devloop status           # running action, devloop PRs (with rounds counted on max_review_rounds, merge state and conflicts), ready issues in start order with their priority, planned actions; with [budget] on, the budget of the stories in progress; a pinned copy behind origin/main in the files of the installation; the operator's direction in force; the channel of the notices and operator_mentions; the label tracking:attiva of the tracking issues in use (see Tracking issues in use); an agent that does not admit test_cmd or prompts.module_test_cmd (reference, "Test commands of the agents"); the missing labels of the admitted agents and the open issues and PRs whose choice names an agent no longer configured (reference, "The labels of the agents")
-$devloop status --json    # the same reading as one JSON object of schema v1 on stdout, the diagnostics on stderr, for the control plane; with the pin, the models unavailable, the temporary measures with the raised caps, the budget, the runtime defaults, the choices of the agents, the direction, the channel of the notices, the label of the tracking issues, the test commands the agents admit, the transition of the operator label and the open integrity findings of each PR too: every section of the text has its field (reference, "devloop status --json")
+$devloop status --json    # the same reading as one JSON object of schema v1 on stdout, the diagnostics on stderr, for the control plane; with the pin, the models and quota groups unavailable, the temporary measures with the raised caps, the budget, the runtime defaults, the choices of the agents, the direction, the channel of the notices, the label of the tracking issues, the test commands the agents admit, the transition of the operator label and the open integrity findings of each PR too: every section of the text has its field (reference, "devloop status --json")
 $devloop apps             # check the GitHub App of each actor, on the project's repo and with its key_dir
 $devloop tick --dry-run   # print the ready issues in start order and the plan, change nothing (no lock: it runs beside a dispatcher)
 $devloop tick             # run one round
@@ -3805,7 +3820,7 @@ $devloop watch --timeout 3600  # wait for the next change on GitHub, for the sup
 $devloop pin origin/main  # pin a commit of origin, after its smoke test (see Run from a pinned installation)
 $devloop report --day 2026-11-16  # print the summary of a UTC day from devloop's records (default: today; --publish: on [report] issue, see Daily summary)
 $devloop direction        # print the operator's direction in force, from [direction] issue (see Project direction)
-$devloop fallback reset agy-reviewer  # forget the models agy-reviewer remembers unavailable (see Memory of unavailable models)
+$devloop fallback reset agy-reviewer  # forget the models agy-reviewer remembers unavailable and the quota groups of its chain (or --group <name> for one quota group; see Memory of unavailable models)
 $devloop token claude -- gh pr comment 70 --body-file reply.md  # run a command as an agent's app of the project (see GitHub identities; scripts/agent-token.py calls it)
 $devloop clone /path/of/the/clone  # the first clone of the managed repository, private too, with a token of the dispatcher's app limited to contents=read; it reads only repo and [apps] of the overlay (reference, "Clone and fetch of the managed repository")
 $devloop fetch --check    # reach the base branch of the managed repository with the dispatcher's token, writing nothing; without --check, its fetch as the loop makes it (reference, "Clone and fetch of the managed repository")
@@ -4229,6 +4244,11 @@ lowered during the stop and never set beyond a turn's limit plus those 600 secon
 running at the signal nothing is asked, and `TimeoutStopSec` alone applies, as an extension never
 shortens it. The log of the loop says
 `stop: the stop timeout of the service extended by N seconds …` once for each new bound.
+The local tests of an action running at the signal are not interrupted either (#1119): they run
+in a session of their own, the log says `waiting for <action> #N to end`, and their outcome, a
+pass or a real failure with its tests, is recorded as without the stop, with no signal in its
+measures; the `SIGINT` of a terminal to `devloop run` does not reach them. The fixture of
+`tests/test_devloop_stop_extend.py` checks it with a selection really running.
 Without `NotifyAccess` (a unit installed before #978, or `devloop run` outside a service) the
 log says `stop: no NOTIFY_SOCKET …` and the stop is bound by `TimeoutStopSec` as before: the unit
 is updated with `ops/host/migrate.md`, "L'arresto del servizio e i turni in corso (#978)".

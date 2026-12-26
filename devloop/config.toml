@@ -565,27 +565,37 @@ model_label = "Gemini 4 Neon"
 # at two levels is one model for the findings-only reviewer, two tuples for the other checks.
 # An id that ends with no level, without `effort`, keeps its name at agy's own level, unknown
 # to devloop. A fallback takes the same two forms, never the agent's `effort`.
-# Each model has a budget of its own: when a turn fails because the model is unavailable (quota
-# or budget exhausted, model not available, rate limit, model retired or unknown to agy), the
-# same turn runs again on the next fallback model, each at most once per action (issue #121). A
-# fallback never reasons below high. Its `provider`
-# (issue #409) is its own, never the agent's: required, as the agent's, only with
-# review_policy.provider_quorum or review_policy.fallback_provider_ban (#410). What counts as
-# unavailable: `unavailable_patterns` (default "RESOURCE_EXHAUSTED", "quota", "429",
-# "model .* not available", "invalid model selection", "not recognized as a known model") in the
-# error messages of a failed turn, never in the output of the agent's commands (#777), each as a
-# delimited word or code (#443), or an exit code in `unavailable_exit_codes` (default none). An
-# output with only `(code 400)` never counts, not even with a listed exit code. An error message
-# matching `refusal_patterns` (default "content was flagged", codex's safety filter) is a
-# refusal of the provider, never unavailability: a `tool_failure` that names it (#777).
+# Each model belongs to a quota group (ADR 0010, section 3.1; optional `quota_group` on the
+# agent and on each entry of `fallback_models`; defaults: `claude` for claude, `codex` for
+# codex, `agy-gemini` for agy `gemini-*`, `agy-claude-gpt` for agy `claude-*` and `gpt-*`;
+# anything else is a group of its own). When a turn fails because its model is unavailable
+# (quota or budget exhausted, model not available, rate limit, model retired or unknown, 404),
+# the same turn runs again on the next admissible fallback model, each at most once per action
+# (issue #121). A fallback never reasons below high. Its `provider` (issue #409) and
+# `quota_group` are its own, never the agent's: `provider` is required, as the agent's, only
+# with review_policy.provider_quorum or review_policy.fallback_provider_ban (#410). What counts
+# as unavailable: `unavailable_patterns` (default "RESOURCE_EXHAUSTED", "quota", "429",
+# "model .* not available", "invalid model selection", "not recognized as a known model", "404")
+# or `Resets in <duration>` in the error messages of a failed turn, never in the output of the
+# agent's commands (#777), each as a delimited word or code (#443), or an exit code in
+# `unavailable_exit_codes` (default none). `quota_patterns` (default "RESOURCE_EXHAUSTED",
+# "quota", "429") plus `Resets in <duration>` separate quota exhaustion (which skips every model
+# of the same quota group, across every agent sharing it) from single-model unavailability
+# (retired or unknown model, 404, which remembers only that model so same-group fallbacks still
+# apply). An output with only `(code 400)` never counts, not even with a listed exit code. An
+# error message matching `refusal_patterns` (default "content was flagged", codex's safety
+# filter) is a refusal of the provider, never unavailability: a `tool_failure` that names it
+# (#777).
 fallback_models = [
     { model = "gemini-4-hydrogen-high", model_label = "Gemini 4 Hydrogen", provider = "google" },
 ]
-# A model found unavailable is remembered in <state_dir>/model-unavailability.json, and the
-# next turns start from the first model of the chain not remembered (issue #151): until the
-# reset the error announces ("Resets in 152h4m35s"), else for fallback_memory_seconds (default
-# 3600). `devloop fallback reset agy-reviewer` forgets it. Without fallback_models nothing is
-# remembered.
+# A model or quota group found unavailable is remembered in
+# <state_dir>/model-unavailability.json, and the next turns start from the first model of the
+# chain not remembered (issues #151, #1090): until the reset the error announces ("Resets in
+# 152h4m35s"), else for fallback_memory_seconds (default 3600). Group unavailability holds for
+# every agent, even without fallback_models, and skips unavailable reviewers at the next round.
+# `devloop fallback reset agy-reviewer` forgets the agent's models and its chain's quota groups;
+# `devloop fallback reset --group agy-gemini` forgets one quota group by name.
 # fallback_memory_seconds = 3600
 # A model that a turn's denied permission stops twice (the retry included) is left for the next
 # model of the chain, and remembered the same way for denied_cooldown_hours (default 6, issue

@@ -329,7 +329,8 @@ no longer configured, the first of the pool takes over, but never the agent that
 PR: without an independent reviewer, or if the PR's implementer is no longer configured, the PR
 goes to `agent:needs-operator`. The level-2 pair always comes from the current pool.
 
-Agents run headless: `claude -p`, `codex exec`, `agy -p`, with the schema in
+Agents run headless: `claude -p`, `codex exec`, `agy --input-format stream-json`, each with
+its prompt on standard input and with the schema in
 [`devloop/schemas/`](../../devloop/schemas/). Implementers edit only their worktree; the
 dispatcher process does every commit, push and GitHub write, with the identity of the actor
 it acts for.
@@ -387,6 +388,7 @@ devloop notify --test                      # whatever the interval; exit 1 also 
 devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
 devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
+devloop notify --condition C [--issue N | --pr N] "<message>"  # under the key of devloop's episode (#1120); exit 3: no key shared, nothing sent
 ```
 
 A key has letters, digits and `_ . : @ / -`, at most 100 characters; without `--key` it is the
@@ -406,6 +408,32 @@ class, never with its text, which may hold the URL and so the token. The keys de
 episodes are in `operator-waits.json` of the state_dir; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
+
+**The key shared with the supervisor** (#1120, `sharednotice`). The control plane groups the
+envelopes by host, project and key, so a message of the supervisor about a block that devloop
+also tells takes devloop's key: `devloop notify --condition C "<message>"`, with `C` one of
+`operator-escalation` (with `--issue N` or `--pr N`), `host-step-pending` (with `--pr N`),
+`queue-stopped`, `authorization-cap` and `queue-blocked` (with neither). devloop reads the open
+episode of that condition, and of that issue or PR, from its own state, the authoritative source,
+and never writes it: `operator-waits.json` for the first two (the episode the dispatcher records
+at the first tick that sees the label or the hold, a reopening when it marked it so),
+`queue-notices.json` for the others (the open episode, with its event; a state written before
+#1120 counts as an activation, and an episode of the cap or of the blocked backlog that does not
+say whether its notice went counts as held back). A wait of the operator told this way, maybe
+before the threshold of the reminder, is recorded in `operator-waits-told.json` of the state_dir,
+which the dispatcher reads at each tick: the end of that episode sends its resolution, and the
+next one on the same issue or PR is a reopening; the reminder keeps its threshold. The read of
+the episode, the send and the record hold `operator-waits-told.lock` of the state_dir, which the
+tick of these reminders holds too, from its read of the record to its save: an end of the block
+seen meanwhile waits for the record, and is never dropped as untold. The message
+goes with the `Notice` of the dispatcher for that episode and event, so with its key and its
+metadata, and with the deduplication of every notice (the same key and event once per
+interval); the time of the send is never the episode. An episode whose own notice a daily limit
+of devloop held back (the cap of the authorizations, the same blocked backlog the same UTC day)
+sends nothing, with exit code 0 and a line in the log.
+Without an open episode, with a backend other than `mailbox` or without `[notify]`, nothing is
+sent and the exit code is **3**: the supervisor uses its free path, `mailbox.sh send --to
+operator`, as before. `--condition` takes a message and neither `--key` nor `--require-channel`.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
 `sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
@@ -2364,7 +2392,7 @@ the readiness check, and the period of recording only (D8).
 
 ### agy permissions
 
-In headless mode (`agy -p`) agy cannot ask for a permission: a denied tool ends the session with
+In headless mode (`agy --input-format stream-json`, as `agy -p`) agy cannot ask for a permission: a denied tool ends the session with
 exit 0, no output and `jetski: no output produced …` on stderr (#122). devloop therefore gives
 each agy turn its minimal permissions, and treats a stop without output as a failure.
 
@@ -2402,20 +2430,25 @@ each agy turn its minimal permissions, and treats a stop without output as a fai
   final newline may be missing), or cannot be read. The message names the extra entries, or
   the size and a SHA-256 prefix of the changed wrapper, never its content. Without an agent
   user there is no check.
-- **The prompt is one argument** (#1122). agy gets the prompt of the turn as an argument
-  (`agy -p <prompt>`), not from standard input as claude and codex do, and Linux refuses a single
-  argument longer than `MAX_ARG_STRLEN` (32 pages, 128 KiB with pages of 4 KiB, its final NUL
-  included): the start would fail with `Argument list too long`, again at each retry. devloop
-  refuses such a turn before it starts (`<agent> not started: its prompt is <n> bytes, and agy
-  takes it as one argument, which the kernel accepts up to <limit> bytes (MAX_ARG_STRLEN)…`,
-  `agents.PromptTooLarge`), a `tool_failure` as any agent that [could not
-  start](protocol.md#failed-agent-turns), also in a sync; the prompt stays in the logs of the
-  turn. The output of the tests in the prompt of a fix has its own limits (see
-  [Local tests](#local-tests)), so that it does not get there. This is the behaviour that
-  remains: a prompt of agy over the limit does not start, and the error says so. Passing the
-  prompt to agy from standard input (`--input-format stream-json`, which agy 1.5.13 declares),
-  which would lift the limit, is out of the scope of #1122 and follows in #1124, after its
-  format is verified on the real CLI.
+- **The prompt comes from standard input** (#1124). agy reads the prompt of the turn from
+  standard input, as claude and codex do, not as an argument: `agy --input-format stream-json
+  --output-format stream-json …`, without `-p`, gets one line of JSON, `{"event": "user",
+  "message": {"content": "<prompt>"}}` (`agents.agy_input`, ASCII, so no character of the prompt
+  splits the line), the format the documentation of Antigravity CLI gives for [prompts streamed
+  from stdin](https://antigravity.google/docs/cli/headless/#stream-prompts-from-stdin). The kind
+  of the line is in `event`, not in `type`: agy 1.5.13 ends with code 1 and an `ERROR` result,
+  the field `event` missing, on a line with `type` instead, the one #1124 first sent (#1135). devloop
+  closes standard input after that line, and agy ends after the `result` of that one turn,
+  which devloop reads as before (`agy_envelope`). A prompt longer than `MAX_ARG_STRLEN` (32
+  pages, 128 KiB with pages of 4 KiB), which Linux refuses as a single argument, starts and
+  arrives whole. Before, agy got it as an argument (`agy -p <prompt>`), and #1122 refused such a
+  turn before it started; that check stays for a command that would get its prompt as an
+  argument (`<agent> not started: its prompt is <n> bytes, and agy takes it as one argument,
+  which the kernel accepts up to <limit> bytes (MAX_ARG_STRLEN)…`, `agents.PromptTooLarge`, a
+  `tool_failure` as any agent that [could not start](protocol.md#failed-agent-turns)), but no
+  CLI devloop runs gets one now. The output of the tests in the prompt of a fix keeps its own
+  limits (see [Local tests](#local-tests)). The authenticated check of this input on the real
+  CLI is a step on the host ([ops/host/migrate.md](../../ops/host/migrate.md#il-prompt-di-agy-da-stdin-1124)).
 - **Files.** Reads and edits stay inside the turn's working directory, which agy enforces
   without rules; `read_file(...)` rules are not used, since they did not restrict reads in the
   tests on agy 1.5.9.
@@ -2586,8 +2619,7 @@ their permissions is the operator's choice.
 ### Fallback models
 
 An agent may list `fallback_models`, in order, for when its model is unavailable (#121). agy runs
-on `gemini-4-neon-high`, which has a budget of its own, and falls back to
-`gemini-4-hydrogen-high`:
+on `gemini-4-neon-high` and falls back to `gemini-4-hydrogen-high`:
 
 ```toml
 [agents.agy-reviewer]
@@ -2599,22 +2631,43 @@ fallback_models = [
 ```
 
 - **Schema.** Each entry has `model`, `model_label` and optionally `effort`, which otherwise is
-  the agent's, and `provider`, never the agent's
-  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409). For agy an
+  the agent's, `provider`, never the agent's
+  ([Reviewers by provider](#reviewers-by-provider-and-the-third-reviewer), #409), and `quota_group`,
+  also never the agent's (ADR 0010, section 3.1, #1090). For agy an
   entry takes the agent's two forms, the id or the name with its own `effort`
   (`{ model = "gemini-4-hydrogen", effort = "high", … }` is the entry above), never the agent's
   `effort`: an id that ends with no level, without `effort`, runs at agy's own level (#763). A
   fallback reasons at `high`, `xhigh` or `max`: any other level, in `effort` or at the end of an
   agy id (`-minimal`, `-low`, `-medium`), stops devloop at startup, as does a model listed twice
-  or equal to the agent's own. The list is optional: an agent without it
-  behaves as before.
+  or equal to the agent's own. The list is optional: an agent without it still participates in
+  quota-group memory (below).
+- **Quota groups** (ADR 0010, section 3.1, #1090). Every configured model (primary and fallbacks)
+  belongs to a quota group: declared with optional `quota_group` (read lowercase, non-empty; also
+  allowed in the local overlay), else derived from `kind` and the model name prefix (`claude` for
+  every `claude` model, `codex` for every `codex` model, `agy-gemini` for agy `gemini-*`,
+  `agy-claude-gpt` for agy `claude-*` and `gpt-*`). The group is shared across every agent key of
+  the same `kind` (for example `claude-implementer` and `claude-reviewer`); a key using another
+  account declares a different `quota_group`. A model that neither declares `quota_group` nor
+  matches the table is a group of its own, logged at startup (`quota_group: <agent>: model <model>
+  has no declared or default quota_group`). At the start of `tick` and `run`, if every fallback of
+  an agent shares the quota group of its primary model (as `agy-reviewer` with Neon and Hydrogen
+  both in `agy-gemini`), devloop warns in the log and once on `[run].alert_issue`
+  (`quota-groups-alerted.json` in `state_dir`, cleared once fixed): a warning only, since those
+  fallbacks still cover a retired model.
 - **When.** Only when the turn failed because the model is unavailable: the CLI exited with a
   non-zero code, or its JSON envelope is explicitly an error (claude `is_error`, agy `status`
   other than `SUCCESS`), and its error messages match one of `unavailable_patterns`
   (regular expressions, case-insensitive; default `RESOURCE_EXHAUSTED`, `quota`, `429`,
-  `model .* not available`, and agy's errors for a model it does not know, retired or never
-  there, `invalid model selection` and `not recognized as a known model`, #763), or the exit
-  code is in `unavailable_exit_codes` (default none).
+  `model .* not available`, agy's errors for a model it does not know, retired or never
+  there, `invalid model selection` and `not recognized as a known model`, #763, and `404`, #1090)
+  or `Resets in <duration>`, or the exit code is in `unavailable_exit_codes` (default none).
+  `quota_patterns` (same syntax, optional in `[agents.<key>]` and the overlay; default
+  `RESOURCE_EXHAUSTED`, `quota`, `429`) plus `Resets in <duration>` distinguish **quota
+  exhaustion** from **single-model unavailability** (ADR 0010, section 3.2): an unavailability
+  matched by none of them (a retired or unknown model, `404`, a listed exit code without a quota
+  pattern) counts as single-model unavailability, so same-group fallbacks remain valid; quota
+  exhaustion skips every model of the same quota group without invoking the CLI, moving directly
+  to the first fallback of another group or failing immediately with `ModelsUnavailable`.
   The error messages are only what the CLI writes as its errors, never the output of the
   commands the agent ran nor the model's answer, which hold the project's text (#777): for codex
   the `message` of its `error` events and the `error.message` of its `turn.failed` events, for
@@ -2677,42 +2730,59 @@ fallback_models = [
 
 #### Memory of unavailable models
 
-A model found unavailable stays unavailable for a while: a quota announces when it resets,
-sometimes days later. So that each turn does not try it again first, devloop remembers it (#151):
+A model or quota group found unavailable stays unavailable for a while: a quota announces when it
+resets, sometimes days later. So that each turn does not try it again first, devloop remembers it
+(#151, #1090, ADR 0010, section 3.3):
 
-- **What.** When a turn of an agent with `fallback_models` fails because its model is
-  unavailable, devloop records the pair (agent key, model) in
-  `<state_dir>/model-unavailability.json` of the main checkout, with the time, the reason and
-  the time the model is expected back. The record is per agent: two agents with the same model
-  have records of their own. It survives a restart of the dispatcher.
+- **What.** `<state_dir>/model-unavailability.json` of the main checkout stores both per-model
+  records `(agent key, model)` and quota-group records (`groups`), in schema version 2 under the
+  same exclusive lock (`model-unavailability.lock`). Files written by the previous version
+  (without `version` or `groups`) are read as per-model records with no groups. Each record keeps
+  the time (`since`), the reason and the time it is expected back (`until`).
+  - **Quota exhaustion** records the model's quota group for **every agent**, even without
+    `fallback_models` (for example `claude-implementer` exhausting `claude` blocks
+    `claude-reviewer` too, unless it declares another `quota_group`). A model with neither a
+    declared nor a default quota group is remembered as a per-model record (when the agent has
+    `fallback_models`).
+  - **Single-model unavailability** (retired or unknown model, `404`, or an agy permission denied
+    twice) records only `(agent key, model)` for agents with `fallback_models`: other models of
+    the same quota group remain usable.
+  Records survive a restart of the dispatcher.
 - **Until when.** If the text of the error contains `Resets in <duration>`, the duration being
   whole hours, minutes and seconds, in this order, each optional and at least one present
-  (`152h4m35s`, `4m`, `30s`), the model is skipped until the time the error was detected plus
-  that duration. Any other format counts as no indication: the model is skipped for
+  (`152h4m35s`, `4m`, `30s`), the model or group is skipped until the time the error was detected
+  plus that duration. Any other format counts as no indication: it is skipped for
   `fallback_memory_seconds` of the agent (default 3600, at least 1). An agy empty run (#222)
   is never recorded: it may be transient. An agy model denied a permission twice in one turn,
   when the turn moves on to the next model (#319, [agy permissions](#agy-permissions)), is
   recorded for `denied_cooldown_hours` (default 6).
-- **During.** A turn of that agent skips a remembered model without running it and starts from
-  the first model of the chain that is not remembered, configured model or fallback alike. The
-  tick log says so (`<agent>: model <model> skipped: unavailable until <time> (<reason>)`), the
-  `pr`, `review`, `fix` or `sync` marker of the turn lists it in `skipped_models` with the
-  reason and the time (informative only: no receipt, independence check or approval reads
-  it), the comment of a failure lists it among the models tried, and `devloop status` shows
-  each remembered model with its time and reason. When every model of the chain is
+- **During.** A turn skips a remembered model or quota group without running the CLI and starts
+  from the first model of the chain that is not remembered, configured model or fallback alike.
+  The tick log says so (`<agent>: model <model> skipped: quota group <group> unavailable until
+  <time> (<reason>)` or `<agent>: model <model> skipped: unavailable until <time> (<reason>)`),
+  the `pr`, `review`, `fix` or `sync` marker of the turn lists it in `skipped_models` with the
+  reason and the time (informative only: no receipt, independence check or approval reads it),
+  the comment of a failure lists it among the models tried, and `devloop status` (and
+  `devloop status --json`, in `unavailable_models` and `unavailable_quota_groups`) shows each
+  remembered model and quota group with its time and reason. When every model of the chain is
   remembered, the turn runs no CLI: it fails as when no model is available, and the comment
   lists each model with its reason and the time it is expected back.
 - **After.** Once that time has passed, the model is tried again. A new failure records it
-  again, with a new time; a turn that succeeds on it forgets it.
-- **Reset.** `devloop fallback reset <agent>` forgets every model remembered for that agent,
-  and only those: its next turn starts from the configured model.
-- **Keys by role** (#407). At the start of `tick` and `run`, the records of a key before the
-  migration (`claude`, `codex`, `agy`) that is no longer configured move to the keys that name
-  that agent with a role (`claude-implementer`, `claude-reviewer`), each with all of them; of two
-  records of the same model the later time stays. The log says so once
+  again, with a new time; a turn that succeeds on it forgets the model and any expired record of
+  its quota group (an unexpired quota-group record written concurrently by another turn is kept
+  until its reset).
+- **Reset.** `devloop fallback reset <agent>` forgets every model remembered for that agent and
+  every quota group of its chain; `devloop fallback reset --group <name>` forgets one quota group
+  by name without removing per-model records.
+- **Keys by role** (#407). At the start of `tick` and `run`, the per-model records of a key
+  before the migration (`claude`, `codex`, `agy`) that is no longer configured move to the keys
+  that name that agent with a role (`claude-implementer`, `claude-reviewer`), each with all of
+  them; of two records of the same model the later time stays. Quota-group records are already
+  keyed by group and stay as they are. The log says so once
   ([The implementer app and the keys by role](#the-implementer-app-and-the-keys-by-role)).
-- **Without fallback models** nothing is recorded and nothing is skipped: the agent behaves as
-  before.
+- **Without fallback models** per-model records are not stored or read, while quota-group memory
+  applies to every agent: an agent without `fallback_models` records its exhausted quota group
+  and is skipped while that group is remembered unavailable.
 
 ```toml
 [agents.agy-reviewer]
@@ -4444,6 +4514,7 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `tracking` | the label of the tracking issues in use (#1005): `label`, `label_exists`, `issues` and `not_configured`, below |
 | `commands` | the test commands the turns of each agent admit (#697, #1012): `test_cmd`, `module_test_cmd` and `turns`, below |
 | `label_transition` | the rename of `agent:needs-operator` from its name before #248 (#1012): `old`, `new`, `old_exists`, `new_exists` and `state`, below |
+| `unavailable_quota_groups` | the quota groups remembered unavailable until their time ([Memory of unavailable models](#memory-of-unavailable-models), #1090): `group`, `since`, `until` and `reason` |
 
 - An action: `state` (`running`, `stalled`, or `interrupted` when no live dispatcher holds the
   lock), `kind`, `number`, `agent`, `fallback_model`, `started_at`, and `stalled_since` and
@@ -4602,7 +4673,8 @@ under the same checks. #1012 added `commands` and `label_transition`, the key
 `integrity_findings` of each PR and one code of diagnostic, with only added keys, and
 completed the comparison: in each fixture of the test, every line of the text of `devloop
 status`, those of the sections of v1 too, belongs to a section whose lines are as many as the
-elements of its field in the JSON.
+elements of its field in the JSON. #1090 added `unavailable_quota_groups` to v1, with only added
+keys and leaving `unavailable_models` unchanged, under the same checks.
 
 ### Escalation classes as a contract
 
@@ -5306,8 +5378,11 @@ claude becomes the third reviewer of the pool, as a reserve. **Off by default** 
     another tuple than the implementer's models.
 - **Unavailable reviewer.** When a **new round** chooses its reviewers, a reviewer whose whole
   chain is remembered unavailable ([Memory of unavailable models](#memory-of-unavailable-models):
-  only an agent with fallback models) is skipped, and the next valid one of the pool takes its
-  place. It is never skipped when it owns an open finding of the PR, which only it may close in
+  by quota group for every agent, even without `fallback_models`, at every configuration with or
+  without `provider_quorum`, ADR 0010, section 3.3, #1090; and by per-model memory with
+  `provider_quorum` for agents with `fallback_models`) is skipped, and the next valid one of the
+  pool takes its place, respecting quorum, independence and roles (`choice.check`). It is never
+  skipped when it owns an open finding of the PR, which only it may close in
   a later review: the groups that keep the owners of the open findings come first. When every
   valid group has an unavailable reviewer, the first is kept and its turn fails as
   `tool_failure`, as before. A reviewer is never replaced in the middle of a round: until the

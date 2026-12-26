@@ -46,7 +46,9 @@ overlay only; the ``notify.escalation_hours`` and ``notify.host_step_hours`` of 
 24 by default, keys of the overlay only; the ``control_plane_decisions`` of #1063, off by
 default; the ``playwright.browsers`` of #1065, none by default; the ``visual_references`` of
 #1061, off by default, a key of the overlay only, with its ``ci_workflow`` and ``ci_artifact``
-of #1062, none by default). A change of the
+of #1062, none by default; the ``quota_group`` (empty by default, using the built-in table),
+``quota_patterns`` (``RESOURCE_EXHAUSTED``, ``quota``, ``429``) and ``404`` in
+``unavailable_patterns`` of #1090, ADR 0010). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),

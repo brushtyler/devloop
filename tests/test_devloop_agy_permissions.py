@@ -14,7 +14,9 @@ from devloop.planning import Action, Snapshot, plan
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import CFG, FakeRunner, FakeWS, norm, pr, raw_review
-from test_devloop_fallback import NEON, DATA, HYDROGEN, QUOTA, FakeCLI, with_agent
+from test_devloop_fallback import NEON, DATA, HYDROGEN, RETIRED, FakeCLI, with_agent
+
+MODEL_UNAVAILABLE = RETIRED['not recognized as a known model']
 from test_devloop_preflight import IssueGH, checked
 
 JETSKI = ('jetski: no output produced — a tool required the "command" permission that headless '
@@ -738,7 +740,7 @@ class PermissionRetryTests(unittest.TestCase):
         self.assertIn(f'denied the "read_file" permission again ({READ_TARGET})', log)
 
     def test_a_denial_on_the_fallback_model_is_retried_too(self):
-        cli = SequenceCLI(gemini_4_neon_high=(1, '', QUOTA),
+        cli = SequenceCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE),
                           gemini_4_hydrogen_high=[(0, '', READ_JETSKI), (0, '', READ_JETSKI)])
         self.tick(cli)
         self.assertEqual(cli.models(), [NEON, HYDROGEN, HYDROGEN])
@@ -749,8 +751,8 @@ class PermissionRetryTests(unittest.TestCase):
                       '`read_file` denied again after one retry', body)
 
     def test_other_failures_keep_todays_path(self):
-        # Quota: the fallback, no retry on the model.
-        cli = FakeCLI(gemini_4_neon_high=(1, '', QUOTA))
+        # Single-model unavailability: the fallback, no retry on the model.
+        cli = FakeCLI(gemini_4_neon_high=(1, '', MODEL_UNAVAILABLE))
         log = self.tick(cli)
         self.assertEqual(cli.models(), [NEON, HYDROGEN])
         self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
@@ -919,6 +921,8 @@ class StreamJsonTests(unittest.TestCase):
                                            out_file='o')
             self.assertEqual(argv[argv.index('--output-format') + 1], 'stream-json')
             self.assertEqual(argv.count('--output-format'), 1)
+            # The prompt on stdin (#1124), which agy reads with --input-format stream-json.
+            self.assertEqual(argv[argv.index('--input-format') + 1], 'stream-json')
 
     def test_a_write_file_step_gives_the_target_of_the_denial(self):
         # Failed before #920: the stream was not read, and the target was not reported.

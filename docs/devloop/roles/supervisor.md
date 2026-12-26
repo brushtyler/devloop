@@ -159,6 +159,22 @@ What goes where is in [Notices to the operator](../guide.md#notices-to-the-opera
   your sudoers allows: one bot, whose token only devloop's user reads, and the interval of
   devloop for the same key. Never a token, a key, the content of the overlay, nor the details of
   a vulnerability.
+- **The same key as devloop's notices** (from #1120). When your message to the operator is about
+  a block that devloop also tells in the mailbox, the control plane must see one item, not two:
+  an escalation in `agent:needs-operator` (`operator-escalation`, with `--issue N` or `--pr N`),
+  a step on the host that holds the auto-pin (`host-step-pending`, `--pr N`), the stopped queue
+  (`queue-stopped`), the cap of your authorizations (`authorization-cap`) or the blocked backlog
+  (`queue-blocked`). When `devloop status` shows `notify: mailbox`, send it first with
+  `sudo -u <devloop user> <launcher> notify --condition <condition> [--issue N | --pr N]
+  "<message>"`: devloop reads the open episode of that block from its own state and sends your
+  text with the envelope and the key of its own notices for it (the episode is the start of the
+  block, never the time you write). Exit code 0: sent, or not sent again because the same
+  notice went within the interval, or a daily limit of devloop already held it back: do not
+  send it another way. Exit code 3: devloop has no episode of it yet (it records it at its next
+  tick), or no mailbox: nothing was sent, and you use your free path, `mailbox.sh send --to
+  operator`, as before. Exit code 1: the send failed; use the free path. The message still names
+  your role and the project, and it is still one per block: the same key does not make a
+  repeated message welcome.
 - **A vulnerability of devloop not yet fixed** goes to the coordinator in the mailbox, never on
   GitHub nor on Telegram, not even as an indirect reference: the advisory is the operator's
   ([Vulnerabilities](../guide.md#vulnerabilities-private-advisories), [SECURITY.md](../../../SECURITY.md)).
@@ -502,7 +518,11 @@ for every project devloop serves.
   limit that only the operator lifts: a cap or a delegation of `[delegations]`, a decision
   reserved to them.
 - **At once, in `to-operator/`** (`mailbox.sh send --to operator`, Channel with the
-  coordinator), not in the daily summary. The message gives:
+  coordinator), not in the daily summary; for a block devloop also tells (the cap of your
+  authorizations, the stopped queue, the blocked backlog, an escalation), first with `notify
+  --condition`, under the key of devloop's notice ([The same key as devloop's
+  notices](#notices-to-the-operator-from-593)), and with the free path only on its exit code 3
+  or 1. The message gives:
   1. the reason, with its reference: the dispatcher's comment, the delegation or the cap (its
      key of `[delegations]` and its value);
   2. what stays stopped: the issues and the pull requests, and since when (UTC);

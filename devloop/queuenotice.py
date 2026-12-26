@@ -373,7 +373,7 @@ class QueueNotices:
                     return
                 episode = str(int(since))
                 event = REOPENING if st.get('day') == day_of(since) else ACTIVATION
-                st.update(open=episode, open_since=since, day=day_of(since))
+                st.update(open=episode, open_since=since, day=day_of(since), event=event)
                 self._save()
                 issues = listed(ready)
                 notice = Notice(condition=QUEUE_STOPPED, episode=episode, event=event,
@@ -459,8 +459,8 @@ class QueueNotices:
         told = st.get('told_blocks') if isinstance(st.get('told_blocks'), dict) else {}
         blocks = [b for b in told.get(today) or () if isinstance(b, str)]
         fresh = block not in blocks
-        st.update(open=episode, open_since=start, day=day_of(start), told=fresh, block=block,
-                  told_blocks={today: blocks + [block] if fresh else blocks})
+        st.update(open=episode, open_since=start, day=day_of(start), event=event, told=fresh,
+                  block=block, told_blocks={today: blocks + [block] if fresh else blocks})
         if not fresh:
             self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({event}): not sent, the same '
                      'block was told today already')
@@ -523,7 +523,8 @@ class QueueNotices:
             limit = cfg.notify.authorization_cap_notices_per_day
             told = sent < limit
             # A reopening is a new episode also when the limit suppresses its notice.
-            st.update(open=episode, open_since=now, day=day, refused=[number],
+            st.update(open=episode, open_since=now, day=day, event=event, told=told,
+                      refused=[number],
                       notices={day: sent + 1 if told else sent})
             self._save()
         if told:
@@ -573,6 +574,25 @@ class QueueNotices:
                 t('cap_resolved', why=t(why)))
 
     # The state and the notices ---------------------------------------------------------------
+    def opened(self, condition):
+        """The open episode of ``condition`` (#1120, ``sharednotice``): ``(episode, since,
+        event, told)``, its identity, its start, its event (the activation for a state written
+        before #1120) and whether its notice went (False when a daily limit suppressed it); None
+        without one. The stopped queue has no limit, so its episode is always told; one of the
+        cap or of the blocked backlog only with ``told`` recorded as true: before #1120 the cap
+        did not record it, also when the limit suppressed a reopening, and an episode that does
+        not say it counts as not told, never as a notice beyond the limit. Only a read: nothing
+        is written."""
+        with self._lock:
+            st = self._load().get(condition) or {}
+            episode = st.get('open')
+            if not episode or not isinstance(episode, str):
+                return None
+            since = st.get('open_since')
+            since = since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0
+            event = st.get('event') if st.get('event') in (ACTIVATION, REOPENING) else ACTIVATION
+            return episode, since, event, condition == QUEUE_STOPPED or st.get('told') is True
+
     def _send(self, notice, text):
         self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event})')
         if self.notifier is None:
