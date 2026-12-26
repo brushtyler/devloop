@@ -3,11 +3,12 @@
 The probe of agy's shell tool may leave the empty directory
 ``.gemini/antigravity-cli/persistent_terminals`` in the home of the agent user, not in
 ``AGENT_CLI_ALLOWED``, and the next start of devloop refuses. When it is absent before the probe,
-check-host creates it itself, as the agent user, and after the probe removes only that same
+check-host creates it itself, as the agent user, on a name of its own, records its identity there
+and only then puts it in place with ``mv -n``; after the probe it removes only that same
 directory, still empty, which it first moves aside with an atomic rename and checks there: what
 was there before, what the probe leaves not empty, and what another process creates or replaces
-meanwhile, even between check-host's last check and its rmdir, stay for the isolation check.
-check-host.sh runs here on a
+meanwhile, even between check-host's creation and its record of the identity or between its last
+check and its rmdir, stay for the isolation check. check-host.sh runs here on a
 temporary installation with fake CLIs, as in ``tests/test_ops_check_host_clis.py``, with
 ``CheckHostCase`` of ``tests/helpers/ops.py``.
 
@@ -38,8 +39,6 @@ class CheckHostAgyResidueTests(CheckHostCase):
         self.fake_host('classic sudo', users=('opsdry-devloop', FAKE_SUPERVISOR))
         self.params_file = self.params(DEVLOOP_USER='opsdry-devloop',
                                        SUPERVISOR_USER=FAKE_SUPERVISOR, AGENT_USER=ME)
-        # check-host's own mkdir creates the directory, and is recorded.
-        self.shim('mkdir', f'echo "mkdir $*" >> "$OPS_TEST_CALLS"\nexec {MKDIR} "$@"')
         self.removed = (f'  ok: {self.residue}, creata da check-host per la prova di agy e vuota '
                         f'dopo, tolta come {ME} (#1130)')
         self.not_listed = (f'  ERRORE: {self.residue} non è nella lista AGENT_CLI_ALLOWED: '
@@ -102,9 +101,12 @@ class CheckHostAgyResidueTests(CheckHostCase):
         """The names check-host moves its directory to before removing it."""
         return sorted(self.residue.parent.glob('persistent_terminals.check-host.*'))
 
-    def mkdirs(self):
-        """The calls of mkdir among the changes of the host."""
-        return [call for call in self.mutating_calls() if call.startswith('mkdir ')]
+    def leftovers(self):
+        """The names check-host creates its directory on or moves it to, and the changes of the
+        host on it the shims of the tests record (a mkdir, for one): none is left after a
+        check."""
+        return self.asides() + [call for call in self.mutating_calls()
+                                if 'persistent_terminals' in call]
 
     def run_check(self, *args):
         done = self.run_script('host/check-host.sh', '--no-apps', '--params',
@@ -128,7 +130,7 @@ class CheckHostAgyResidueTests(CheckHostCase):
         self.assertEqual(seen.read_text(), 'there\n')
         self.assertFalse(self.residue.exists() or self.residue.is_symlink())
         self.assertEqual(lines, [self.removed], done.stdout)
-        self.assertEqual(self.mkdirs(), [f'mkdir -- {self.residue}'])
+        self.assertEqual(self.leftovers(), [])
         # The probe removes it itself: nothing left, nothing to say.
         self.agy_does(f'rmdir {residue}')
         done, lines = self.run_check()
@@ -138,11 +140,10 @@ class CheckHostAgyResidueTests(CheckHostCase):
         # check reports it.
         self.agy_does(f'{MKDIR} -p {residue}')
         self.residue.mkdir()
-        self.calls.unlink()
         done, lines = self.run_check()
         self.assertTrue(self.residue.is_dir())
         self.assertEqual(lines, [self.not_listed], done.stdout)
-        self.assertEqual(self.mkdirs(), [])
+        self.assertEqual(self.leftovers(), [])
         # Not empty, there before: it stays, with what it holds.
         (self.residue / 'terminal').write_text('state\n')
         done, lines = self.run_check()
@@ -161,11 +162,10 @@ class CheckHostAgyResidueTests(CheckHostCase):
         # --dry-run and --read-only start no CLI, and create or remove nothing.
         for args in (('--dry-run',), ('--read-only',)):
             with self.subTest(args=args):
-                self.calls.unlink(missing_ok=True)
                 done, lines = self.run_check(*args)
                 self.assertFalse(self.residue.exists())
                 self.assertNotIn(self.removed, done.stdout)
-                self.assertEqual(self.mkdirs(), [])
+                self.assertEqual(self.leftovers(), [])
         self.residue.mkdir()
         for args in (('--dry-run',), ('--read-only',)):
             with self.subTest(args=args, there=True):
@@ -212,11 +212,14 @@ class CheckHostAgyResidueTests(CheckHostCase):
         # check-host cannot create it before the probe (another process was first, or the
         # directory of agy is missing), and the other process creates it during the probe: of
         # uncertain origin, it stays, an error.
-        self.shim('mkdir', 'echo "mkdir $*" >> "$OPS_TEST_CALLS"\nexit 1')
+        mktemp = shutil.which('mktemp', path=os.defpath)
+        self.shim('mktemp', 'case "$*" in\n*persistent_terminals.check-host.*) exit 1;;\nesac\n'
+                            f'exec {mktemp} "$@"')
         done, lines, outcome = during_the_probe(create)
         self.assertEqual(outcome, ['created'])
         self.assertTrue(self.residue.is_dir())
         self.assertEqual(lines, [self.left], done.stdout)
+        self.assertEqual(self.leftovers(), [])
 
     def test_check_host_removes_only_what_it_moved_aside_and_checked(self):
         # #1130, R2-1 of the review: between a check on the path and rmdir of the path another
@@ -259,19 +262,61 @@ class CheckHostAgyResidueTests(CheckHostCase):
         (self.bin / 'mv').unlink()
         # Replaced before the move, and created again before check-host can put back what it
         # moved: mv -n does not replace the new one, and what check-host moved stays aside, an
-        # error that names both.
+        # error that names both. The first mv is the one that puts check-host's directory in
+        # place before the probe: nothing happens there.
         self.pause_before('mv', '*')
-        done, lines, outcome = self.while_check_host_pauses(replace, replace)
-        self.assertEqual(len(outcome), 2)
-        self.assertEqual(self.residue.stat().st_ino, outcome[1])
+        done, lines, outcome = self.while_check_host_pauses(lambda: None, replace, replace)
+        self.assertEqual(len(outcome), 3)
+        self.assertEqual(self.residue.stat().st_ino, outcome[2])
         [aside] = self.asides()
-        self.assertEqual(aside.stat().st_ino, outcome[0])
+        self.assertEqual(aside.stat().st_ino, outcome[1])
         self.assertEqual(lines, [
             f'  ERRORE: dopo la prova di agy c\'era {self.residue}, non la directory vuota che '
             'check-host aveva creato per la prova, e un altro processo ne ha creata un\'altra '
             f'prima che check-host potesse rimetterla al suo posto: è in {aside} (guardarle e '
             f'rimuoverle come {ME} a loop fermo, ops/host/migrate.md, «Il residuo della prova di '
             'agy (#1130)»)'], done.stdout)
+
+    def test_check_host_records_the_identity_before_the_directory_is_in_place(self):
+        # #1130, R3-1 of the review: between check-host's creation of the directory and its
+        # record of the identity another process may replace it, and check-host would record and
+        # remove the replacement. check-host creates it on a name of its own (mktemp -d), records
+        # its identity there, puts it in place with mv -n, which replaces nothing, and records
+        # the identity only if the path is still its directory after the rename. The other
+        # process is a thread of the tests, independent of the fake CLI, which acts while a shim
+        # of stat pauses before check-host reads an identity: the first read is of the name of
+        # its own, the second of the path, after the rename.
+        self.agy_does(f'{MKDIR} -p {shlex.quote(str(self.residue))}')
+        self.pause_before('stat', '"-c %d:%i:%w -- "*')
+
+        def create():
+            # A directory of its own at the path, still free: mv -n does not replace it.
+            self.residue.mkdir()
+            return self.residue.stat().st_ino
+
+        def replace():
+            # A directory of its own in place of check-host's, just put there: another inode.
+            other = self.residue.with_name('persistent_terminals.other')
+            other.mkdir()
+            self.residue.rmdir()
+            other.rename(self.residue)
+            return self.residue.stat().st_ino
+        # Created at the path after check-host's creation, before its record of the identity:
+        # check-host's directory does not go in place, and is removed from the name of its own;
+        # the other one, of uncertain origin, stays, an error.
+        done, lines, outcome = self.while_check_host_pauses(create)
+        self.assertEqual(len(outcome), 1)
+        self.assertEqual(self.residue.stat().st_ino, outcome[0])
+        self.assertEqual(lines, [self.left], done.stdout)
+        self.assertEqual(self.leftovers(), [])
+        self.residue.rmdir()
+        # Replaced just after the rename, before check-host reads the identity at the path: the
+        # identity there is not the one recorded, and the replacement stays, an error.
+        done, lines, outcome = self.while_check_host_pauses(lambda: None, replace)
+        self.assertEqual(len(outcome), 2)
+        self.assertEqual(self.residue.stat().st_ino, outcome[1])
+        self.assertEqual(lines, [self.left], done.stdout)
+        self.assertEqual(self.leftovers(), [])
 
 
 if __name__ == '__main__':

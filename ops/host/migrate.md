@@ -6142,8 +6142,13 @@ passava, e il successivo avvio di devloop si rifiutava per una voce sconosciuta.
 Dal #1130 `check-host.sh` guarda quella sola voce prima della prova di agy. L'assenza prima della
 prova non basta ad attribuirla alla prova: un altro processo dell'utente degli agent, per esempio
 un turno di agy di un altro progetto con lo stesso `AGENT_HOME`, può crearla mentre la prova gira.
-Per questo, se manca, `check-host.sh` la crea lui, come l'utente degli agent e con `mkdir`, e ne
-annota l'identità (dispositivo, inode e nascita); la prova la trova già. Dopo la prova toglie, come
+Per questo, se manca, `check-host.sh` la crea lui, come l'utente degli agent, su un nome suo
+(`persistent_terminals.check-host.XXXXXXXX`, con `mktemp -d`), ne annota lì l'identità
+(dispositivo, inode e nascita), e solo dopo la mette al suo posto con `mv -n`, una rinomina che non
+sostituisce quello che un altro processo avesse creato nel frattempo: fra la creazione e l'identità
+nessun altro processo può sostituirla. Annota l'identità solo se dopo la rinomina al suo posto c'è
+ancora la sua; altrimenti toglie la sua dal nome suo, e quello che c'è resta di origine incerta. La
+prova la trova già. Dopo la prova toglie, come
 l'utente degli agent, solo quella stessa directory, ancora vuota, non un link, dell'utente degli
 agent: la riga è `ok: …/persistent_terminals, creata da check-host per la prova di agy e vuota
 dopo, tolta come <AGENT_USER> (#1130)`. Fra un controllo sul percorso e la rimozione un altro
@@ -6157,8 +6162,9 @@ non sostituisce quello che un altro processo avesse creato nel frattempo. Non to
 - una `persistent_terminals` che c'era già prima della prova, vuota o no, resta com'è, e la
   verifica delle directory delle CLI la segnala come voce fuori dalla lista;
 - una che dopo la prova non è vuota, non è più quella che `check-host.sh` ha creato (un altro
-  processo l'ha tolta e rifatta), o che `check-host.sh` non ha potuto creare prima della prova (un
-  altro processo l'ha creata per primo, o manca la directory di agy), resta, ed è un errore: `dopo
+  processo l'ha tolta e rifatta), o che `check-host.sh` non ha potuto creare e mettere al suo posto
+  prima della prova (un altro processo l'ha creata per primo o l'ha sostituita subito dopo la
+  rinomina, o manca la directory di agy), resta, ed è un errore: `dopo
   la prova di agy c'è …/persistent_terminals, non la directory vuota che check-host aveva creato
   per la prova (non vuota, sostituita o di origine incerta)`. A loop fermo si guarda che cosa
   contiene e si cerca da dove viene, come per [una voce

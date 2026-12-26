@@ -1653,8 +1653,9 @@ shell_tool() {
 # successivo avvio di devloop si rifiuta. L'assenza prima della prova non basta ad attribuirla:
 # un altro processo di AGENT_USER (un turno di agy di un altro progetto con lo stesso AGENT_HOME)
 # può crearla mentre la prova gira. Per questo, se PATH manca, check-host la crea lui prima della
-# prova, come AGENT_USER e con mkdir, e ne annota l'identità (dispositivo, inode, nascita): dopo
-# la prova toglie solo quella stessa directory, vuota, non un link, di AGENT_USER. Fra un controllo
+# prova, come AGENT_USER, su un nome suo (mktemp -d), ne annota l'identità (dispositivo, inode,
+# nascita) prima che sia su PATH, e la mette su PATH con mv -n: dopo la prova toglie solo quella
+# stessa directory, vuota, non un link, di AGENT_USER. Fra un controllo
 # su PATH e rmdir PATH un altro processo potrebbe sostituirla (R2-1 della review): per questo
 # check-host prima la sposta, con una rename atomica, su una directory vuota sua dallo stesso
 # genitore (mktemp -d, un nome che nessun altro conosce), poi controlla l'identità di quello che
@@ -1663,7 +1664,8 @@ shell_tool() {
 # (RENAME_NOREPLACE, non sostituisce quello che un altro avesse creato nel frattempo); se non può,
 # la lascia sul nome di parte e lo dice.
 # agy_residue_prepare PATH stampa l'identità, «before» se PATH c'era già, niente se non ha potuto
-# crearla (un altro l'ha creata nel frattempo, o manca la directory di agy). agy_probe_residue
+# crearla o metterla su PATH (un altro l'ha creata o sostituita nel frattempo, o manca la
+# directory di agy). agy_probe_residue
 # PATH ID, dopo la prova: una voce che c'era già resta com'è, e la segnala la verifica delle
 # directory delle CLI; una non vuota, sostituita o che check-host non ha creato resta ed è un
 # errore, come una che un altro processo crea mentre check-host toglie la sua.
@@ -1683,12 +1685,26 @@ agy_residue_ours() {
         && [ -n "$(find "$1" -maxdepth 0 -type d -empty -user "$AGENT_USER" 2>/dev/null)" ]
 }
 agy_residue_prepare() {
-    local path=$1
+    local path=$1 own id
     [ "$DRY_RUN" = 0 ] || return 0
     if [ -e "$path" ] || [ -L "$path" ]; then
         echo before
-    elif as_agent_quiet mkdir -- "$path" >/dev/null 2>&1; then
-        agy_residue_id "$path"
+        return 0
+    fi
+    # La crea su un nome suo (mktemp -d, un nome che nessun altro conosce), ne annota lì
+    # l'identità, e solo dopo la mette su PATH con mv -n (RENAME_NOREPLACE): fra la creazione e
+    # l'identità nessun altro processo può sostituirla (R3-1 della review), e se nel frattempo
+    # un altro ha creato PATH, mv -n non lo sostituisce. Annota l'identità solo se dopo la
+    # rinomina PATH è ancora la sua; altrimenti niente, e la voce resta di origine incerta.
+    own=$(as_agent_quiet mktemp -d -- "$path.check-host.XXXXXXXX" 2>/dev/null) || return 0
+    id=$(agy_residue_id "$own")
+    if [ -n "$id" ]; then
+        as_agent_quiet mv -n -T -- "$own" "$path" >/dev/null 2>&1
+    fi
+    if [ -e "$own" ] || [ -L "$own" ]; then
+        as_agent_quiet rmdir -- "$own" >/dev/null 2>&1
+    elif [ "$(agy_residue_id "$path")" = "$id" ]; then
+        echo "$id"
     fi
 }
 agy_probe_residue() {

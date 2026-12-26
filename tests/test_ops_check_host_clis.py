@@ -741,7 +741,4 @@ exec {shlex.quote(shutil.which('find'))} "$@"''')
         self.assertNotIn(MODEL_TEXT, done.stdout + done.stderr)
         self.assertIn(f'  ERRORE: codex --version come {FAKE_AGENT} non riuscito (uscita 5)\n',
                       done.stdout)
-        # The only change of the host: the directory check-host creates for the probe of agy, to
-        # attribute it, one per full check (#1130); here the shim of mkdir does not create it.
-        residue = self.agent / '.gemini/antigravity-cli/persistent_terminals'
-        self.assertEqual(self.mutating_calls(), [f'mkdir -- {residue}'] * 5)
+        self.assertEqual(self.mutating_calls(), [])
