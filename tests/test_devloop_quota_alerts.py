@@ -526,6 +526,63 @@ class EpisodeTests(unittest.TestCase):
         self.assertIn(('quota_exhausted:claude', 'resolution', NOW),
                       [(e['item'], e['event'], e['since']) for e in self.alerts.notices()])
 
+    def test_a_partial_reading_never_ends_an_exhausted_group(self):
+        # The window seen exhausted, then the memory expired (#1097, R1-1); a threshold of the
+        # short window out of reach, so that the episode of the group is the only one.
+        limits = Thresholds(short_percent=100)
+        self.alerts.check({'claude': reading(five=100, status='rejected')},
+                          exhausted(until=NOW + 60), limits)
+        self.assertEqual(self.tell_all(), [('quota_exhausted:claude', 'activation', NOW)])
+        self.clock.now = NOW + 61
+        # Only the other window, available: nothing on the one exhausted.
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], limits)
+        self.assertEqual(self.alerts.notices(), [])
+        # The window exhausted with its reset alone, no status nor use.
+        self.clock.now += 60
+        bare = {'read_at': iso(self.clock.now),
+                'windows': {'five_hour': {'resets_at': iso(NOW + 3 * HOUR)},
+                            'seven_day': {'status': 'allowed', 'used_percent': 10}}}
+        self.alerts.check({'claude': bare}, [], limits)
+        self.assertEqual(self.alerts.notices(), [])
+        # The window exhausted with a use alone, no status.
+        self.clock.now += 60
+        bare['read_at'] = iso(self.clock.now)
+        bare['windows']['five_hour'] = {'used_percent': 3}
+        self.alerts.check({'claude': bare}, [], limits)
+        self.assertEqual(self.alerts.notices(), [])
+        # Its explicit status of available quota ascertains the end.
+        self.clock.now += 60
+        self.alerts.check({'claude': reading(at=self.clock.now, five=3)}, [], limits)
+        self.assertEqual(self.tell_all(), [('quota_exhausted:claude', 'resolution', NOW)])
+
+    def test_without_a_window_seen_exhausted_every_window_must_be_available(self):
+        self.alerts.check({}, exhausted(until=NOW + 60), Thresholds())
+        self.tell_all()
+        self.clock.now = NOW + 120
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
+        self.assertEqual(self.alerts.notices(), [])
+        self.clock.now += 60
+        self.alerts.check({'claude': reading(at=self.clock.now, five=3, seven=10)}, [],
+                          Thresholds())
+        self.assertEqual(self.tell_all(), [('quota_exhausted:claude', 'resolution', NOW)])
+
+    def test_a_released_event_is_due_again_as_it_was(self):
+        self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
+        (event,) = self.alerts.notices()
+        self.assertFalse(event['told'])
+        self.alerts.delivered(event['item'], event['event'], event['since'])
+        self.assertEqual(self.alerts.notices(), [])
+        self.alerts.release(event)
+        self.assertEqual(self.alerts.notices(), [event])
+        self.tell_all()
+        self.clock.now += 60
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
+        (resolution,) = self.alerts.notices()
+        self.alerts.delivered(resolution['item'], resolution['event'], resolution['since'])
+        self.alerts.release(resolution)
+        self.alerts.release(resolution)  # never a copy
+        self.assertEqual(self.alerts.notices(), [resolution])
+
     def test_a_missing_reading_ends_with_a_fresh_one(self):
         self.alerts.expect('claude')
         self.clock.now = NOW + 3 * HOUR
@@ -691,6 +748,41 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         d._watch_quota()
         self.make()._watch_quota()  # a restart: nothing again
         self.assertEqual(len(Box.sent), 1)
+
+    def test_a_notice_sent_is_never_sent_again_when_its_record_fails_after_it(self):
+        # #1097, R1-2: the state not writable right after the send, then a restart.
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
+        write = Alerts._write
+
+        def failing_after_the_send(alerts, data):
+            if Box.sent:
+                raise OSError('read-only')
+            write(alerts, data)
+        with mock.patch.object(Alerts, '_write', failing_after_the_send):
+            d._watch_quota()
+        self.assertEqual(len(Box.sent), 1)
+        for _ in range(3):
+            self.clock.now += 901
+            d._watch_quota()
+            self.make()._watch_quota()
+        self.assertEqual(len(Box.sent), 1)
+        self.assertEqual(self.quota_alerts.notices(), [])
+
+    def test_an_unwritable_record_sends_nothing_and_is_tried_again(self):
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
+        d._watch_quota()  # the activation, then an episode due again at the re-arm
+        with mock.patch.object(Alerts, 'delivered', side_effect=OSError('read-only')):
+            self.clock.now += 25 * HOUR
+            self.memory.record_group('claude', 'quota', NOW + 30 * HOUR)
+            d._watch_quota()
+        self.assertEqual(len(Box.sent), 1)
+        self.assertTrue([line for line in self.logs if 'not recorded in the state_dir' in line])
+        self.assertEqual(len(self.quota_alerts.notices()), 1)
+        d._watch_quota()
+        self.assertEqual(len(Box.sent), 2)
+        self.assertEqual(self.quota_alerts.notices(), [])
 
     def test_the_same_quota_has_the_same_correlation_in_every_project(self):
         other = tempfile.TemporaryDirectory()

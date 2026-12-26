@@ -2875,12 +2875,16 @@ alerts the supervisor before a group runs out:
   episode in `quota-alerts.json` (`episodes`, the resolutions still to tell in `resolutions`,
   those told in `resolved` for 30 days), its activation told then and at each re-arm of the
   window, and its resolution once a reading of the group taken after the episode began, not
-  older than `max_age_hours`, shows the cause over (`quota.restored`). The key is
+  older than `max_age_hours`, shows the cause over (`quota.restored`; for `quota_exhausted`,
+  each window the episode saw exhausted, kept in its `windows`, with an explicit status of
+  available quota). The key is
   `<kind>:-:<group>.<since>`, the group as it is when it is a part of a key of at most 28
   characters, else `g` and 12 hexadecimal digits of its SHA-256; the envelope ends with
-  `correlation: quota/<group>`, the same in every project. An event is recorded delivered once
-  sent, without a channel, or as a line of the log with another backend; one that failed or
-  that the interval held back is tried again at the next tick.
+  `correlation: quota/<group>`, the same in every project. An event is recorded delivered
+  before it goes (`quota.Alerts.delivered`): sent, without a channel, or as a line of the log
+  with another backend; one that failed or that the interval held back is given back
+  (`quota.Alerts.release`) and tried again at the next tick, and one whose record fails is not
+  sent. So a notice sent is never sent again.
 - **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
   without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
   that cannot be read counts as empty; one that cannot be written is a line of the log.

@@ -3797,11 +3797,14 @@ external channel; with the backend `telegram` each event is a line in the log al
   same key. The thresholds and the re-arm are those of #1093, nothing of its own.
 - **The end, when ascertained.** An episode ends with one resolution only when a reading of the
   group, taken after the episode began and not older than `max_age_hours`, shows the cause over:
-  the use of the window within its threshold, no window exhausted, or simply a recent reading
-  for `quota_stale`. The memory of a group without quota that expires lets a turn try again,
-  but proves nothing; a reading grown old or a window whose reset passed without a new reading
-  prove nothing either: the episode stays open, without notices. An episode whose activation
-  was never delivered ends without a resolution.
+  the use of the window within its threshold, or simply a recent reading for `quota_stale`; for
+  `quota_exhausted`, no window exhausted and each window the episode saw exhausted (without any,
+  both `five_hour` and `seven_day`) present with an explicit status of available quota. The
+  memory of a group without quota that expires lets a turn try again, but proves nothing; a
+  reading grown old, a window whose reset passed without a new reading, or a partial reading (the
+  window exhausted missing, or with a use or a reset alone) prove nothing either: the episode
+  stays open, without notices. An episode whose activation was never delivered ends without a
+  resolution.
 - **What it says.** The condition is the kind, the episode the group and the time the episode
   began, and the last line of the envelope, `correlation: quota/<group>`, is the same in every
   project for the same group, so that the control plane correlates the episodes of one quota
@@ -3812,8 +3815,11 @@ external channel; with the backend `telegram` each event is a line in the log al
   of the window, or the end of the memory). Nothing of the account: the readings keep only
   percentages, statuses and times.
 - **Delivery.** An event counts as delivered once sent in the mailbox, or as a line of the log
-  without it; a failed send, or one that the interval of its key holds back, is tried again at
-  the next ticks, and never sent twice. The episodes are in `quota-alerts.json` of the
+  without it. It is recorded delivered before the send, and given back when the send fails: a
+  failed send, or one that the interval of its key holds back, is tried again at the next ticks,
+  and a notice sent is never sent twice, not even when the state_dir cannot be written after it
+  or the dispatcher stops right after it. One whose record fails is not sent, and tried again.
+  The episodes are in `quota-alerts.json` of the
   state_dir, beside the alerts of #1093, so that a restart neither repeats nor forgets them. A
   notice stops nothing: the turns that can still run go on, as with the alerts.
 

@@ -4789,9 +4789,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """Tell the episodes of the quota to the control plane in the mailbox (#1097,
         ``quota.Alerts.notices``), at each tick after the alerts: from the dispatcher, so also
         with the supervisor stopped, and without ``[run].alert_issue``. Each event is recorded
-        delivered (``quota.Alerts.delivered``) once sent, without a channel, or as a line of the
-        log with another backend (``notify.tell``); one that failed, or that the interval of its
-        key holds back, is tried again at the next tick. Never raises."""
+        delivered (``quota.Alerts.delivered``) before it goes: sent, without a channel, or as a
+        line of the log with another backend (``notify.tell``); one whose record fails is not
+        sent, and one whose send failed, or that the interval of its key holds back, is given
+        back (``quota.Alerts.release``) and tried again at the next tick. So a notice sent is
+        never sent again, not even when the state_dir cannot be written after it. Never
+        raises."""
         if self.quota_alerts is None:
             return
         t = TEXTS.texts(self.cfg.language)
@@ -4800,12 +4803,27 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 for event in self.quota_alerts.notices():
                     notice, text = self._quota_notice(event, t)
                     what = f'  quota notice {notice.key()} ({notice.event})'
+                    # Recorded before the send, given back when it fails: a notice sent is
+                    # never sent again, also when the state_dir is not writable after it.
+                    try:
+                        self.quota_alerts.delivered(event['item'], event['event'],
+                                                    event['since'])
+                    except OSError as exc:
+                        self.log(f'{what}: not recorded in the state_dir '
+                                 f'({type(exc).__name__}): not sent, tried again at the next '
+                                 'tick')
+                        continue
                     if self.notifier is None:
                         self.log(f'{what}: only in the log, no notifier')
                     elif not tell(self.notifier, text, notice, self.log, what):
+                        try:
+                            self.quota_alerts.release(event)
+                        except OSError as exc:
+                            self.log(f'{what}: not delivered, and still recorded as delivered '
+                                     f'in the state_dir ({type(exc).__name__}): not tried '
+                                     'again')
+                            continue
                         self.log(f'{what}: not delivered, tried again at the next tick')
-                        continue
-                    self.quota_alerts.delivered(event['item'], event['event'], event['since'])
             except Exception as exc:  # only a notice: its class, never its output
                 self.log(f'  the notices of the quota not told ({type(exc).__name__}): tried '
                          'again at the next tick')
