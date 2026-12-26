@@ -1606,8 +1606,19 @@ user=$2; shift 2
 [ "$1" = -H ] && shift
 [ "$1" = -- ] && shift
 OPS_TEST_AS=$user exec "$@"''')
+        # With OPS_TEST_PROBE_SYNC (scenarios that answer the probe, #1138) has-session, the first
+        # step of each round of start-role.sh's probe loop and so before its deadline check, waits
+        # while the probe is still in the inbox and the simulated Codex has not finished handling
+        # it: the verdict follows the simulator's answer, not the race with --startup-timeout.
         self.shim('tmux', '''case $1 in
 has-session)
+    if [ -n "${OPS_TEST_PROBE_SYNC:-}" ]; then
+        for _ in $(seq 1 250); do
+            [ -e "$OPS_TEST_CALLS.probe-handled" ] && break
+            [ -n "$(find "$OPS_TEST_BOX/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)" ] || break
+            sleep 0.1
+        done
+    fi
     grep -qxF -- "${3#=}" "$OPS_TEST_CALLS.sessions" 2>/dev/null && exit 0
     exit 1 ;;
 set-environment)
@@ -1648,6 +1659,8 @@ exit 2''')
         # - unrelated_delivery: records delivery-ok without matching probe tag, archives probe;
         # - full_delivery: finishes busy initial turn, verifies probe arrives only after turn end,
         #   records correlated tmux delivery-ok + delivered, archives probe, re-arms with fresh beat.
+        # The scenarios that answer the probe find it with await_probe (OPS_TEST_PROBE_DELAY
+        # simulates a slow simulator, #1138) and mark the end of their handling with probe_handled.
         fake_codex = self.home / 'supervisor/.local/bin/codex'
         fake_codex.parent.mkdir(parents=True)
         fake_codex.write_text('''#!/usr/bin/env bash
@@ -1666,6 +1679,23 @@ write_beat() {
     tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
     printf '%s %s %s\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" "${DEVLOOP_ROLE_START_ID:-}" > "$tmp"
     mv -f "$tmp" "$beat.session"
+}
+# await_probe: sets msg to the first probe of the inbox (up to 25s), after OPS_TEST_PROBE_DELAY.
+await_probe() {
+    msg=''
+    for _ in $(seq 1 250); do
+        msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
+        if [ -n "$msg" ]; then
+            sleep "${OPS_TEST_PROBE_DELAY:-0}"
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+# probe_handled: the simulator has finished answering the probe (archive, re-arm or failure).
+probe_handled() {
+    : > "$OPS_TEST_CALLS.probe-handled"
 }
 case "$OPS_TEST_SCENARIO" in
     beat_only)
@@ -1692,52 +1722,40 @@ case "$OPS_TEST_SCENARIO" in
         flock -n 9 || exit 1
         write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                printf '%s sessione-occupata:turno-attivo\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
-                rm -f "$waitf"
-                exit 1
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        printf '%s sessione-occupata:turno-attivo\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
+        rm -f "$waitf"
+        probe_handled
+        exit 1
         ;;
     handled_without_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
         write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
-                sleep 0.2
-                write_beat
-                sleep 10
-                exit 0
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
+        sleep 0.2
+        write_beat
+        probe_handled
+        sleep 10
+        exit 0
         ;;
     unrelated_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
         write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s tmux\\n' "$(date +%s)" > "$tmp"
-                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
-                mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
-                sleep 0.2
-                write_beat
-                sleep 10
-                exit 0
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+        printf '%s tmux\\n' "$(date +%s)" > "$tmp"
+        mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+        mv "$msg" "$box/to-supervisor/done/$(basename "$msg")"
+        sleep 0.2
+        write_beat
+        probe_handled
+        sleep 10
+        exit 0
         ;;
     post_probe_unattributed)
         exec 9>>"$lock"
@@ -1745,30 +1763,26 @@ case "$OPS_TEST_SCENARIO" in
         printf '› \\n? for shortcuts\\n' > "$pane"
         write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                name=$(basename "$msg")
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
-                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
-                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
-                mv "$msg" "$box/to-supervisor/done/$name"
-                sleep 0.2
-                rm -f "$box/heartbeat/supervisor.delivered"
-                # Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-'): MUST be rejected!
-                ts=$(date +%s)
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s 3600\\n' "$ts" > "$tmp"
-                mv -f "$tmp" "$beat"
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s %s -\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" > "$tmp"
-                mv -f "$tmp" "$beat.session"
-                sleep 10
-                exit 0
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        name=$(basename "$msg")
+        tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+        printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
+        mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+        printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+        mv "$msg" "$box/to-supervisor/done/$name"
+        sleep 0.2
+        rm -f "$box/heartbeat/supervisor.delivered"
+        # Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-'): MUST be rejected!
+        ts=$(date +%s)
+        tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+        printf '%s 3600\\n' "$ts" > "$tmp"
+        mv -f "$tmp" "$beat"
+        tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+        printf '%s %s -\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" > "$tmp"
+        mv -f "$tmp" "$beat.session"
+        probe_handled
+        sleep 10
+        exit 0
         ;;
     probe_stuck_in_draft)
         exec 9>>"$lock"
@@ -1776,16 +1790,12 @@ case "$OPS_TEST_SCENARIO" in
         printf '› \\n? for shortcuts\\n' > "$pane"
         write_beat "$now"
         printf '%s tmux\\n' "$now" > "$waitf"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                printf '› [devloop-wake progetto=_default] casella: 1 messaggi\\n  ? for shortcuts\\n' > "$pane"
-                printf '%s bozza-non-inviata\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
-                rm -f "$waitf"
-                exit 1
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        printf '› [devloop-wake progetto=_default] casella: 1 messaggi\\n  ? for shortcuts\\n' > "$pane"
+        printf '%s bozza-non-inviata\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivery-failed"
+        rm -f "$waitf"
+        probe_handled
+        exit 1
         ;;
     full_delivery)
         exec 9>>"$lock"
@@ -1799,23 +1809,19 @@ case "$OPS_TEST_SCENARIO" in
             exit 1
         fi
         printf '› \\n? for shortcuts\\n' > "$pane"
-        for _ in $(seq 1 50); do
-            msg=$(find "$box/to-supervisor" -maxdepth 1 -type f ! -name '.*' | head -n 1)
-            if [ -n "$msg" ]; then
-                name=$(basename "$msg")
-                tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-                printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
-                mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
-                printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
-                mv "$msg" "$box/to-supervisor/done/$name"
-                sleep 0.2
-                rm -f "$box/heartbeat/supervisor.delivered"
-                write_beat
-                sleep 10
-                exit 0
-            fi
-            sleep 0.1
-        done
+        await_probe || exit 1
+        name=$(basename "$msg")
+        tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+        printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
+        mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+        printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+        mv "$msg" "$box/to-supervisor/done/$name"
+        sleep 0.2
+        rm -f "$box/heartbeat/supervisor.delivered"
+        write_beat
+        probe_handled
+        sleep 10
+        exit 0
         ;;
 esac
 ''')
@@ -1834,29 +1840,38 @@ esac
                     continue
         pids_file.unlink(missing_ok=True)
 
-    def run_start(self, scenario, *extra):
+    def run_start(self, scenario, *extra, answers_probe=False, probe_delay=0):
+        """Runs start-role.sh with the simulated Codex of ``scenario``. ``answers_probe``: the
+        scenario answers the probe, and start-role.sh's probe loop waits for that answer
+        (OPS_TEST_PROBE_SYNC); without it the case checks a real timeout. ``probe_delay``: seconds
+        the simulator waits after finding the probe."""
         self._cleanup_children()
-        Path(f'{self.calls}.sessions').unlink(missing_ok=True)
-        Path(f'{self.calls}.pane').unlink(missing_ok=True)
+        for suffix in ('sessions', 'pane', 'probe-handled'):
+            Path(f'{self.calls}.{suffix}').unlink(missing_ok=True)
         (self.clone / 'probe-early').unlink(missing_ok=True)
         for p in (self.box / 'heartbeat').iterdir():
             p.unlink()
-        for p in (self.box / 'to-supervisor').iterdir():
-            if p.is_file():
-                p.unlink()
+        for sub in ('to-supervisor', 'to-supervisor/done'):
+            for p in (self.box / sub).iterdir():
+                if p.is_file():
+                    p.unlink()
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                    OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_BOX=str(self.box),
-                   OPS_TEST_SCENARIO=scenario)
+                   OPS_TEST_SCENARIO=scenario, OPS_TEST_PROBE_DELAY=str(probe_delay),
+                   OPS_TEST_PROBE_SYNC='1' if answers_probe else '')
         return subprocess.run(
             [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
              str(self.params_file), *extra, 'supervisor'],
             capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
 
     def test_start_role_codex_prompt_and_verify_delivery_verdicts(self):
+        """The cases where the simulated Codex answers the probe (#1138: synchronised with
+        answers_probe, so the verdict does not race with --startup-timeout)."""
         # 1. Full delivery succeeds only after initial turn ends and with correlated tmux delivery;
         # Codex gets --deliver tmux + sandbox/approval flags.
-        done = self.run_start('full_delivery', '--startup-timeout', '8', '--verify-delivery')
+        done = self.run_start('full_delivery', '--startup-timeout', '8', '--verify-delivery',
+                              answers_probe=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse((self.clone / 'probe-early').exists())
         self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
@@ -1869,41 +1884,60 @@ esac
         self.assertIn('DEVLOOP_ROLE_SESSION=devloop-supervisor', tmux_env)
         self.assertIn('DEVLOOP_ROLE_START_ID=', tmux_env)
 
-        # 2. Session open + heartbeat written, but wait NOT alive -> fails distinguishing them.
+        # 2. Session open + wait alive, but delivery fails -> fails reporting delivery failure.
+        done = self.run_start('alive_fail_delivery', '--startup-timeout', '6', '--verify-delivery',
+                              answers_probe=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('consegna della sveglia non è riuscita', done.stderr)
+        self.assertIn('sessione-occupata:turno-attivo', done.stderr)
+
+        # 3. Probe archived and heartbeat refreshed WITHOUT any delivery recorded -> MUST fail!
+        # 4. Unrelated delivery-ok (not correlated to the probe) -> MUST fail!
+        for scenario in ('handled_without_delivery', 'unrelated_delivery'):
+            with self.subTest(scenario=scenario):
+                done = self.run_start(scenario, '--startup-timeout', '2', '--verify-delivery',
+                                      answers_probe=True)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+                self.assertIn('senza alcuna consegna registrata', done.stderr)
+                archived = [p.name for p in (self.box / 'to-supervisor/done').iterdir()]
+                self.assertEqual(len(archived), 1, archived)
+                self.assertIn('-startup-probe-', archived[0])
+
+        # 5. Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-') -> MUST fail!
+        done = self.run_start('post_probe_unattributed', '--startup-timeout', '3',
+                              '--verify-delivery', answers_probe=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('non è stata confermata', done.stderr)
+
+        # 6. Probe delivery left stuck in draft (bozza-non-inviata) -> fails immediately with cause!
+        done = self.run_start('probe_stuck_in_draft', '--startup-timeout', '5',
+                              '--verify-delivery', answers_probe=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('bozza-non-inviata', done.stderr)
+
+    def test_start_role_codex_verify_delivery_timeout_verdicts(self):
+        """The cases that must really reach --startup-timeout: nobody answers a probe, so the
+        probe loop is not synchronised with the simulator (#1138)."""
+        # 1. Session open + heartbeat written, but wait NOT alive -> fails distinguishing them.
         done = self.run_start('beat_only', '--startup-timeout', '2', '--verify-delivery')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
         self.assertIn('attesa', done.stderr)
         self.assertIn('non è viva', done.stderr)
 
-        # 3. Session open + wait alive, but delivery fails -> fails reporting delivery failure.
-        done = self.run_start('alive_fail_delivery', '--startup-timeout', '6', '--verify-delivery')
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn('consegna della sveglia non è riuscita', done.stderr)
-        self.assertIn('sessione-occupata:turno-attivo', done.stderr)
-
-        # 4. Session open + wait alive, but probe unanswered -> fails and removes unread probe.
+        # 2. Session open + wait alive, but probe unanswered -> fails and removes unread probe.
         done = self.run_start('alive_no_answer', '--startup-timeout', '2', '--verify-delivery')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('verifica della consegna', done.stderr)
+        self.assertIn('sonda non gestita', done.stderr)
         unread = [p for p in (self.box / 'to-supervisor').iterdir()
                   if p.is_file() and not p.name.startswith('.')]
         self.assertEqual(unread, [])
 
-        # 5. Probe archived and heartbeat refreshed WITHOUT any delivery recorded -> MUST fail!
-        done = self.run_start('handled_without_delivery', '--startup-timeout', '2',
-                              '--verify-delivery')
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
-        self.assertIn('senza alcuna consegna registrata', done.stderr)
-
-        # 6. Unrelated delivery-ok (not correlated to the probe) -> MUST fail!
-        done = self.run_start('unrelated_delivery', '--startup-timeout', '2', '--verify-delivery')
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
-        self.assertIn('senza alcuna consegna registrata', done.stderr)
-
-        # 7. Initial turn never finishes (pane stays busy) -> fails without dropping a probe.
+        # 3. Initial turn never finishes (pane stays busy) -> fails without dropping a probe.
         done = self.run_start('initial_turn_busy', '--startup-timeout', '2', '--verify-delivery')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
@@ -1912,19 +1946,18 @@ esac
                   if p.is_file() and not p.name.startswith('.')]
         self.assertEqual(unread, [])
 
-        # 8. Post-probe re-arm loses DEVLOOP_ROLE_START_ID ('-') -> MUST fail!
-        done = self.run_start('post_probe_unattributed', '--startup-timeout', '3',
-                              '--verify-delivery')
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
-        self.assertIn('non è stata confermata', done.stderr)
-
-        # 9. Probe delivery left stuck in draft (bozza-non-inviata) -> fails immediately with cause!
-        done = self.run_start('probe_stuck_in_draft', '--startup-timeout', '5',
-                              '--verify-delivery')
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
-        self.assertIn('bozza-non-inviata', done.stderr)
+    def test_start_role_verify_delivery_verdicts_do_not_depend_on_simulator_speed(self):
+        """#1138: the simulator answers the probe only after the startup deadline (as a loaded
+        host can do): the verdicts of the archived probe without delivery and of the unrelated
+        delivery stay the same, not the timeout of the unhandled probe."""
+        for scenario in ('handled_without_delivery', 'unrelated_delivery'):
+            with self.subTest(scenario=scenario):
+                done = self.run_start(scenario, '--startup-timeout', '2', '--verify-delivery',
+                                      answers_probe=True, probe_delay=3)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+                self.assertIn('senza alcuna consegna registrata', done.stderr)
+                self.assertNotIn('sonda non gestita', done.stderr)
 
     def test_start_role_end_to_end_real_waiter_through_env_stripping_shell(self):
         """End-to-end #1121: start-role.sh launches Codex whose shell strips DEVLOOP_ROLE_START_ID
