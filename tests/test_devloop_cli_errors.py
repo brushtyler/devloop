@@ -191,13 +191,15 @@ class CodexReviewTests(unittest.TestCase):
             with self.subTest(name):
                 exc = self.run_turn((1, out, ''))
                 self.assertIsInstance(exc, agents.ModelUnavailable)
+                self.assertEqual(exc.kind, unavailability.QUOTA)
                 self.assertEqual(exc.reason, f'`429` in "{QUOTA}"')
+        # Same-group fallback is skipped on quota exhaustion; group `codex` is remembered.
         cli = self.review((1, failed(QUOTA), ''))
-        self.assertEqual(cli.calls, [PRIMARY, CODEX_FALLBACK])
-        (entry,) = self.memory.entries()
-        self.assertEqual(entry[:2], ('codex', PRIMARY))
-        self.assertIn(QUOTA, entry[2]['reason'])
-        self.assertEqual(self.gh.labels[100], {'agent:ready-to-merge'})
+        self.assertEqual(cli.calls, [PRIMARY])
+        (group_entry,) = self.memory.group_entries()
+        self.assertEqual(group_entry[0], 'codex')
+        self.assertIn(QUOTA, group_entry[1]['reason'])
+        self.assertEqual(self.gh.labels[100], {'agent:needs-operator'})
 
     def test_a_refusal_of_the_safety_filter_is_named_and_not_remembered(self):
         # The output of #777, reduced: the refusal, with a 429 in the project's text and one

@@ -28,7 +28,8 @@ from .turnunit import TurnUnitError, TurnUnits
 from .apps import DISPATCHER, FETCH, MERGER, AppAuth, Identities, find_key, repo_url
 from .config import (INSTALL_ROOT, PROJECT_CONFIG, AppConfig, Config, ConfigError, Reloader,
                      compose_sources, fingerprint, load_config,
-                     missing_project_tables, read_sources, read_toml, repo_lock_name)
+                     missing_project_tables, quota_group_of, read_sources, read_toml,
+                     repo_lock_name, same_quota_group_fallbacks, unknown_quota_group_models)
 from .context import both_labels_warning, label_transition
 from .dispatch_actions import PendingPushes
 from .dispatch_advisory import AdvisoryFailures, AdvisoryResults
@@ -66,6 +67,9 @@ MIN_GIT_VERSION = (2, 38)
 TABLES_ALERTED = 'project-tables-alerted.json'
 # The record that the agents running as the dispatcher's user were reported on alert_issue (#490).
 AGENT_USER_ALERTED = 'agent-user-alerted'
+# The agents whose fallbacks all share the primary's quota group last reported on alert_issue
+# (ADR 0010, section 3.3, #1090).
+QUOTA_GROUPS_ALERTED = 'quota-groups-alerted.json'
 # The warnings of the start on alert_issue in the project's ``language`` (#635); English for a
 # language without translation.
 WARNING_TEXTS = Catalog(
@@ -86,6 +90,16 @@ WARNING_TEXTS = Catalog(
                             'agent user (#415): `ops/host/migrate.md`, section "Attivazione '
                             'dell\'utente degli agent (#415)". This warning does not repeat while '
                             'the key stays empty.'),
+        'quota_groups_title': 'Fallbacks in the same quota group',
+        'quota_groups_item': ('- the fallbacks of `{agent}` are not a fallback against an '
+                              'exhausted quota (all in quota group `{group}`)'),
+        'quota_groups_text': ('These agents have fallback models that all belong to the same '
+                              'quota group as their primary model:\n\n{listed}\n\ndevloop starts '
+                              'all the same: those fallbacks still cover a retired or unknown '
+                              'model, but an exhausted quota skips the whole group. Add a '
+                              'fallback in another quota group, or rely on another reviewer in '
+                              'the pool. This warning does not repeat while the configuration '
+                              'stays the same.'),
     },
     it={
         'tables_title': 'Tabelle del file di progetto assenti',
@@ -103,6 +117,16 @@ WARNING_TEXTS = Catalog(
                             'attivare l\'utente degli agent (#415): `ops/host/migrate.md`, '
                             'sezione "Attivazione dell\'utente degli agent (#415)". Questo avviso '
                             'non si ripete finché la chiave resta vuota.'),
+        'quota_groups_title': 'Riserve nello stesso gruppo di quota',
+        'quota_groups_item': ('- le riserve di `{agent}` non sono una riserva contro la quota '
+                              '(tutte nel gruppo `{group}`)'),
+        'quota_groups_text': ('Questi agent hanno riserve che ricadono tutte nello stesso gruppo '
+                              'di quota del modello principale:\n\n{listed}\n\ndevloop parte lo '
+                              'stesso: le riserve restano utili per un modello ritirato o '
+                              'sconosciuto, ma una quota esaurita salta l\'intero gruppo. '
+                              'Aggiungere una riserva di un altro gruppo, oppure fare affidamento '
+                              'su un altro reviewer del pool. Questo avviso non si ripete finché '
+                              'la configurazione resta la stessa.'),
     })
 
 
@@ -334,6 +358,63 @@ def agent_user_warning(off, alert_issue, state, gh, out=None, language=ENGLISH, 
         path.write_text('alerted\n', encoding='utf-8')
     except OSError as exc:
         out(f'agent_user: the alert not recorded, it may repeat: {exc}')
+
+
+def quota_groups_warning(cfg, state, gh, out=None, language=None, notifier=None):
+    """Startup warnings for quota groups (ADR 0010, sections 3.1 and 3.3, #1090):
+
+    - log every configured model (primary or fallback) whose quota group is neither declared nor
+      recognised by ``DEFAULT_QUOTA_GROUPS`` (treated as a group of its own);
+    - warn for every agent whose ``fallback_models`` all share the quota group of its primary
+      model: in the log each time, and once on ``[run].alert_issue`` (``QUOTA_GROUPS_ALERTED``
+      in ``state``; forgotten when none matches, so a later regression warns again). Warning
+      only: devloop starts all the same."""
+    out = out or log
+    language = cfg.language if language is None else language
+    for key, model in unknown_quota_group_models(cfg):
+        out(f'quota_group: {key}: model {model} has no declared or default quota_group: '
+            'treated as a group of its own')
+    same = same_quota_group_fallbacks(cfg)
+    path = Path(state) / QUOTA_GROUPS_ALERTED
+    if not same:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            out(f'quota_group: {QUOTA_GROUPS_ALERTED} not removed: {exc}')
+        return
+    for key, group in same:
+        out(f'quota_group: all fallbacks of {key} are in quota group {group}: they are not a '
+            'fallback against an exhausted quota (they still cover a retired model)')
+    current = [[key, group] for key, group in same]
+    try:
+        alerted = json.loads(path.read_text(encoding='utf-8')).get('same_group')
+    except (OSError, ValueError, AttributeError):
+        alerted = None
+    if alerted == current:
+        return
+    alert_issue = cfg.run.alert_issue
+    if not alert_issue:
+        out('quota_group: no [run].alert_issue is configured: no alert for fallbacks in the '
+            'same quota group')
+        return
+    t = WARNING_TEXTS.texts(language)
+    listed = '\n'.join(t('quota_groups_item', agent=key, group=group) for key, group in same)
+    body = publishable(dispatcher_header() + f'\n## {t("quota_groups_title")}\n\n'
+                       + t('quota_groups_text', listed=listed))
+    try:
+        gh.comment(alert_issue, body)
+    except Exception as exc:  # one attempt only: its class, never its output
+        out(f'quota_group: the alert on #{alert_issue} could not be published '
+            f'({type(exc).__name__})')
+        return
+    out(f'quota_group: alert published on #{alert_issue}')
+    ping_alert(notifier, alert_issue, language)
+    try:
+        tmp = path.with_name(f'.{QUOTA_GROUPS_ALERTED}-{os.getpid()}')
+        tmp.write_text(json.dumps({'same_group': current}) + '\n', encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError as exc:
+        out(f'quota_group: the alert not recorded, it may repeat: {exc}')
 
 
 def installation_source(cfg, root):
@@ -740,8 +821,12 @@ def keep_pins(cfg):
 
 
 def run_fallback(args):
-    """``devloop fallback reset <agent>`` (#151): forget the models ``agent`` remembers
-    unavailable, so that its next turn starts from the configured model. Local files only."""
+    """``devloop fallback reset <agent>`` (#151, #1090): forget the models ``agent`` remembers
+    unavailable and the quota groups of its chain, so that its next turn starts from the
+    configured model. ``devloop fallback reset --group <name>`` (ADR 0010, section 3.3): forget
+    one quota group by name. Local files only."""
+    if bool(args.agent) == bool(args.group):
+        sys.exit('devloop: fallback reset: give an agent key or --group <name>')
     try:
         root = main_checkout()
         cfg = load(args, root)
@@ -749,12 +834,32 @@ def run_fallback(args):
     except ConfigError as exc:
         sys.exit(f'devloop: invalid config: {exc}')
     memory = unavailability.Memory(state)
+    if args.group:
+        group = args.group.strip().lower()
+        configured = {g for a in cfg.agents.values() for m in a.chain()
+                      if (g := quota_group_of(m))}
+        remembered = {g for g, _ in memory.group_entries()}
+        if not group or (group not in configured and group not in remembered):
+            sys.exit(f'devloop: fallback reset: unknown quota group {args.group!r}')
+        if memory.reset_group(group) is not None:
+            log(f'quota group {group}: forgot its unavailability')
+        else:
+            log(f'quota group {group}: not remembered unavailable')
+        return
     known = {key for key, _, _ in memory.entries()}
     if args.agent not in cfg.agents and args.agent not in known:
         sys.exit(f'devloop: fallback reset: unknown agent {args.agent!r}')
     removed = memory.reset(args.agent)
-    if removed:
+    chain_groups = (sorted({g for m in cfg.agent(args.agent).chain() if (g := quota_group_of(m))})
+                    if args.agent in cfg.agents else [])
+    removed_groups = memory.reset_groups(chain_groups)
+    if removed and removed_groups:
+        log(f'{args.agent}: forgot the unavailability of {", ".join(removed)} and quota groups '
+            f'{", ".join(removed_groups)}')
+    elif removed:
         log(f'{args.agent}: forgot the unavailability of {", ".join(removed)}')
+    elif removed_groups:
+        log(f'{args.agent}: forgot the unavailability of quota groups {", ".join(removed_groups)}')
     else:
         log(f'{args.agent}: no model remembered unavailable')
 
@@ -1431,10 +1536,12 @@ def main(argv=None):
                                      'with the line "## Direzione"')
     fallback_cmd = sub.add_parser('fallback',help='the memory of the models found unavailable')
     fallback_sub = fallback_cmd.add_subparsers(dest='fallback_command', required=True)
-    reset_cmd = fallback_sub.add_parser('reset', help='forget the models an agent remembers '
-                                                      'unavailable: its next turn starts from '
-                                                      'its configured model')
-    reset_cmd.add_argument('agent', help='the agent key, as in [agents.<key>]')
+    reset_cmd = fallback_sub.add_parser('reset', help='forget the models and quota groups an '
+                                                      'agent remembers unavailable, or one quota '
+                                                      'group by name')
+    reset_cmd.add_argument('agent', nargs='?', help='the agent key, as in [agents.<key>]')
+    reset_cmd.add_argument('--group', metavar='GROUP',
+                           help='forget a quota group by name (for example agy-gemini)')
     token_cmd = sub.add_parser('token', help='run a command after -- as an agent\'s GitHub App '
                                              'of the project, with a token limited to --perm '
                                              '(default issues=write, pull_requests=write)')
@@ -1887,6 +1994,11 @@ def _command(parser, args, argv, command, timeout):
             agent_user_warning(off, cfg.run.alert_issue, state, dispatcher.gh,
                                language=cfg.language,
                                notifier=getattr(dispatcher, 'notifier', None))
+        if args.command in ('tick', 'run') and isinstance(cfg, Config) and dispatcher is not None:
+            # Quota groups (ADR 0010, sections 3.1 and 3.3, #1090): log unknown models, and warn
+            # once on alert_issue when every fallback of an agent shares its primary's group.
+            quota_groups_warning(cfg, state, dispatcher.gh, language=cfg.language,
+                                 notifier=getattr(dispatcher, 'notifier', None))
         if args.command == 'cleanup':
             ws = dispatcher.ws
             kept = ws.kept_paths()

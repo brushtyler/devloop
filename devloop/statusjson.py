@@ -11,7 +11,8 @@ and the warnings on the labels of the agents; with #1005 the operator's directio
 channel of the notices with the logins the requests for a decision mention, and the label of
 the tracking issues; with #1012 the test commands the turns of each agent admit, the transition
 of the operator label from its old name, and the open findings of the integrity check of each
-PR, so that every section of the text has its field. Its codes are those of devloop,
+PR; with #1090 the quota groups remembered unavailable, so that every section of the text has
+its field. Its codes are those of devloop,
 never translated; a value devloop does not have is ``null``, the absence of elements an empty
 list. The contract, its compatibility and its errors are in ``docs/devloop/reference.md``
 («devloop status --json»).
@@ -54,7 +55,9 @@ KEYS = ('schema_version', 'generated_at', 'project', 'activity', 'prs', 'issues'
         'direction', 'notify', 'tracking',
         # #1012, added to v1: the admitted commands and the transition of the labels (the open
         # findings of integrity are ``integrity_findings`` of each PR).
-        'commands', 'label_transition')
+        'commands', 'label_transition',
+        # #1090, added to v1: the quota groups remembered unavailable (ADR 0010, Q10-1).
+        'unavailable_quota_groups')
 # The states of an action (``activity``), as the text of ``devloop status`` names them.
 ACTION_STATES = ('running', 'stalled', 'interrupted')
 # Where an escalation waits: its label, ``agent:needs-operator`` or ``agent:needs-supervisor``.
@@ -253,6 +256,14 @@ def unavailable_section(state_dir, now):
     memory = unavailability.Memory(state_dir, clock=lambda: now)
     return [{'agent': key, 'model': model, 'since': entry['since'], 'until': entry['until'],
              'reason': entry['reason']} for key, model, entry in memory.entries()]
+
+
+def unavailable_groups_section(state_dir, now):
+    """The quota groups remembered unavailable until their time (#1090, ADR 0010, Q10-1), as
+    ``devloop status`` shows them."""
+    memory = unavailability.Memory(state_dir, clock=lambda: now)
+    return [{'group': group, 'since': entry['since'], 'until': entry['until'],
+             'reason': entry['reason']} for group, entry in memory.group_entries()]
 
 
 def measure_family(key):
@@ -579,7 +590,7 @@ def label_transition_section(cfg, gh):
 
 
 def empty_parity(cfg):
-    """The keys of #998, #1002, #1005 and #1012 with nothing to show: ``null`` and empty
+    """The keys of #998, #1002, #1005, #1012 and #1090 with nothing to show: ``null`` and empty
     lists."""
     return {'pin': {'behind': None, 'failed': None, 'held': []}, 'unavailable_models': [],
             'measures': [],
@@ -593,7 +604,8 @@ def empty_parity(cfg):
                          'issues': [{'number': n, 'keys': list(keys), 'labelled': None}
                                     for n, keys in tracking.tracking_issues(cfg).items()],
                          'not_configured': []},
-            'commands': commands_section(cfg), 'label_transition': empty_transition(cfg)}
+            'commands': commands_section(cfg), 'label_transition': empty_transition(cfg),
+            'unavailable_quota_groups': []}
 
 
 def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diagnostics,
@@ -605,8 +617,9 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
     not be read; nothing is deduced from it, so a PR among them has ``rounds`` and
     ``integrity_findings`` ``null`` and no next action on one of them is listed. ``parity``:
     the keys of #998 (``pin``, ``unavailable_models``, ``measures``, ``budget``), of #1002
-    (``runtime_defaults``, ``choices``), of #1005 (``direction``, ``notify``, ``tracking``) and
-    of #1012 (``commands``, ``label_transition``), each ``null`` or empty without it."""
+    (``runtime_defaults``, ``choices``), of #1005 (``direction``, ``notify``, ``tracking``),
+    of #1012 (``commands``, ``label_transition``) and of #1090 (``unavailable_quota_groups``),
+    each ``null`` or empty without it."""
     unreadable = set(unreadable)
     working, held = pr_counts(snap, planned)
     return {
@@ -744,6 +757,8 @@ def collect(cfg, state, dispatcher, now=None, alive=activity.pid_alive,
     parity['commands'] = commands_section(cfg)
     parity['label_transition'], found = label_transition_section(cfg, dispatcher.gh)
     diagnostics += found
+    # #1090: the quota groups remembered unavailable (ADR 0010, Q10-1).
+    parity['unavailable_quota_groups'] = unavailable_groups_section(state, now)
     escalations = []
     for kind, number, labels in items:
         if number in threads.failed:

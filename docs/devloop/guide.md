@@ -1281,7 +1281,10 @@ Once the keys are renamed, claude can join the reviewer pool as its third review
 With `[review_policy] provider_quorum = true`, off by default, every agent declares its
 `provider`; a reviewer must differ by tuple from everyone who wrote the PR, at least one
 reviewer of the round is of another provider, a reviewer never falls back on a model of an
-author's provider, and a new round skips a reviewer whose models are all remembered unavailable.
+author's provider, and a new round skips a reviewer whose models are all remembered unavailable
+(a reviewer whose quota group is remembered exhausted is skipped at a new round even without
+`provider_quorum` or `fallback_models`, never mid-round and never dropping an owner of an open
+finding: ADR 0010, section 3.3, #1090).
 See
 [Reviewers by provider and the third reviewer](reference.md#reviewers-by-provider-and-the-third-reviewer).
 With `[review_policy] fallback_provider_ban = true` (#410, ADR 0005, P5-6), off by default and
@@ -3805,7 +3808,7 @@ on the host. Telegram takes the details of the host, never a secret nor a vulner
 devloop="python3 -m devloop --project-config .devloop/project.toml --local-config .devloop/config.local.toml"
 $devloop setup            # create the agent:* labels, the priority:* labels, the review level labels (reviews:0 only when level 0 is on) and the impl:<kind> and rev:<kind> labels of the admitted agents (see Choose who works on an issue or a PR)
 $devloop status           # running action, devloop PRs (with rounds counted on max_review_rounds, merge state and conflicts), ready issues in start order with their priority, planned actions; with [budget] on, the budget of the stories in progress; a pinned copy behind origin/main in the files of the installation; the operator's direction in force; the channel of the notices and operator_mentions; the label tracking:attiva of the tracking issues in use (see Tracking issues in use); an agent that does not admit test_cmd or prompts.module_test_cmd (reference, "Test commands of the agents"); the missing labels of the admitted agents and the open issues and PRs whose choice names an agent no longer configured (reference, "The labels of the agents")
-$devloop status --json    # the same reading as one JSON object of schema v1 on stdout, the diagnostics on stderr, for the control plane; with the pin, the models unavailable, the temporary measures with the raised caps, the budget, the runtime defaults, the choices of the agents, the direction, the channel of the notices, the label of the tracking issues, the test commands the agents admit, the transition of the operator label and the open integrity findings of each PR too: every section of the text has its field (reference, "devloop status --json")
+$devloop status --json    # the same reading as one JSON object of schema v1 on stdout, the diagnostics on stderr, for the control plane; with the pin, the models and quota groups unavailable, the temporary measures with the raised caps, the budget, the runtime defaults, the choices of the agents, the direction, the channel of the notices, the label of the tracking issues, the test commands the agents admit, the transition of the operator label and the open integrity findings of each PR too: every section of the text has its field (reference, "devloop status --json")
 $devloop apps             # check the GitHub App of each actor, on the project's repo and with its key_dir
 $devloop tick --dry-run   # print the ready issues in start order and the plan, change nothing (no lock: it runs beside a dispatcher)
 $devloop tick             # run one round
@@ -3817,7 +3820,7 @@ $devloop watch --timeout 3600  # wait for the next change on GitHub, for the sup
 $devloop pin origin/main  # pin a commit of origin, after its smoke test (see Run from a pinned installation)
 $devloop report --day 2026-11-16  # print the summary of a UTC day from devloop's records (default: today; --publish: on [report] issue, see Daily summary)
 $devloop direction        # print the operator's direction in force, from [direction] issue (see Project direction)
-$devloop fallback reset agy-reviewer  # forget the models agy-reviewer remembers unavailable (see Memory of unavailable models)
+$devloop fallback reset agy-reviewer  # forget the models agy-reviewer remembers unavailable and the quota groups of its chain (or --group <name> for one quota group; see Memory of unavailable models)
 $devloop token claude -- gh pr comment 70 --body-file reply.md  # run a command as an agent's app of the project (see GitHub identities; scripts/agent-token.py calls it)
 $devloop clone /path/of/the/clone  # the first clone of the managed repository, private too, with a token of the dispatcher's app limited to contents=read; it reads only repo and [apps] of the overlay (reference, "Clone and fetch of the managed repository")
 $devloop fetch --check    # reach the base branch of the managed repository with the dispatcher's token, writing nothing; without --check, its fetch as the loop makes it (reference, "Clone and fetch of the managed repository")

@@ -260,7 +260,8 @@ class SelectionTests(unittest.TestCase):
         d = Dispatcher(CFG, FakeGH(), FakeWS(), FakeRunner(), log=lambda m: None)
         with mock.patch('devloop.dispatch_merge.check_choice', wraps=choice.check) as called:
             self.assertEqual(d._select(pr(), 1), (['codex'], ''))
-        self.assertEqual(called.call_args.args[:3], (CFG, REVIEWERS, ['codex']))
+        self.assertIn((CFG, REVIEWERS, ('codex',)),
+                      [call.args[:3] for call in called.call_args_list])
 
     def test_the_takeover_calls_check(self):
         with mock.patch('devloop.planning.check', wraps=choice.check) as called:

@@ -51,7 +51,7 @@ from .agentchoice import pr_implementer, pr_implementers, replaced_profiles
 from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
-from .config import LEGACY_NEEDS_OPERATOR, same_agent
+from .config import LEGACY_NEEDS_OPERATOR, quota_group_of, same_agent
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
                      owner_of, round_verdict, trust_policy_parts)
@@ -1076,7 +1076,12 @@ class MergeMixin:
         included, in the same way (``ActionsMixin._do_review``).
 
         With ``review_policy.provider_quorum`` (ADR 0005, P5-5, #409) the reviewers are chosen
-        by ``_select_by_provider`` instead; ``fresh`` and ``reviews`` matter only there.
+        by ``_select_by_provider`` instead. At every configuration (ADR 0010, section 3.3),
+        without ``fresh`` an open or promoted round keeps its reviewers while they still meet the
+        rules, and ``fresh`` (a new round, ``_fresh_receipt``) prefers owners of open findings,
+        then reviewers whose chain is not remembered unavailable (by quota group at every
+        configuration, and by per-model memory with ``provider_quorum``), then configuration
+        order.
 
         Every constraint on a reviewer and on the group is that of ``choice.check`` (ADR 0012,
         section 3.7), with the data of the round (``_review_context``).
@@ -1095,20 +1100,47 @@ class MergeMixin:
             if self._unverifiable(context):
                 return [], (t('select_unverifiable') if self._unknown_records(pr)
                             else t('select_unverifiable_one', implementer=pr.meta['implementer']))
-            for key in (chosen if chosen is not None else (pr.meta['reviewer'], *cfg.pool())):
-                if check_choice(cfg, REVIEWERS, [key], context):
-                    return [key], ''
-            return [], t('select_none_one', implementer=implementer)
-        context = self._review_context(pr, level, authors=self._authors(pr))
-        if self._unverifiable(context):
-            return [], t('select_unverifiable')
-        pool = chosen if chosen is not None else cfg.pool()
-        candidates = [key for key in pool
+            keys = chosen if chosen is not None else (pr.meta['reviewer'], *cfg.pool())
+            empty_problem = t('select_none_one', implementer=implementer)
+        else:
+            context = self._review_context(pr, level, authors=self._authors(pr))
+            if self._unverifiable(context):
+                return [], t('select_unverifiable')
+            keys = chosen if chosen is not None else cfg.pool()
+            empty_problem = t('select_pool', pool=', '.join(f'`{key}`' for key in keys))
+        return self._select_group(pr, level, keys, context, fresh, reviews, empty_problem)
+
+    def _select_group(self, pr, level, keys, context, fresh, reviews, empty_problem):
+        """Choose a valid group of ``level`` reviewers from ``keys`` under ``context``
+        (``choice.check``): keep the latest round's reviewers when ``not fresh`` and still valid;
+        otherwise prefer groups keeping the most owners of open findings, then groups without an
+        unavailable reviewer (``_unavailable_reviewer``), then configuration order."""
+        cfg = self.cfg
+        candidates = [key for key in dict.fromkeys(keys)
                       if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
-        for group in itertools.combinations(candidates, level):
-            if check_choice(cfg, REVIEWERS, group, context):
-                return list(group), ''
-        return [], t('select_pool', pool=', '.join(f'`{key}`' for key in pool))
+
+        def valid(group):
+            # Reviewers of the candidates (a kept round may name a key no longer in the pool),
+            # and the constraints of the group: how many, distinct, the quorum rule.
+            return (all(key in candidates for key in group)
+                    and bool(check_choice(cfg, REVIEWERS, group, context)))
+        kept = None if fresh else self._round_reviewers(
+            pr.reviews if reviews is None else reviews, level)
+        if kept is not None and valid(kept):
+            return kept, ''
+        groups = [list(g) for g in itertools.combinations(candidates, level) if valid(g)]
+        if not groups:
+            return [], empty_problem
+        # The owners of open findings who may review: only they close their findings.
+        owners = {f['owner'] for f in open_findings(pr.reviews, pr.closures)} & set(candidates)
+        quota_only = not cfg.review_policy.provider_quorum
+        out = {key for key in candidates if self._unavailable_reviewer(key, quota_only=quota_only)}
+        # ``min`` keeps the first of equals: the configuration order decides the rest.
+        selected = min(groups, key=lambda g: (len(owners - set(g)), bool(out & set(g))))
+        for key in sorted(out & (set(groups[0]) - set(selected))):
+            self.log(f'  reviewer {key} skipped: every model of its chain is remembered '
+                     'unavailable')
+        return selected, ''
 
     def _round_choice(self, pr, reviews=None, fresh=False):
         """The set of reviewers chosen for ``pr`` that its selection uses (ADR 0012, P12-3,
@@ -1188,32 +1220,9 @@ class MergeMixin:
         chosen = self._chosen_keys(pr, reviews, fresh)
         keys = (chosen if chosen is not None
                 else (pr.meta['reviewer'], *cfg.pool()) if level == 1 else cfg.pool())
-        # The reviewers that meet the constraints of each reviewer (``choice.check``).
-        candidates = [key for key in dict.fromkeys(keys)
-                      if check_choice(cfg, REVIEWERS, [key], replace(context, stage=CANDIDATE))]
-
-        def valid(group):
-            # Reviewers of the candidates (a kept round may name a key no longer in the pool),
-            # and the constraints of the group: how many, distinct, the quorum rule.
-            return (all(key in candidates for key in group)
-                    and bool(check_choice(cfg, REVIEWERS, group, context)))
-        kept = None if fresh else self._round_reviewers(
-            pr.reviews if reviews is None else reviews, level)
-        if kept is not None and valid(kept):
-            return kept, ''
-        groups = [list(g) for g in itertools.combinations(candidates, level) if valid(g)]
-        if not groups:
-            return [], t('select_pool_provider',
-                         pool=', '.join(f'`{key}`' for key in cfg.pool()))
-        # The owners of open findings who may review: only they close their findings.
-        owners = {f['owner'] for f in open_findings(pr.reviews, pr.closures)} & set(candidates)
-        out = {key for key in candidates if self._unavailable_reviewer(key)}
-        # ``min`` keeps the first of equals: the configuration order decides the rest.
-        chosen = min(groups, key=lambda g: (len(owners - set(g)), bool(out & set(g))))
-        for key in sorted(out & (set(groups[0]) - set(chosen))):
-            self.log(f'  reviewer {key} skipped: every model of its chain is remembered '
-                     'unavailable')
-        return chosen, ''
+        empty_problem = t('select_pool_provider',
+                          pool=', '.join(f'`{key}`' for key in cfg.pool()))
+        return self._select_group(pr, level, keys, context, fresh, reviews, empty_problem)
 
     def _findings_reviewers(self, pr, receipt):
         """The findings-only reviewer of a new round of ``pr`` under ``receipt`` (ADR 0005, D8,
@@ -1248,25 +1257,39 @@ class MergeMixin:
             return None
         return list(receipt['reviewers'])
 
-    def _unavailable_reviewer(self, key):
-        """Whether every model of the chain of reviewer ``key`` is remembered unavailable
-        (#151): its turn would run no CLI. Only an agent with fallback models is remembered."""
-        agent = self.cfg.agent(key)
-        if self.memory is None or not agent.fallback_models:
+    def _model_remembered(self, agent, candidate, *, quota_only=False):
+        """Whether ``candidate`` (an ``AgentConfig`` of ``agent.chain()``) is remembered
+        unavailable in ``self.memory``: by its quota group for every agent (ADR 0010, section
+        3.3), or, without ``quota_only`` and for an agent with ``fallback_models``, by its
+        ``(key, model)`` pair."""
+        if self.memory is None:
             return False
-        return all(self.memory.active(key, m.model) is not None for m in agent.chain())
+        group = quota_group_of(candidate)
+        if group and self.memory.active_group(group) is not None:
+            return True
+        if quota_only or not agent.fallback_models:
+            return False
+        return self.memory.active(candidate.key, candidate.model) is not None
+
+    def _unavailable_reviewer(self, key, *, quota_only=False):
+        """Whether every model of the chain of reviewer ``key`` is remembered unavailable
+        (#151, ADR 0010, section 3.3): its turn would run no CLI. A remembered quota group holds
+        for every agent, even without ``fallback_models``; per-model memory holds only for
+        agents with ``fallback_models`` (and only when ``not quota_only``)."""
+        if self.memory is None:
+            return False
+        agent = self.cfg.agent(key)
+        return all(self._model_remembered(agent, m, quota_only=quota_only) for m in agent.chain())
 
     def _fresh_receipt(self, pr, receipt):
         """``receipt`` with the reviewers a new round chooses (``_select`` with ``fresh``):
-        with ``review_policy.provider_quorum``, or when the set of reviewers chosen for the PR
-        in effect now is not the one ``receipt`` was computed with (ADR 0012, P12-3: the choice
-        holds from the next round); else ``receipt`` as it is."""
+        re-evaluated at every configuration so a reviewer whose quota group is exhausted gives
+        its place to the next valid one (ADR 0010, section 3.3), and so a reviewer choice in
+        effect now applies from the next round (ADR 0012, P12-3)."""
         if receipt['level'] == ZERO_LEVEL:
             return receipt
         policy = self.cfg.review_policy
         choice = self._round_choice(pr, fresh=True)
-        if not policy.provider_quorum and choice == receipt.get(RECEIPT_FIELD):
-            return receipt
         reviewers = self._select(pr, receipt['level'], fresh=True)[0]
         if reviewers == receipt['reviewers'] and choice == receipt.get(RECEIPT_FIELD):
             return receipt
