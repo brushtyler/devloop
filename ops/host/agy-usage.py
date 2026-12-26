@@ -50,8 +50,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from devloop.quota import AGY_GROUPS, Store, normalize_entry  # noqa: E402
-from devloop.unavailability import iso  # noqa: E402
+from devloop.quota import AGY_GROUPS, Store, normalize_entry
+from devloop.unavailability import iso
 
 # Le dimensioni del terminale virtuale.
 ROWS, COLS = 50, 160
@@ -342,29 +342,25 @@ class _Session:
 
 def _stop(pid, fd):
     """Chiude agy: il terminale, poi SIGTERM al suo gruppo di processi e, dopo
-    ``STOP_SECONDS``, SIGKILL."""
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+    ``STOP_SECONDS``, SIGKILL; raccoglie il processo, perché non resti zombie.
+
+    ``fd`` è del solo ``read``, che lo chiude solo qui. agy guida il suo gruppo (``pty.fork``
+    la mette in una sessione nuova) e nessun altro la raccoglie: finché non è raccolta, anche
+    zombie, il gruppo c'è. Un ``ProcessLookupError`` di ``killpg`` vuol dire quindi che è già
+    raccolta, e non resta nulla da fare."""
+    os.close(fd)
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except ProcessLookupError:
+            return
         end = time.monotonic() + STOP_SECONDS
         while time.monotonic() < end:
-            try:
-                done, _ = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                return
+            done, _ = os.waitpid(pid, os.WNOHANG)
             if done:
                 return
             time.sleep(0.05)
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
+    os.waitpid(pid, 0)
 
 
 def read(command, timeout, settle, clock=time.time):
