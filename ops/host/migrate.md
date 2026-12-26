@@ -6131,6 +6131,85 @@ automatico dopo il merge o quello a mano), a loop fermo (`sudo systemctl stop de
    CLI; dopo il primo turno di agy, `check-host.sh --no-apps` deve dare ancora `ok` su
    `~/.gemini/antigravity-cli`, con il link ricreato da agy.
 
+### Il residuo della prova di agy (#1130)
+
+La prova dello strumento di shell di agy che `check-host.sh` esegue come l'utente degli agent
+(passo `CLI degli agent`, senza `--read-only` né `--dry-run`) può lasciare la directory vuota
+`~/.gemini/antigravity-cli/persistent_terminals`. La lista delle voci ammesse non la contiene, e
+la verifica delle directory delle CLI di `check-host.sh` viene prima della prova: il controllo
+passava, e il successivo avvio di devloop si rifiutava per una voce sconosciuta.
+
+Dal #1130 `check-host.sh` guarda quella sola voce prima della prova di agy. L'assenza prima della
+prova non basta ad attribuirla alla prova: un altro processo dell'utente degli agent, per esempio
+un turno di agy di un altro progetto con lo stesso `AGENT_HOME`, può crearla mentre la prova gira.
+Per questo, se manca, `check-host.sh` la crea lui, come l'utente degli agent, su un nome suo
+(`persistent_terminals.check-host.XXXXXXXX`, con `mktemp -d`), ne annota lì l'identità
+(dispositivo, inode e nascita), e solo dopo la mette al suo posto con `mv -n`, una rinomina che non
+sostituisce quello che un altro processo avesse creato nel frattempo: fra la creazione e l'identità
+nessun altro processo può sostituirla. Annota l'identità solo se dopo la rinomina al suo posto c'è
+ancora la sua; altrimenti toglie la sua dal nome suo, e quello che c'è resta di origine incerta. La
+prova la trova già. Dopo la prova toglie, come
+l'utente degli agent, solo quella stessa directory, ancora vuota, non un link, dell'utente degli
+agent: la riga è `ok: …/persistent_terminals, creata da check-host per la prova di agy e vuota
+dopo, tolta come <AGENT_USER> (#1130)`. Fra un controllo sul percorso e la rimozione un altro
+processo potrebbe sostituire la directory: per questo `check-host.sh` prima la sposta, con una
+rinomina atomica, su una directory vuota sua nella stessa directory di agy
+(`persistent_terminals.check-host.XXXXXXXX`, con `mktemp -d`, un nome che nessun altro conosce),
+poi controlla l'identità di quello che ha spostato e toglie con `rmdir` solo quel nome. Se ha
+spostato un'altra directory, o la sua non è più vuota, la rimette al suo posto con `mv -n`, che
+non sostituisce quello che un altro processo avesse creato nel frattempo. Non tocca nient'altro:
+
+- una `persistent_terminals` che c'era già prima della prova, vuota o no, resta com'è, e la
+  verifica delle directory delle CLI la segnala come voce fuori dalla lista;
+- una che dopo la prova non è vuota, non è più quella che `check-host.sh` ha creato (un altro
+  processo l'ha tolta e rifatta), o che `check-host.sh` non ha potuto creare e mettere al suo posto
+  prima della prova (un altro processo l'ha creata per primo o l'ha sostituita subito dopo la
+  rinomina, o manca la directory di agy), resta, ed è un errore: `dopo
+  la prova di agy c'è …/persistent_terminals, non la directory vuota che check-host aveva creato
+  per la prova (non vuota, sostituita o di origine incerta)`. A loop fermo si guarda che cosa
+  contiene e si cerca da dove viene, come per [una voce
+  sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e la si rimuove come l'utente
+  degli agent. È un errore allo stesso modo una `persistent_terminals` che un altro processo crea
+  mentre `check-host.sh` toglie la sua, dopo la riga `ok`: resta;
+- se `check-host.sh` non può rimettere al suo posto quello che ha spostato, perché nel frattempo un
+  altro processo ha creato un'altra `persistent_terminals`, lascia entrambe e lo dice: `… è in
+  …/persistent_terminals.check-host.XXXXXXXX`. Si guardano tutte e due come sopra.
+
+Un `check-host.sh` interrotto durante la prova di agy lascia la directory che ha creato, o una
+`persistent_terminals.check-host.XXXXXXXX`: la si tratta come una di origine incerta, e la
+verifica delle directory delle CLI la segnala come voce fuori dalla lista.
+
+La lista delle voci ammesse, il rifiuto all'avvio e i permessi dell'host non cambiano.
+
+**Passo sull'host, dopo il merge** (il collaudo). Non c'è nulla da installare: `check-host.sh` si
+esegue dal checkout dell'operatore, aggiornato a `origin/main`. Il collaudo ferma il servizio, e
+si fa dentro la [manutenzione dell'host](#ogni-cambio-con-un-passo-sullhost), con l'autorizzazione
+dell'operatore per la fermata:
+
+1. `devloop --project <progetto> maintenance start "Il residuo della prova di agy (#1130)"`,
+   come root;
+2. aggiornare il checkout dell'operatore a `origin/main` e fare il pin a mano con il comando
+   `devloop` dell'host (`devloop --project <progetto> pin origin/main`), come root;
+3. verificare che `~/.gemini/antigravity-cli/persistent_terminals` dell'utente degli agent manchi
+   prima della prova; se c'è, si segue [una voce
+   sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli) prima di andare avanti;
+4. il controllo completo, come root: `sudo bash <checkout>/ops/host/check-host.sh --no-apps`.
+   Nel passo `CLI degli agent` la prova di agy riesce e c'è la riga `ok` del #1130 qui sopra;
+   dopo il controllo la voce manca;
+5. l'attribuzione: la riga `ok` del #1130 non dice se agy crea la directory, che trova già
+   creata; si ripete a mano la prova di agy come al passo 5 di [File delle CLI di root sull'utente degli agent
+   (#438)](#file-delle-cli-di-root-sullutente-degli-agent-438) e si guarda se la voce compare; dopo
+   il primo turno ordinario di agy si guarda se la lascia anche un turno. Una voce lasciata da un
+   turno ordinario, o comparsa in un'altra directory delle CLI, non è coperta da questa PR: lo si
+   dice all'operatore, che apre un'issue;
+6. `devloop --project <progetto> maintenance end`, come root, e la verifica della sua sezione:
+   il servizio `active` e nessun rifiuto dell'avvio nelle ultime righe di `run.log` dello
+   `state_dir`, con l'isolamento attivo.
+
+**Rollback.** Il pin della copia di prima e il checkout dell'operatore al commit di prima: la
+prova di agy torna a poter lasciare la directory, che si toglie a mano come l'utente degli
+agent, a loop fermo, prima dell'avvio.
+
 ## Attivazione dell'utente degli agent (#415)
 
 Finché l'overlay non imposta `[agent_user] name`, gli agent e i test girano come `devloop`:
