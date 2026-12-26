@@ -38,27 +38,41 @@ _STATUS = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 _MS_THRESHOLD = 1_000_000_000_000
 
 
+def _finite_float(value):
+    """Convert an ``int`` or ``float`` (excluding ``bool``) to a finite ``float``, or None when
+    not a number, infinite, NaN, or too large to represent as ``float``."""
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def utilization_to_percent(value):
     """Convert a CLI ``utilization`` value to a 0..100 percentage, or None when absent or
     invalid. Claude reports a 0..1 ratio (multiplied by 100); a value in ``(1, 100]`` is
-    accepted as an already-scaled percentage. Booleans, NaN, infinities and out-of-range
-    values return None."""
-    if type(value) not in (int, float) or not math.isfinite(value):
+    accepted as an already-scaled percentage. Booleans, NaN, infinities, unrepresentable
+    integers and out-of-range values return None."""
+    number = _finite_float(value)
+    if number is None:
         return None
-    if 0 <= value <= 1:
-        return round(float(value) * 100, 2)
-    if 1 < value <= 100:
-        return round(float(value), 2)
+    if 0 <= number <= 1:
+        return round(number * 100, 2) or 0.0
+    if 1 < number <= 100:
+        return round(number, 2)
     return None
 
 
 def stored_percent(value):
     """Validate an already-scaled ``used_percent`` in ``[0, 100]``, or None. Never rescales
     values in ``[0, 1]`` so small percentages such as ``0.5`` round-trip unchanged."""
-    if type(value) not in (int, float) or not math.isfinite(value):
+    number = _finite_float(value)
+    if number is None:
         return None
-    if 0 <= value <= 100:
-        return round(float(value), 2)
+    if 0 <= number <= 100:
+        return round(number, 2) or 0.0
     return None
 
 
@@ -66,24 +80,29 @@ def reset_iso(value):
     """Normalise a CLI ``resetsAt`` value (positive epoch seconds, epoch milliseconds, or a
     timezone-aware ISO 8601 timestamp) to UTC ``YYYY-MM-DDTHH:MM:SSZ``, or None."""
     if type(value) in (int, float):
-        if not math.isfinite(value) or value <= 0:
+        number = _finite_float(value)
+        if number is None or number <= 0:
             return None
-        epoch = value / 1000.0 if value >= _MS_THRESHOLD else float(value)
         try:
-            return iso(epoch)
+            epoch = number / 1000.0 if number >= _MS_THRESHOLD else number
+            rendered = iso(epoch)
         except (OverflowError, OSError, ValueError):
             return None
+        return rendered if parse_iso(rendered) is not None else None
     if isinstance(value, str):
         text = value.strip()
         if not text:
             return None
         try:
             dt = datetime.fromisoformat(text)
-        except ValueError:
+            if dt.tzinfo is None:
+                return None
+            utc = dt.astimezone(timezone.utc)
+            rendered = (f'{utc.year:04d}-{utc.month:02d}-{utc.day:02d}'
+                        f'T{utc.hour:02d}:{utc.minute:02d}:{utc.second:02d}Z')
+        except (OverflowError, OSError, ValueError):
             return None
-        if dt.tzinfo is None:
-            return None
-        return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        return rendered if parse_iso(rendered) is not None else None
     return None
 
 
@@ -194,7 +213,7 @@ class Store:
     def _read(self):
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {'groups': {}}
         if not isinstance(data, dict) or data.get('version') != VERSION:
             return {'groups': {}}

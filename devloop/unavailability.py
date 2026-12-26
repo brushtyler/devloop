@@ -80,7 +80,7 @@ def parse_iso(value):
     try:
         return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(
             tzinfo=timezone.utc).timestamp()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 

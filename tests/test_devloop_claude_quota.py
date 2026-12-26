@@ -414,6 +414,100 @@ class ClaudeStreamAndQuotaTests(unittest.TestCase):
         self._run_review_tick(cli_later, clock=Clock(NOW + 60))
         self.assertEqual(store.get('claude')['read_at'], NOW_ISO)
 
+    def test_unrepresentable_quota_values_do_not_fail_turn_and_preserve_valid_fields(self):
+        # Overflowing integers (10**400 -> OverflowError in float/isfinite) and timezone shifts
+        # past datetime.min/max (OverflowError in astimezone) must drop only the unrepresentable
+        # field, keep valid sibling fields, return structured_output and still write the turn log.
+        cases = {
+            'utilization int overflow': (
+                rate_limit_event(
+                    {'utilization': 10**400, 'resetsAt': RESET_5H, 'status': 'allowed'},
+                    {'utilization': 0.15, 'resetsAt': RESET_7D, 'status': 'allowed'},
+                ),
+                {
+                    'five_hour': {'status': 'allowed', 'resets_at': RESET_5H_ISO},
+                    'seven_day': {'status': 'allowed', 'used_percent': 15.0,
+                                  'resets_at': RESET_7D_ISO},
+                },
+            ),
+            'resetsAt int overflow': (
+                rate_limit_event(
+                    {'utilization': 0.42, 'resetsAt': 10**400, 'status': 'allowed'},
+                ),
+                {'five_hour': {'status': 'allowed', 'used_percent': 42.0}},
+            ),
+            'resetsAt float max overflow': (
+                rate_limit_event(
+                    {'utilization': 0.3, 'resetsAt': 10**308, 'status': 'allowed'},
+                ),
+                {'five_hour': {'status': 'allowed', 'used_percent': 30.0}},
+            ),
+            'resetsAt iso min astimezone overflow': (
+                rate_limit_event(
+                    {'utilization': 0.25, 'resetsAt': '0001-01-01T00:00:00+01:00',
+                     'status': 'allowed'},
+                ),
+                {'five_hour': {'status': 'allowed', 'used_percent': 25.0}},
+            ),
+            'resetsAt iso max astimezone overflow': (
+                rate_limit_event(
+                    {'utilization': 0.5, 'resetsAt': '9999-12-31T23:59:59-01:00',
+                     'status': 'allowed_warning'},
+                ),
+                {'five_hour': {'status': 'allowed_warning', 'used_percent': 50.0}},
+            ),
+            'only unrepresentable fields': (
+                rate_limit_event(
+                    {'utilization': -10**400, 'resetsAt': -10**400},
+                    {'utilization': 10**400, 'resetsAt': '0001-01-01T00:00:00+01:00'},
+                ),
+                None,
+            ),
+        }
+        for idx, (name, (event, expected_windows)) in enumerate(cases.items()):
+            with self.subTest(name):
+                log_dir = self.root / f'logs-overflow-{idx}'
+                stdout = stream_json(event, claude_result(structured_output=raw_review()))
+                runner = agents.AgentRunner(log_dir, 10, run=FakeClaudeCLI((0, stdout, '')),
+                                            clock=Clock(NOW))
+                result = runner.run(CFG.agent('claude'), 'review', 'p', 'review',
+                                    str(self.root), 'pr-1')
+                self.assertEqual(result, raw_review())
+                logs = list(log_dir.glob('*.log'))
+                self.assertEqual(len(logs), 1)
+                if expected_windows is None:
+                    self.assertIsNone(runner.last_quota)
+                else:
+                    self.assertEqual(runner.last_quota, {
+                        'group': 'claude',
+                        'read_at': NOW_ISO,
+                        'windows': expected_windows,
+                    })
+
+        # Persisted quota-state.json with overflowing numbers also drops only invalid fields.
+        state = self.root / 'overflow-store'
+        state.mkdir()
+        (state / quota.FILE).write_text(json.dumps({
+            'version': quota.VERSION,
+            'groups': {
+                'claude': {
+                    'read_at': NOW_ISO,
+                    'windows': {
+                        'five_hour': {
+                            'status': 'allowed',
+                            'used_percent': 10**400,
+                            'resets_at': '0001-01-01T00:00:00+01:00',
+                        },
+                    },
+                },
+            },
+        }), encoding='utf-8')
+        store = quota.Store(state, clock=Clock(NOW))
+        self.assertEqual(store.get('claude'), {
+            'read_at': NOW_ISO,
+            'windows': {'five_hour': {'status': 'allowed'}},
+        })
+
     def test_quota_store_atomic_ordering_and_small_percent_roundtrip(self):
         state = self.root / 'store-state'
         store = quota.Store(state, clock=Clock(NOW))
