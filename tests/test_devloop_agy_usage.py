@@ -106,6 +106,31 @@ class ParserTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(Unrecognized):
                 parse(text, NOW)
 
+    def test_a_complete_screen_with_a_repetition_or_an_unknown_line_is_refused_whole(self):
+        # Each screen keeps both groups with both windows valid, so only the check of the
+        # repetition or of the unknown line can refuse it: without that check parse would give
+        # EXPECTED.
+        second_gemini = ('│ Gemini │\n'
+                         '│   Weekly limit    10% remaining   Resets in 1d │\n'
+                         '│   5-hour limit    20% remaining   Resets in 1h │\n')
+        cases = {
+            'a complete group twice': (SCREEN + second_gemini, 'compare due volte'),
+            'a limit twice, both windows kept': (screen_with(
+                '│   5-hour limit    40%',
+                '│   Weekly limit    10% remaining   Resets in 1d │\n'
+                '│   5-hour limit    40%'), 'compare due volte'),
+            'a line with a percentage used': (screen_with(
+                '│   5-hour limit    40%', '│   72% used │\n│   5-hour limit    40%'),
+                'non è un limite riconosciuto'),
+            'a line with a label and no percentage': (screen_with(
+                '│   Models: Claude Opus', '│   Weekly limit: unavailable │\n'
+                                          '│   Models: Claude Opus'),
+                'non è un limite riconosciuto'),
+        }
+        for case, (text, message) in cases.items():
+            with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, message):
+                parse(text, NOW)
+
     def test_a_group_or_a_window_missing_is_refused_whole(self):
         head, gemini, claude_gpt = SCREEN.split('╭', 2)
         cases = {
