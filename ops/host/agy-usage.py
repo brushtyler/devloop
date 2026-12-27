@@ -7,12 +7,15 @@ limite settimanale e quello di 5 ore, con la percentuale rimasta e il tempo alla
 script:
 
 - apre agy (``--agy``, default ``agy``) in un terminale virtuale (uno pseudo-terminale di
-  ``ROWS`` x ``COLS``, disegnato da ``Screen``), aspetta che lo schermo si fermi, scrive
-  ``/usage``, controlla che compaia nell'input e lo manda con Invio: nessun altro tasto, quindi
-  nessun prompt al modello;
+  ``ROWS`` x ``COLS``, disegnato da ``Screen``), aspetta che lo schermo si fermi, controlla che
+  la riga dell'input (la sola che comincia con l'indicatore del prompt, ``PROMPT``) sia vuota,
+  scrive ``/usage``, controlla che quella riga mostri solo ``/usage`` e lo manda con Invio:
+  nessun altro tasto, quindi nessun prompt al modello; un input già scritto, o non
+  riconosciuto, ferma la lettura prima di Invio;
 - legge lo schermo entro ``--timeout`` secondi, quando agy smette di disegnare per ``--settle``
   secondi, e lo legge con ``parse``;
-- chiude agy (SIGTERM al suo gruppo di processi, poi SIGKILL), qualunque sia l'esito;
+- chiude agy (SIGTERM al suo gruppo di processi, poi SIGKILL a quelli rimasti nel gruppo, anche
+  dopo l'uscita di agy), qualunque sia l'esito;
 - registra con ``devloop.quota.Store.record``, sotto il suo lock e con la sostituzione atomica,
   solo l'ora della lettura e, per ciascuna finestra, la percentuale usata e la ricarica (UTC),
   nei gruppi ``agy-gemini`` e ``agy-claude-gpt`` (``devloop.quota.AGY_GROUPS``) del
@@ -20,11 +23,12 @@ script:
 
 Non legge e non scrive credenziali, non tocca il ``settings.json`` di agy, non installa nulla.
 Una schermata che ``parse`` non riconosce intera (un gruppo, una finestra, una riga con una
-percentuale che non capisce, un valore fuori misura) è rifiutata: nessuna lettura registrata,
-che vale come lettura assente, mai come un valore (ADR 0010, D-C, «Pesi»). Esce con 0 se ha
-registrato i due gruppi, con 1 se non ha registrato nulla (CLI assente, tempo massimo superato,
-schermata rifiutata, agy uscita prima, ``state_dir`` non scrivibile), con il motivo su stderr
-e senza il testo dello schermo; con 2 per un argomento sbagliato.
+percentuale che non capisce, un valore fuori misura o sotto zero) è rifiutata: nessuna lettura
+registrata, che vale come lettura assente, mai come un valore (ADR 0010, D-C, «Pesi»). Esce
+con 0 se ha registrato i due gruppi, con 1 se non ha registrato nulla (CLI assente, tempo
+massimo superato, schermata rifiutata, agy uscita prima, input non vuoto o non riconosciuto,
+``state_dir`` non scrivibile), con il motivo su stderr e senza il testo dello schermo; con 2
+per un argomento sbagliato.
 
 devloop usa queste letture solo con ``[quota] agy_reader = true``, spenta per default, che
 l'operatore accende dopo il passo sull'host di #1106 (l'onboarding della sessione interattiva,
@@ -63,11 +67,12 @@ GROUPS = ((AGY_GROUPS[0], re.compile(r'gemini(?:\s+models)?', re.I)),
 WINDOWS = (('seven_day', re.compile(r'weekly|week|7[- ]?days?|seven[- ]?days?', re.I)),
            ('five_hour', re.compile(r'5[- ]?hours?|five[- ]?hours?', re.I)))
 # La riga di un limite: l'etichetta della finestra, la percentuale rimasta e il tempo alla
-# ricarica, in quest'ordine, sulla stessa riga.
+# ricarica, in quest'ordine, sulla stessa riga. Un trattino attaccato alla percentuale è il suo
+# segno, non un separatore: "-5% remaining" non è un limite, e la schermata non si riconosce.
 LIMIT = re.compile(
     r'\b(?P<label>weekly|week|7[- ]?days?|seven[- ]?days?|5[- ]?hours?|five[- ]?hours?)'
     r'(?:\s+(?:limit|quota|window))?[\s:·|-]+'
-    r'(?P<left>\d{1,3}(?:\.\d+)?)\s*%\s*(?:remaining|left)[\s,;·|-]+'
+    r'(?<!-)(?P<left>\d{1,3}(?:\.\d+)?)\s*%\s*(?:remaining|left)[\s,;·|-]+'
     r'resets?\s+in\s+(?P<reset>.+)', re.I)
 # Una riga che parla di un limite: l'etichetta di una finestra, o una percentuale rimasta o
 # usata. Se non è una riga di ``LIMIT``, la schermata non si riconosce (per esempio "72% used",
@@ -89,6 +94,8 @@ ESCAPE = re.compile(r'\x1b(?:\[(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])'
 PARTIAL = re.compile(r'\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[PX^_][^\x1b]*\x1b?'
                      r'|[()*+\-./#%])?')
 MAX_TAIL = 4096
+# La riga dell'input di agy, tolta la cornice: l'indicatore del prompt e il testo scritto.
+PROMPT = re.compile(r'[>❯›](?:\s+(?P<typed>.*))?')
 # Quanto aspettare la fine di agy dopo SIGTERM, prima di SIGKILL.
 STOP_SECONDS = 2
 
@@ -340,27 +347,49 @@ class _Session:
         os.write(self.fd, data)
 
 
-def _stop(pid, fd):
-    """Chiude agy: il terminale, poi SIGTERM al suo gruppo di processi e, dopo
-    ``STOP_SECONDS``, SIGKILL; raccoglie il processo, perché non resti zombie.
+def _input(text):
+    """La riga dell'input di agy nello schermo ``text``: ``(indice, testo scritto)``, il testo
+    vuoto se non c'è. ``Problem`` se nessuna riga, o più d'una, comincia con l'indicatore del
+    prompt (``PROMPT``): uno stato ambiguo, in cui non si scrive e non si manda nulla."""
+    rows = [(n, match['typed'] or '') for n, raw in enumerate(text.splitlines())
+            if (match := PROMPT.fullmatch(raw.strip(FRAME)))]
+    if len(rows) != 1:
+        raise Problem(f"l'input di agy non si riconosce ({len(rows)} righe con il prompt)")
+    return rows[0]
 
-    ``fd`` è del solo ``read``, che lo chiude solo qui. agy guida il suo gruppo (``pty.fork``
-    la mette in una sessione nuova) e nessun altro la raccoglie: finché non è raccolta, anche
-    zombie, il gruppo c'è. Un ``ProcessLookupError`` di ``killpg`` vuol dire quindi che è già
-    raccolta, e non resta nulla da fare."""
+
+def _signal_group(pid, sig):
+    """``sig`` al gruppo di processi di agy: ``False`` se il gruppo non ha più processi."""
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _stop(pid, fd):
+    """Chiude agy: il terminale, poi SIGTERM al suo gruppo di processi e, se dopo
+    ``STOP_SECONDS`` il gruppo ha ancora processi, SIGKILL; raccoglie agy, perché non resti
+    zombie.
+
+    ``fd`` è del solo ``read``, che lo chiude solo qui. agy guida il suo gruppo e la sua
+    sessione (``pty.fork``), quindi non lo lascia; finché non è raccolta, anche zombie, il
+    gruppo c'è. Il gruppo è vuoto solo quando agy è raccolta e i suoi discendenti rimasti nel
+    gruppo sono finiti: l'uscita di agy non basta, perché un discendente che ignora SIGTERM
+    resterebbe vivo. Un gruppo già vuoto vuol dire agy già raccolta, e nulla da fare."""
     os.close(fd)
+    reaped = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(pid, sig)
-        except ProcessLookupError:
+        if not _signal_group(pid, sig):
             return
         end = time.monotonic() + STOP_SECONDS
         while time.monotonic() < end:
-            done, _ = os.waitpid(pid, os.WNOHANG)
-            if done:
+            reaped = reaped or os.waitpid(pid, os.WNOHANG)[0] != 0
+            if reaped and not _signal_group(pid, 0):
                 return
             time.sleep(0.05)
-    os.waitpid(pid, 0)
+    if not reaped:
+        os.waitpid(pid, 0)
 
 
 def read(command, timeout, settle, clock=time.time):
@@ -380,10 +409,13 @@ def read(command, timeout, settle, clock=time.time):
         screen = Screen()
         session = _Session(fd, screen, time.monotonic() + timeout, settle)
         session.quiet()
+        row, typed = _input(screen.text())
+        if typed:
+            raise Problem("l'input di agy non è vuoto: non scrive nulla")
         session.send(b'/usage')
         session.quiet()
-        if '/usage' not in screen.text():
-            raise Problem("l'input di agy non mostra /usage: non lo manda")
+        if _input(screen.text()) != (row, '/usage'):
+            raise Problem("l'input di agy non mostra solo /usage: non lo manda")
         session.send(b'\r')
         session.quiet()
         return parse(screen.text(), clock())

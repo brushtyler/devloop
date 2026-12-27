@@ -10,17 +10,22 @@ model: it writes ``PROMPT`` in its log. Every byte it receives goes to the log t
 see exactly what the reader typed. It stays until it is stopped.
 
 Usage: ``fake_agy_usage.py MODE LOG``. The modes: ``valid``; ``used`` (the percentages used,
-not left: a screen not recognised); ``no-group`` (no "Claude and GPT"); ``no-window`` (no
-five-hour limit of "Gemini"); ``slow`` (a spinner that never ends); ``exit`` (it quits at
-``/usage``).
+not left: a screen not recognised); ``negative`` (a percentage left below 0); ``no-group`` (no
+"Claude and GPT"); ``no-window`` (no five-hour limit of "Gemini"); ``slow`` (a spinner that
+never ends); ``exit`` (it quits at ``/usage``); ``draft`` (its input starts with a draft, shown);
+``hidden-draft`` (the same draft, shown only once a key is typed); ``stubborn-child`` (a valid
+screen, and a child in its process group that ignores SIGHUP and SIGTERM and appends a byte to
+``LOG.heartbeat`` every 0.1 seconds, its pid in ``LOG.child``).
 """
 import os
+import signal
 import sys
 import time
 import tty
 
 MODE, LOG = sys.argv[1], sys.argv[2]
 ACCOUNT = 'someone@example.com'
+DRAFT = b'Explain this code '
 GEMINI = ['Gemini',
           '  Models: Neon, Carbon, Hydrogen, Orchestrator',
           '  Weekly limit    \x1b[32m72%\x1b[0m remaining   Resets in 3d 4h',
@@ -65,6 +70,8 @@ def usage():
     gemini, claude_gpt = list(GEMINI), list(CLAUDE_GPT)
     if MODE == 'used':
         gemini[2] = '  Weekly limit    28% used   Resets in 3d 4h'
+    if MODE == 'negative':
+        gemini[2] = '  Weekly limit    -5% remaining   Resets in 3d 4h'
     if MODE == 'no-window':
         del gemini[3]
     at(12, '\x1b[1mUsage\x1b[0m')
@@ -78,17 +85,33 @@ def usage():
     out('\x1b[17;72H│')
 
 
+def stubborn_child():
+    """A child in the process group of agy that outlives SIGHUP and SIGTERM."""
+    if os.fork():
+        return
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(f'{LOG}.child', 'w') as fh:
+        fh.write(str(os.getpid()))
+    while True:
+        with open(f'{LOG}.heartbeat', 'ab') as fh:
+            fh.write(b'.')
+        time.sleep(0.1)
+
+
 def main():
     if not os.isatty(0):
         print('agy: not a terminal', file=sys.stderr)
         sys.exit(3)
     tty.setraw(0)
+    if MODE == 'stubborn-child':
+        stubborn_child()
     out('\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l')
     at(1, '\x1b[1;35mAntigravity CLI\x1b[0m')
     at(2, f'Signed in as {ACCOUNT}')
     at(50, '~/project   gemini-4-neon   (95% context left)')
-    at(10, '> ')
-    typed = b''
+    typed = DRAFT if MODE in ('draft', 'hidden-draft') else b''
+    at(10, '> ' + (typed.decode() if MODE == 'draft' else ''))
     while True:
         data = os.read(0, 1024)
         if not data:

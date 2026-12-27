@@ -14,6 +14,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,11 @@ class ParserTests(unittest.TestCase):
             'the percentage on another line': screen_with(
                 '72% remaining   Resets in 3d 4h', '\n│   72% remaining   Resets in 3d 4h'),
             'a percentage above 100': screen_with('40% remaining', '140% remaining'),
+            'a percentage below 0': screen_with('72% remaining', '-5% remaining'),
+            'a percentage below 0 within 100': screen_with('72% remaining', '-72% remaining'),
+            'a percentage below 0 after a dash': screen_with('72% remaining', '- -5% remaining'),
+            'a percentage below 0 with the minus sign': screen_with('72% remaining',
+                                                                    '−5% remaining'),
             'a reset that is not a duration': screen_with('Resets in 2h 15m', 'Resets in soon'),
             'a unit repeated': screen_with('Resets in 3d 4h', 'Resets in 3d 4d'),
             'a limit outside a group': 'Weekly limit  72% remaining  Resets in 3d\n' + SCREEN,
@@ -247,6 +253,48 @@ class ReaderTests(ReaderCase):
         code, _, err = self.finish(self.run_reader('used'))
         self.assert_nothing_recorded(code, err, 'non è un limite riconosciuto')
         self.assertEqual(self.typed(), b'/usage\r')
+
+    def test_a_percentage_below_0_records_nothing(self):
+        code, _, err = self.finish(self.run_reader('negative'))
+        self.assert_nothing_recorded(code, err, 'non è un limite riconosciuto')
+        self.assertEqual(self.typed(), b'/usage\r')
+
+    def test_a_draft_in_the_input_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_draft_shown_only_once_typed_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_a_descendant_that_ignores_sigterm_is_stopped_too(self):
+        child = Path(f'{self.log}.child')
+        heartbeat = Path(f'{self.log}.heartbeat')
+        self.addCleanup(self.kill_left, child)
+        code, _, err = self.finish(self.run_reader('stubborn-child'))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(child.exists())
+        size = heartbeat.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(heartbeat.stat().st_size, size)
+        # Gone, or a zombie that its new parent has still to reap: never running.
+        self.assertIn(self.state_of(child), ('', 'Z'))
+
+    @staticmethod
+    def state_of(child):
+        """The state of the child of ``stubborn-child`` in ``/proc``, empty once it is gone."""
+        stat = Path(f'/proc/{child.read_text()}/stat')
+        return stat.read_text().rsplit(')', 1)[1].split()[0] if stat.exists() else ''
+
+    @staticmethod
+    def kill_left(child):
+        """Kills the child of ``stubborn-child`` if the reader left it alive: it never exits
+        on its own, so it is alive exactly when its ``/proc`` entry is there and not a
+        zombie."""
+        if child.exists() and ReaderTests.state_of(child) not in ('', 'Z'):
+            os.kill(int(child.read_text()), signal.SIGKILL)
 
     def test_a_group_or_a_window_missing_records_nothing(self):
         for mode, reason in (('no-group', 'manca il gruppo agy-claude-gpt'),

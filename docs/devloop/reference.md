@@ -2827,11 +2827,13 @@ dedicated turn:
 agy reports no quota in its turns: only the `/usage` screen of its interactive session shows it
 (ADR 0010, sections 2 and 4.3). `python3 ops/host/agy-usage.py --state-dir DIR` reads it offline (#1142,
 Q10-8, decision D-C, option (c)): it opens agy in a virtual terminal (a pseudo-terminal of 50 x
-160, with a minimal screen emulator), waits for the screen to settle, types `/usage`, checks that
-the input shows it, sends Enter and reads the screen once agy stops drawing (`--settle`, 2
-seconds), within `--timeout` (60 seconds). It types nothing else, so it sends no prompt to the
-model and spends no quota, and it stops agy (`SIGTERM` to its process group, then `SIGKILL`)
-whatever the outcome. It reads and writes no credentials, never touches agy's `settings.json`
+160, with a minimal screen emulator), waits for the screen to settle, checks that the input row
+is empty, types `/usage`, checks that the input row shows `/usage` alone, sends Enter and reads
+the screen once agy stops drawing (`--settle`, 2 seconds), within `--timeout` (60 seconds). The
+input row is the only line that, once the box frame is stripped, starts with a prompt marker
+(`>`, `❯` or `›`). It types nothing else, so it sends no prompt to the model and spends no
+quota, and it stops agy whatever the outcome: `SIGTERM` to its process group, then, after 2
+seconds, `SIGKILL` to the processes still in the group, even once agy itself has quit. It reads and writes no credentials, never touches agy's `settings.json`
 and installs nothing.
 
 - **The expected screen**, from the fields of the ADR (the comparison with the real screen
@@ -2851,9 +2853,12 @@ and installs nothing.
 - **The refusal.** A screen that is not recognised whole records nothing, and counts as a
   reading absent, never as a value (ADR 0010, D-C): a group or a window missing, a group or a
   window twice, a line that names a limit or a percentage left or used and is not a limit line
-  (as `28% used`, or the percentage on another line), a percentage above 100, a reset that is
-  not a duration. So do the CLI absent, the time limit exceeded (a screen that never settles),
-  agy quitting first, or its input not showing `/usage` (then Enter is never sent). The script
+  (as `28% used`, or the percentage on another line), a percentage above 100 or below 0 (a
+  minus sign before it, as `-5% remaining`, is never read as a separator), a reset that is not
+  a duration. So do the CLI absent, the time limit exceeded (a screen that never settles), agy
+  quitting first, an input row not recognised (none, or more than one), an input row not empty
+  before typing (a draft: then nothing is typed), or not showing `/usage` alone once typed
+  (then Enter is never sent). The script
   exits with 1 and the reason on stderr, without the text of the screen; with 0 once the two
   groups are recorded; with 2 for a wrong argument.
 - **Use by devloop.** Only with `[quota] agy_reader = true` ([below](#alerts-of-the-quota)),
