@@ -8,8 +8,10 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from devloop import agents, config, follow, ledger, policy, quota, unavailability
+from devloop.agentuser import AgentUser
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
 from devloop.planning import Action, Snapshot
@@ -17,6 +19,7 @@ from test_devloop import CFG, FakeWS, pr, raw_review
 from test_devloop_fallback import with_agent
 from test_devloop_fallback_memory import Clock
 from test_devloop_ledger import LedgerGH
+from test_devloop_turn_units import FakeHost, HELPER, marker
 
 NOW = 1_800_000_000  # 2027-01-15T08:00:00Z
 RESET_5H = NOW + 3 * 3600  # 2027-01-15T11:00:00Z
@@ -103,7 +106,7 @@ class FakeCodexCLI:
         if final is not None and '-o' in argv:
             out_file = Path(argv[argv.index('-o') + 1])
             out_file.write_text(json.dumps(final), encoding='utf-8')
-        return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+        return SimpleNamespace(args=argv, returncode=code, stdout=stdout, stderr=stderr)
 
 
 class CodexQuotaTests(unittest.TestCase):
@@ -550,6 +553,131 @@ class CodexQuotaTests(unittest.TestCase):
         t1.join(timeout=5)
         t2.join(timeout=5)
         self.assertEqual(seen, {'a': (21.0, 'session'), 'b': (63.0, 'session')})
+
+    def test_malformed_session_cwd_and_paths_keep_turn_succeeding_and_unattributable(self):
+        # 1. Malformed cwd values in session_meta (embedded NUL -> ValueError, lone surrogate ->
+        #    UnicodeEncodeError in realpath) must never fail a completed Codex turn through
+        #    AgentRunner/Dispatcher and must remain visible as unattributable.
+        for label, bad_cwd in (('embedded-null', '/\x00'), ('lone-surrogate', '/\ud800')):
+            with self.subTest(label):
+                tid = f'thr-bad-cwd-{label}'
+
+                def make_bad_cwd_session(argv, kw, *, _tid=tid, _cwd=bad_cwd, _label=label):
+                    write_session(
+                        self.home, f'rollout-{_label}.jsonl', cwd=_cwd, session_id=_tid,
+                        events=[rate_limits_event(
+                            {'used_percent': 45.0, 'window_minutes': 10080,
+                             'resets_at': RESET_7D})],
+                    )
+
+                cli = FakeCodexCLI((0, codex_stdout(tid), '', raw_review(), make_bad_cwd_session))
+                actions, gh, _, store, alerts, runner, logs = self._run_review_tick(cli)
+                self.assertEqual(actions, [Action('review', 100)])
+                self.assertIsNone(runner.last_quota)
+                self.assertEqual(runner.last_quota_status, 'unattributable')
+                (turn,) = gh.records(100, 'turn')
+                self.assertEqual(turn['outcome'], 'success')
+                self.assertNotIn('quota', turn)
+                self.assertIsNone(store.get('codex'))
+                self.assertIn('codex', alerts.expected())
+                self.assertIn('  quota for group codex not recorded (unattributable)', logs)
+
+        # 2. Pre-existing malformed sessions do not prevent attributing a valid turn session.
+        def make_valid_session(argv, kw):
+            write_session(
+                self.home, 'rollout-valid-after-bad.jsonl', cwd=self.wt,
+                session_id='thr-valid-sibling',
+                events=[rate_limits_event(
+                    {'used_percent': 33.0, 'window_minutes': 10080, 'resets_at': RESET_7D})],
+            )
+
+        cli_valid = FakeCodexCLI((0, codex_stdout('thr-valid-sibling'), '', raw_review(),
+                                  make_valid_session))
+        actions, _, _, _, _, runner_valid, _ = self._run_review_tick(cli_valid)
+        self.assertEqual(actions, [Action('review', 100)])
+        self.assertEqual(runner_valid.last_quota_status, 'session')
+        self.assertEqual(runner_valid.last_quota['windows']['seven_day']['used_percent'], 33.0)
+
+        # 3. Malformed CODEX_HOME in env does not fail the turn before or after launch.
+        cli_bad_env = FakeCodexCLI((0, codex_stdout('thr-bad-env'), '', raw_review(), None))
+        actions, gh, _, _, _, runner_bad_env, logs = self._run_review_tick(
+            cli_bad_env, env={'HOME': str(self.home), 'CODEX_HOME': str(self.root / 'bad\x00')})
+        self.assertEqual(actions, [Action('review', 100)])
+        self.assertIsNone(runner_bad_env.last_quota)
+        self.assertEqual(runner_bad_env.last_quota_status, 'unattributable')
+        (turn,) = gh.records(100, 'turn')
+        self.assertEqual(turn['outcome'], 'success')
+        self.assertIn('  quota for group codex not recorded (unattributable)', logs)
+
+        # 4. Unexpected OSError/ValueError inside session lookup is contained by codex_quota_detail.
+        for exc in (ValueError('bad path'), OSError('unreadable')):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(agents, 'find_codex_session', side_effect=exc):
+                    reading, status = agents.codex_quota_detail(
+                        'codex', codex_stdout('thr-err'), read_at=NOW_ISO, group='codex',
+                        workdir=self.wt, home=self.home)
+                self.assertIsNone(reading)
+                self.assertEqual(status, 'unattributable')
+
+    def test_turn_units_uses_agent_user_home_ignoring_unforwarded_codex_home(self):
+        # With TurnUnits ([agent_user] turn_helper), CODEX_HOME is not forwarded to the unit and
+        # the helper sets HOME to the agent user's home: Codex writes under agent_user.home while
+        # the runner's env may hold a divergent CODEX_HOME or HOME.
+        agent_home = self.root / 'agent-home'
+        agent_home.mkdir()
+        divergent_codex_home = self.root / 'dispatcher-codex-home'
+        other_home = self.root / 'dispatcher-home'
+        shared = self.root / 'turn-units-state' / 'agent-shared'
+        # Decoy session under the unforwarded CODEX_HOME must be ignored.
+        write_session(
+            divergent_codex_home, 'rollout-decoy.jsonl', cwd=self.wt, session_id='thr-unit-1',
+            events=[rate_limits_event(
+                {'used_percent': 99.0, 'window_minutes': 10080, 'resets_at': RESET_7D})],
+            under_codex_home=True,
+        )
+
+        seen_env_args = []
+
+        def make_unit_session(argv, kw):
+            self.assertEqual(argv[:5], ['sudo', '-n', '--', HELPER, 'start'])
+            cut = argv.index('--', 7)
+            seen_env_args.extend(argv[i + 1] for i in range(7, cut) if argv[i] == '--env')
+            write_session(
+                agent_home, 'rollout-thr-unit-1.jsonl', cwd=self.wt, session_id='thr-unit-1',
+                events=[rate_limits_event(
+                    {'used_percent': 41.5, 'window_minutes': 10080, 'resets_at': RESET_7D})],
+            )
+
+        host = FakeHost()
+        user = AgentUser('devloop-agent', home=agent_home, run=host, turn_helper=HELPER)
+        cli = FakeCodexCLI((0, codex_stdout('thr-unit-1'), marker() + '\n', raw_review(),
+                            make_unit_session))
+        divergent_env = {
+            'HOME': str(other_home),
+            'CODEX_HOME': str(divergent_codex_home),
+            'LANG': 'C',
+        }
+        runner = agents.AgentRunner(
+            self.root / 'unit-logs', 10, run=cli, clock=Clock(NOW), env=divergent_env,
+            agent_user=user, shared_dir=shared, seal=lambda _p: None,
+        )
+        result = runner.run(CFG.agent('codex'), 'review', 'p', 'review', str(self.wt), 'pr-1')
+        self.assertEqual(result['verdict'], 'approve')
+        self.assertFalse([e for e in seen_env_args if e.startswith(('CODEX_HOME=', 'HOME='))])
+        self.assertEqual(runner.last_quota_status, 'session')
+        self.assertEqual(runner.last_quota, {
+            'group': 'codex', 'read_at': NOW_ISO,
+            'windows': {'seven_day': {'used_percent': 41.5, 'window_minutes': 10080,
+                                      'resets_at': RESET_7D_ISO}},
+        })
+        self.assertEqual(host.actions(), ['status'])
+
+        # Direct codex_quota_detail with TurnUnits agent_user resolves the same session.
+        reading, status = agents.codex_quota_detail(
+            'codex', codex_stdout('thr-unit-1'), read_at=NOW_ISO, group='codex',
+            workdir=self.wt, env=divergent_env, agent_user=user)
+        self.assertEqual(status, 'session')
+        self.assertEqual(reading['windows']['seven_day']['used_percent'], 41.5)
 
     def test_host_step_migration_section_documented(self):
         migrate = (Path(__file__).resolve().parent.parent / 'ops' / 'host' / 'migrate.md').read_text(

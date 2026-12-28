@@ -232,23 +232,30 @@ def codex_session_paths(sessions_root):
     ``sessions_root`` is None or cannot be inspected."""
     if sessions_root is None:
         return None
-    root = Path(sessions_root)
     try:
+        root = Path(sessions_root)
         if not root.exists():
             return frozenset()
         if root.is_symlink() or not root.is_dir():
             return None
         return frozenset(p for p in root.glob('*/*/*/*.jsonl') if not p.is_symlink())
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
 def _cwd_matches(cwd, targets):
-    if not isinstance(cwd, str) or not cwd:
+    if not isinstance(cwd, str) or not cwd or '\x00' in cwd:
+        return False
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in cwd):
         return False
     if cwd in targets:
         return True
-    return os.path.isabs(cwd) and os.path.realpath(cwd) in targets
+    if not os.path.isabs(cwd):
+        return False
+    try:
+        return os.path.realpath(cwd) in targets
+    except (OSError, ValueError):
+        return False
 
 
 def find_codex_session(workdir, sessions_root, *, thread_id=None, known_before=None,
@@ -265,17 +272,17 @@ def find_codex_session(workdir, sessions_root, *, thread_id=None, known_before=N
       when ``known_before`` is absent) is at or after ``started_at - 2``."""
     if workdir is None or sessions_root is None:
         return None
-    root = Path(sessions_root)
     try:
+        root = Path(sessions_root)
         if root.is_symlink() or not root.is_dir():
             return None
         entries = [(m, p) for p in root.glob('*/*/*/*.jsonl')
                    if not p.is_symlink() and (m := _mtime(p)) is not None]
-    except OSError:
+        if not entries:
+            return None
+        targets = {str(workdir), os.path.realpath(workdir)}
+    except (OSError, ValueError):
         return None
-    if not entries:
-        return None
-    targets = {str(workdir), os.path.realpath(workdir)}
     entries.sort(key=lambda item: item[0], reverse=True)
     tid = thread_id.strip() if isinstance(thread_id, str) and thread_id.strip() else None
     if tid is not None:

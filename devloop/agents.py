@@ -18,7 +18,7 @@ from .markdown import agent_bot, devloop_version, header, parse_version
 from .quota import (CODEX_WINDOW_NAMES, WINDOWS as CLAUDE_QUOTA_WINDOWS, exhausted_reset_epoch,
                     exhausted_windows, normalize_window)
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
-from .turnunit import TurnNotClosed, split_outcome
+from .turnunit import TurnNotClosed, split_outcome, unit_env
 from .unavailability import MODEL, QUOTA, delimited, iso, reset_match, reset_seconds
 from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
                         partial_text, run_in_group)
@@ -1116,12 +1116,23 @@ def _codex_windows_from_lines(lines):
 
 
 def _codex_sessions_dir(*, env=None, home=None, sessions_root=None, agent_user=None):
-    """The directory where Codex writes its session JSONL files (read-only), or None."""
+    """The directory where Codex writes its session JSONL files (read-only), or None.
+
+    With ``TurnUnits`` (``agent_user.units``), only variables forwarded by ``unit_env`` reach the
+    unit and the helper sets ``HOME`` to ``units.home``, so unforwarded variables such as
+    ``CODEX_HOME`` in the dispatcher's environment are ignored."""
     if sessions_root is not None:
         return Path(sessions_root)
     if home is not None:
         return Path(home) / '.codex' / 'sessions'
     source = os.environ if env is None else env
+    units = getattr(agent_user, 'units', None)
+    if units is not None:
+        effective = dict(unit_env(source))
+        codex_home = effective.get('CODEX_HOME')
+        if codex_home:
+            return Path(codex_home) / 'sessions'
+        return Path(units.home) / '.codex' / 'sessions'
     codex_home = source.get('CODEX_HOME')
     if codex_home:
         return Path(codex_home) / 'sessions'
@@ -1150,13 +1161,13 @@ def codex_quota_detail(kind, stdout, *, read_at=None, group='', workdir=None, ho
     windows, saw_stdout = _codex_windows_from_lines((stdout or '').splitlines())
     if windows:
         return _build_quota_reading(windows, read_at=read_at, group=group), 'stdout'
-    root = _codex_sessions_dir(env=env, home=home, sessions_root=sessions_root,
-                               agent_user=agent_user)
-    session = find_codex_session(workdir, root, thread_id=codex_thread_id(stdout),
-                                 known_before=known_before, started_at=started_at)
-    if session is None:
-        return None, 'absent' if saw_stdout else 'unattributable'
     try:
+        root = _codex_sessions_dir(env=env, home=home, sessions_root=sessions_root,
+                                   agent_user=agent_user)
+        session = find_codex_session(workdir, root, thread_id=codex_thread_id(stdout),
+                                     known_before=known_before, started_at=started_at)
+        if session is None:
+            return None, 'absent' if saw_stdout else 'unattributable'
         with open_regular_ro(session, root=root) as fh:
             windows, _ = _codex_windows_from_lines(fh)
     except (OSError, ValueError):

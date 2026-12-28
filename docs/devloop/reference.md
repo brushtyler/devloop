@@ -2849,8 +2849,10 @@ devloop collects Codex quota readings from the turns it already runs, without an
   `token_count` or `rate_limits`, top-level `token_count` or `rate_limits`, or `rate_limits` on
   `turn.completed`, ignoring command outputs and model items). If stdout exposes no valid
   reading, devloop locates in read-only mode (without following symlinks) the single session
-  JSONL under `$AGENT_HOME/.codex/sessions/` (or `$CODEX_HOME/sessions/` when set) attributable
-  to that turn (`follow.find_codex_session`), reusing the existing read ACLs of `setup-agent-user.sh`.
+  JSONL under `$AGENT_HOME/.codex/sessions/` (or `$CODEX_HOME/sessions/` when forwarded to the
+  turn; under `TurnUnits`, the helper sets `HOME=$AGENT_HOME` and does not forward `CODEX_HOME`,
+  so devloop reads `$AGENT_HOME/.codex/sessions/`) attributable to that turn
+  (`follow.find_codex_session`), reusing the existing read ACLs of `setup-agent-user.sh`.
 - **Attribution.** When stdout emits `thread.started` with `thread_id`, attribution requires a
   unique regular session file whose `session_meta` matches both `id == thread_id` and
   `cwd == workdir` (never falling back to the newest file). Without `thread_id`, attribution
