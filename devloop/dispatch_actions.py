@@ -968,8 +968,10 @@ class ActionsMixin:
                              preflight_references=format_preflight_references(
                                  readiness and readiness['record']))
         try:
+            # With the model and effort of the grade of the issue (ADR 0010, Q10-6).
             result, failure, used, tested, local = self._write_turn(
-                agent, prompt, 'implement', path, f'issue-{number}-implement',
+                agent.at_grade(grade_record['grade']), prompt, 'implement', path,
+                f'issue-{number}-implement',
                 where=(number, 'implement'), base_check=True,
                 **({'visual': visual} if visual else {}), grade=grade_record)
         except (AgentError, BudgetRefused) as exc:
@@ -1075,7 +1077,9 @@ class ActionsMixin:
         # reviewer rules of P5-5 (#409), the first of another provider and another tuple.
         profile = self._profile(agent.key, 'write', used)
         if cfg.review_policy.provider_quorum:
-            authors = [profile] + [self._profile(agent.key, 'write', m) for m in agent.chain()]
+            # Every model of the implementer, at every grade of its scale (ADR 0010, D-A).
+            authors = [profile] + [self._profile(agent.key, 'write', m)
+                                   for m in agent.every_model()]
             reviewer = next((k for k in cfg.pool() if not cfg.signs_for_role(k)
                              and foreign(self._profile(k, 'review'), authors)
                              and all(independent(self._profile(k, 'review'), a)
@@ -2057,7 +2061,10 @@ class ActionsMixin:
         # The profile each reviewer of this action runs with, reserved before any turn starts
         # and replaced atomically when a fallback model takes over (#176); a reviewer that
         # fails gives its reservation up.
-        reserved = {key: self._profile(key, 'review') for key in keys}
+        # The reviewers review at the work grade of the receipt (ADR 0010, Q10-6, D-F): the model,
+        # effort and fallbacks of that grade of their scale, which its profiles bind.
+        grade = self._receipt_grade(receipt)
+        reserved = {key: self._profile(key, 'review', grade=grade) for key in keys}
         reserving = threading.Lock()
         # Every model a review turn actually runs, fallbacks included, meets the constraints of
         # the choice of the reviewers (``choice.check``, ADR 0012, section 3.7) with the data of
@@ -2078,15 +2085,18 @@ class ActionsMixin:
         authors = (self._authors(pr) if level2 or by_provider or findings
                    or cfg.review_policy.fallback_provider_ban else [])
         context = ReviewContext(level=receipt['level'],
-                                profile=lambda key, model: self._profile(key, 'review', model),
+                                profile=lambda key, model: self._profile(key, 'review', model,
+                                                                         grade=grade),
                                 implementer=tuple(self._implementer_agents(pr)),
-                                authors=authors, stage=TURN, peers=tuple(peers))
+                                authors=authors, stage=TURN, peers=tuple(peers),
+                                grade=grade or '')
 
         def allowed_reviewer(key):
             def allowed(candidate):
                 with reserving:
                     others = [q for k, q in reserved.items() if k != key and k not in findings]
-                    waiting = [self._profile(k, 'review') for k in receipt['reviewers']
+                    waiting = [self._profile(k, 'review', grade=grade)
+                               for k in receipt['reviewers']
                                if k not in reviewed and k not in reserved and k != key]
                     verdict = check_choice(cfg, REVIEWERS, [(key, candidate)], replace(
                         context, peers=context.peers + tuple(others),
@@ -2153,8 +2163,8 @@ class ActionsMixin:
 
                     def turn(text, label, **visual_):
                         # The instruction files of the base, not those of the PR (#759).
-                        return self._turn(Models(cfg.agent(key)), 'review', text, 'review',
-                                          copy, label, admitted(key),
+                        return self._turn(Models(self._graded(key, grade)), 'review', text,
+                                          'review', copy, label, admitted(key),
                                           where=(pr.number, 'review', round_no),
                                           instructions=BaseInstructions(),
                                           grade=receipt_grade(receipt), **extra, **visual_)
@@ -2482,14 +2492,22 @@ class ActionsMixin:
         # One register for the fix's turns, local tests and sync (#355).
         where = self._fix_where(pr.number, latest['round'])
         grade_record = self._pr_grade_record(pr, issue_comments=issue['thread'])
-        # The instruction files of the base, not those of the PR (#759).
+        # The instruction files of the base, not those of the PR (#759); the model and effort
+        # of the grade of the PR (ADR 0010, Q10-6).
         result, failure, used, tested, local = self._write_turn(
-            agent, prompt, 'fix', path, f'pr-{pr.number}-fix-r{latest["round"]}', where=where,
-            base_check=True, instructions=True, **({'visual': visual} if visual else {}),
+            self._fixer(agent, grade_record), prompt, 'fix', path,
+            f'pr-{pr.number}-fix-r{latest["round"]}', where=where, base_check=True, instructions=True, **({'visual': visual} if visual else {}),
             grade=grade_record)
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where, grade=grade_record)
+
+    @staticmethod
+    def _fixer(agent, grade_record):
+        """The configuration the fixer ``agent`` works with on a PR whose grade record is
+        ``grade_record`` (ADR 0010, section 5.2, Q10-6): the profile of that grade of its scale;
+        the configured one without a record (incompatible grade labels) or without a scale."""
+        return agent.at_grade(grade_record['grade']) if grade_record else agent
 
     def _pr_conditional(self, pr, issue, path, step, remove):
         """The selection of the conditional instructions of the turn of ``step`` on ``pr``
@@ -2957,7 +2975,8 @@ class ActionsMixin:
                                                          pr.answered_requests))
         where = self._fix_where(pr.number, round_no)
         grade_record = self._pr_grade_record(pr, issue_comments=issue['thread'])
-        turn = self._write_turn(agent, prompt, 'fix', path, f'pr-{pr.number}-fix-request',
+        turn = self._write_turn(self._fixer(agent, grade_record), prompt, 'fix', path,
+                                f'pr-{pr.number}-fix-request',
                                 where=where, base_check=True, instructions=True,
                                 **({'visual': visual} if visual else {}), grade=grade_record)
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,

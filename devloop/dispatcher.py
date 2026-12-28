@@ -5769,11 +5769,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                        remove=remove, cls='protected_paths')
 
     # Review policy -----------------------------------------------------------
-    def _profile(self, key, mode, used=None):
+    def _profile(self, key, mode, used=None, grade=None):
         """The identity and tuple agent ``key`` acts with now in ``mode`` (``write`` or
         ``review``), as markers record them. ``used``: the configuration a turn actually ran
-        with, on a fallback model (#121), instead of the configured one."""
-        return agent_profile(used or self.cfg.agent(key), self._app_login(key), mode)
+        with, on a fallback model (#121), instead of the configured one. ``grade``: the work
+        grade it acts at (ADR 0010, Q10-6), when ``used`` is not given: the profile of that grade
+        of its scale (``_graded``)."""
+        return agent_profile(used or self._graded(key, grade), self._app_login(key), mode)
+
+    def _graded(self, key, grade):
+        """The configuration agent ``key`` works with at the work grade ``grade`` (ADR 0010,
+        sections 5.1, 5.2, D-F, Q10-6): the model, effort and fallbacks of that grade of its
+        scale, the configured ones at ``normal``, without a grade (None) and without a scale."""
+        return self.cfg.agent(key).at_grade(grade)
 
     def _authors(self, pr):
         """The profiles of who wrote code on the PR, or may write it next, or None when a
@@ -5781,7 +5789,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         agent that resolved conflicts in a sync, as their markers record them, every
         implementer a change of the implementer replaced (ADR 0012, P12-6), as the record of
         the change keeps it, and the agent configured now under the key of the implementer in
-        effect, which runs fixes and syncs, with each of its models (#121)."""
+        effect, which runs fixes and syncs, with each of its models (#121), at every grade of its
+        scale (ADR 0010, D-A, Q10-6): the grade of the next fix is known only then."""
         authors = [profile_of(pr.meta), *map(profile_of, pr.fixes + pr.syncs),
                    *replaced_profiles(pr.implementer_records)]
         if None in authors:
@@ -5789,7 +5798,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         implementer = pr_implementer(pr.meta, pr.implementer_records)
         if implementer in self.cfg.agents:
             authors += [self._profile(implementer, 'write', used)
-                        for used in self.cfg.agent(implementer).chain()]
+                        for used in self.cfg.agent(implementer).every_model()]
         return authors
 
     def _approvals_match(self, pr, records, current, paths, step='promotion'):
