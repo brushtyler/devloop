@@ -1,9 +1,12 @@
-"""Latest quota readings per quota group (ADR 0010, section 4.4, #1091), kept in ``state_dir``.
+"""Latest quota readings per quota group (ADR 0010, section 4.4, #1091, #1092), kept in
+``state_dir``.
 
 A turn whose CLI reports quota windows (for Claude Code, the ``five_hour`` and ``seven_day``
-windows of ``unifiedWindows`` in its last ``rate_limit_event``) records only the fields
-available: the reading time (``read_at``) and, per window, ``status``, ``used_percent`` and
-``resets_at`` (UTC ISO 8601). Missing values stay absent; a missing or malformed event never
+windows of ``unifiedWindows`` in its last ``rate_limit_event``; for Codex, the ``primary`` and
+``secondary`` windows of its last ``rate_limits`` event on ``codex exec --json`` stdout or in
+the turn's attributed session JSONL) records only the fields available: the reading time
+(``read_at``) and, per window, ``status``, ``used_percent``, ``window_minutes`` and ``resets_at``
+(UTC ISO 8601). Missing values stay absent; a missing, malformed or unattributable reading never
 fails a turn.
 
 The latest reading per quota group lives in ``<state_dir>/quota-state.json`` (version 1),
@@ -63,6 +66,11 @@ VERSION = 1
 # The quota windows recognised in Claude Code's ``rate_limit_event`` ``unifiedWindows``
 # (ADR 0010, sections 2 and 4.1).
 WINDOWS = ('five_hour', 'seven_day')
+# Canonical window names for well-known Codex ``window_minutes`` durations (ADR 0010, section 2,
+# #1092): 300 minutes (5 hours) and 10080 minutes (7 days).
+CODEX_WINDOW_NAMES = {300: 'five_hour', 10080: 'seven_day'}
+# Upper bound for a valid ``window_minutes`` value (one year, in minutes).
+_MAX_WINDOW_MINUTES = 525_600
 # Window status values that signal an exhausted quota (ADR 0010, section 3.2).
 EXHAUSTED_STATUSES = frozenset({'rejected', 'exhausted'})
 # A status token from the CLI: short identifier only, never free text or paths.
@@ -147,9 +155,17 @@ def window_status(value):
     return text if _STATUS.fullmatch(text) else None
 
 
+def window_minutes(value):
+    """Validate a CLI ``window_minutes`` positive integer (at most one year), or None."""
+    if type(value) is not int or value <= 0 or value > _MAX_WINDOW_MINUTES:
+        return None
+    return value
+
+
 def normalize_window(raw, *, from_utilization=False):
     """Return a dict containing only the available valid fields among ``status``,
-    ``used_percent`` and ``resets_at``, or None when none is available."""
+    ``used_percent``, ``window_minutes`` and ``resets_at``, or None when no observation field
+    (``status``, ``used_percent``, ``resets_at``) is available."""
     if not isinstance(raw, dict):
         return None
     window = {}
@@ -166,7 +182,12 @@ def normalize_window(raw, *, from_utilization=False):
         window['used_percent'] = percent
     if resets is not None:
         window['resets_at'] = resets
-    return window or None
+    if not window:
+        return None
+    minutes = window_minutes(raw.get('window_minutes'))
+    if minutes is not None:
+        window['window_minutes'] = minutes
+    return window
 
 
 def normalize_entry(raw):
@@ -210,11 +231,19 @@ def exhausted_windows(reading):
     return found
 
 
-def exhausted_reset_epoch(reading, now=None):
+def exhausted_reset_epoch(reading, now=None, *, include_full=False):
     """The latest ``resets_at`` epoch among exhausted windows of ``reading`` (strictly after
-    ``now`` when ``now`` is given), or None when none is available."""
+    ``now`` when ``now`` is given), or None when none is available. With ``include_full``,
+    also considers windows reporting ``used_percent >= 100`` (such as Codex windows without a
+    ``status`` field) once quota exhaustion is already established by the CLI error."""
+    candidates = [win for _, win in exhausted_windows(reading)]
+    if include_full and not candidates and isinstance(reading, dict):
+        windows = reading.get('windows')
+        if isinstance(windows, dict):
+            candidates = [win for win in windows.values()
+                          if isinstance(win, dict) and (_finite_float(win.get('used_percent')) or 0) >= 100]
     epochs = []
-    for _, win in exhausted_windows(reading):
+    for win in candidates:
         epoch = parse_iso(win.get('resets_at'))
         if epoch is not None and (now is None or epoch > now):
             epochs.append(epoch)
@@ -331,9 +360,10 @@ WEEK, SHORT, EXHAUSTED, STALE = 'quota_week', 'quota_short', 'quota_exhausted', 
 KINDS = (WEEK, SHORT, EXHAUSTED, STALE)
 # The window each threshold reads, and the key of ``Thresholds`` that gives it.
 THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', 'short_percent')}
-# The agent kinds whose turns give a reading (``agents.claude_quota``): only the quota groups of
-# their turns are expected to have one (``quota_stale``). Codex and agy join when they have one.
-READERS = frozenset({'claude'})
+# The agent kinds whose turns give a reading (``agents.claude_quota``, ``agents.codex_quota``):
+# only the quota groups of their turns are expected to have one (``quota_stale``). agy joins
+# when it has one.
+READERS = frozenset({'claude', 'codex'})
 # The keys of ``[quota]`` (``Thresholds``).
 KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours')
 # The events of an episode told in the mailbox (#1097): those of ``notify.EVENTS``, which this

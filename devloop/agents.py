@@ -13,11 +13,12 @@ from pathlib import Path
 
 from .agentuser import SCHEMAS, TURNS, AgentUserError, SharedDir, cleared_for
 from .config import agy_effort, key_role, quota_group_of
+from .follow import codex_session_paths, find_codex_session, open_regular_ro
 from .markdown import agent_bot, devloop_version, header, parse_version
-from .quota import (WINDOWS as CLAUDE_QUOTA_WINDOWS, exhausted_reset_epoch, exhausted_windows,
-                    normalize_window)
+from .quota import (CODEX_WINDOW_NAMES, WINDOWS as CLAUDE_QUOTA_WINDOWS, exhausted_reset_epoch,
+                    exhausted_windows, normalize_window)
 from .schema import load_schema, schema_path, validate, with_defaults, SchemaError
-from .turnunit import TurnNotClosed, split_outcome
+from .turnunit import TurnNotClosed, split_outcome, unit_env
 from .unavailability import MODEL, QUOTA, delimited, iso, reset_match, reset_seconds
 from .workspace import (Cancelled, WorkspaceError, cli_config_in, git_config_env,
                         partial_text, run_in_group)
@@ -989,6 +990,17 @@ def cli_envelope(kind, stdout):
     return stdout
 
 
+def _build_quota_reading(windows, *, read_at=None, group=''):
+    if not windows:
+        return None
+    reading = {'windows': windows}
+    if group:
+        reading['group'] = group
+    if read_at:
+        reading['read_at'] = read_at
+    return reading
+
+
 def claude_quota(kind, stdout, *, read_at=None, group=''):
     """The quota reading attested by the last ``rate_limit_event`` of a claude
     ``stream-json --verbose`` turn (ADR 0010, sections 3, 4.1 and 4.4, #1091), or None when
@@ -1012,14 +1024,179 @@ def claude_quota(kind, stdout, *, read_at=None, group=''):
         win = normalize_window(unified.get(name), from_utilization=True)
         if win is not None:
             windows[name] = win
-    if not windows:
+    return _build_quota_reading(windows, read_at=read_at, group=group)
+
+
+def codex_thread_id(stdout):
+    """The ``thread_id`` attested by ``codex exec --json``'s ``thread.started`` event, or None."""
+    for line in (stdout or '').splitlines():
+        if 'thread.started' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict) and event.get('type') == 'thread.started':
+            tid = event.get('thread_id')
+            if isinstance(tid, str) and tid.strip():
+                return tid.strip()
+    return None
+
+
+def _codex_rate_limits_from_event(event):
+    """Extract a ``rate_limits`` dict from a recognised Codex CLI event (ignoring items,
+    command output and model messages), or None."""
+    if not isinstance(event, dict):
         return None
-    reading = {'windows': windows}
-    if group:
-        reading['group'] = group
-    if read_at:
-        reading['read_at'] = read_at
-    return reading
+    etype = event.get('type')
+    if etype == 'event_msg':
+        payload = event.get('payload')
+        if not isinstance(payload, dict):
+            return None
+        ptype = payload.get('type')
+        if ptype == 'token_count':
+            rl = payload.get('rate_limits')
+            return rl if isinstance(rl, dict) else None
+        if ptype == 'rate_limits':
+            rl = payload.get('rate_limits')
+            return rl if isinstance(rl, dict) else payload
+        return None
+    if etype == 'token_count':
+        rl = event.get('rate_limits')
+        if isinstance(rl, dict):
+            return rl
+        payload = event.get('payload')
+        if isinstance(payload, dict) and isinstance(payload.get('rate_limits'), dict):
+            return payload['rate_limits']
+        return None
+    if etype == 'rate_limits':
+        rl = event.get('rate_limits')
+        if isinstance(rl, dict):
+            return rl
+        payload = event.get('payload')
+        if isinstance(payload, dict):
+            return payload
+        return event
+    if etype == 'turn.completed':
+        rl = event.get('rate_limits')
+        return rl if isinstance(rl, dict) else None
+    return None
+
+
+def _codex_windows_from_lines(lines):
+    """``(windows, saw_event)`` from the last Codex ``rate_limits`` event in ``lines`` whose
+    ``limit_id`` is absent, null, empty or ``'codex'``. Never raises."""
+    last_rl = None
+    for line in lines:
+        if 'rate_limits' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        rl = _codex_rate_limits_from_event(event)
+        if not isinstance(rl, dict):
+            continue
+        limit_id = rl.get('limit_id')
+        if limit_id not in (None, '', 'codex'):
+            continue
+        last_rl = rl
+    if last_rl is None:
+        return {}, False
+    windows = {}
+    for slot in ('primary', 'secondary'):
+        win = normalize_window(last_rl.get(slot), from_utilization=False)
+        if win is None:
+            continue
+        name = CODEX_WINDOW_NAMES.get(win.get('window_minutes'), slot)
+        if name in windows:
+            name = slot
+        windows[name] = win
+    return windows, True
+
+
+def _codex_sessions_dir(*, env=None, home=None, sessions_root=None, agent_user=None):
+    """The directory where Codex writes its session JSONL files (read-only), or None.
+
+    With ``TurnUnits`` (``agent_user.units``), only variables forwarded by ``unit_env`` reach the
+    unit and the helper sets ``HOME`` to ``units.home``, so unforwarded variables such as
+    ``CODEX_HOME`` in the dispatcher's environment are ignored."""
+    if sessions_root is not None:
+        return Path(sessions_root)
+    if home is not None:
+        return Path(home) / '.codex' / 'sessions'
+    source = os.environ if env is None else env
+    units = getattr(agent_user, 'units', None)
+    if units is not None:
+        effective = dict(unit_env(source))
+        codex_home = effective.get('CODEX_HOME')
+        if codex_home:
+            return Path(codex_home) / 'sessions'
+        return Path(units.home) / '.codex' / 'sessions'
+    codex_home = source.get('CODEX_HOME')
+    if codex_home:
+        return Path(codex_home) / 'sessions'
+    env_home = source.get('HOME')
+    if env_home:
+        return Path(env_home) / '.codex' / 'sessions'
+    if agent_user is not None:
+        return Path(agent_user.home) / '.codex' / 'sessions'
+    return None
+
+
+def codex_quota_detail(kind, stdout, *, read_at=None, group='', workdir=None, home=None,
+                       sessions_root=None, env=None, agent_user=None, known_before=None,
+                       started_at=None):
+    """``(reading, status)`` for a Codex turn (ADR 0010, sections 4.2 and 4.4, #1092).
+
+    First checks ``codex exec --json`` ``stdout`` for ``rate_limits`` events (``status``
+    ``'stdout'``). Otherwise locates in read-only mode the single session JSONL under
+    ``$HOME/.codex/sessions`` attributable to this turn via ``find_codex_session`` (``status``
+    ``'session'``). Returns ``(None, 'absent')`` when the turn or its attributed session has no
+    valid ``rate_limits`` data, ``(None, 'unattributable')`` when no session can be safely
+    attributed to this turn (foreign, missing or ambiguous), and ``(None, None)`` for non-codex
+    CLIs. Never raises."""
+    if kind != 'codex':
+        return None, None
+    windows, saw_stdout = _codex_windows_from_lines((stdout or '').splitlines())
+    if windows:
+        return _build_quota_reading(windows, read_at=read_at, group=group), 'stdout'
+    try:
+        root = _codex_sessions_dir(env=env, home=home, sessions_root=sessions_root,
+                                   agent_user=agent_user)
+        session = find_codex_session(workdir, root, thread_id=codex_thread_id(stdout),
+                                     known_before=known_before, started_at=started_at)
+        if session is None:
+            return None, 'absent' if saw_stdout else 'unattributable'
+        with open_regular_ro(session, root=root) as fh:
+            windows, _ = _codex_windows_from_lines(fh)
+    except (OSError, ValueError):
+        return None, 'absent' if saw_stdout else 'unattributable'
+    if windows:
+        return _build_quota_reading(windows, read_at=read_at, group=group), 'session'
+    return None, 'absent'
+
+
+def codex_quota(kind, stdout, **kwargs):
+    """The quota reading for a Codex turn (``codex_quota_detail``), or None when absent,
+    malformed or not attributable. Never raises."""
+    return codex_quota_detail(kind, stdout, **kwargs)[0]
+
+
+def turn_quota(kind, stdout, *, read_at=None, group='', workdir=None, home=None,
+               sessions_root=None, env=None, agent_user=None, known_before=None,
+               started_at=None):
+    """``(reading, status)`` for one completed agent turn (Claude Code or Codex), or
+    ``(None, None)`` for CLIs without a turn quota reader."""
+    if kind == 'claude':
+        reading = claude_quota(kind, stdout, read_at=read_at, group=group)
+        return reading, 'stdout' if reading is not None else 'absent'
+    if kind == 'codex':
+        return codex_quota_detail(kind, stdout, read_at=read_at, group=group, workdir=workdir,
+                                  home=home, sessions_root=sessions_root, env=env,
+                                  agent_user=agent_user, known_before=known_before,
+                                  started_at=started_at)
+    return None, None
 
 
 def quota_unavailable_reason(text, reading):
@@ -1479,6 +1656,14 @@ class AgentRunner:
     def last_quota(self, quota):
         self._local.quota = quota
 
+    @property
+    def last_quota_status(self):
+        return getattr(self._local, 'quota_status', None)
+
+    @last_quota_status.setter
+    def last_quota_status(self, status):
+        self._local.quota_status = status
+
     @contextmanager
     def cancellable(self, event):
         """The turns this thread runs inside the block stop when ``event`` is set (#521): one
@@ -1527,7 +1712,7 @@ class AgentRunner:
         kind = QUOTA if quota_reason else unavailable_kind(agent, text)
         resets_at = self._resets_at(text)
         if resets_at is None and kind == QUOTA:
-            resets_at = exhausted_reset_epoch(quota, now=self._clock())
+            resets_at = exhausted_reset_epoch(quota, now=self._clock(), include_full=bool(reason))
         return reason or quota_reason, resets_at, kind
 
     def version(self, agent):
@@ -1560,6 +1745,7 @@ class AgentRunner:
         reference images attached to a codex turn (#1061, ``build_command``)."""
         self.last_report = None
         self.last_quota = None
+        self.last_quota_status = None
         self.last_command = None
         cancel = getattr(self._local, 'cancel', None)
         if cancel is not None and cancel.is_set():  # no longer needed (#521): never started
@@ -1858,6 +2044,12 @@ class AgentRunner:
             except OSError:
                 pass
 
+        if agent.kind == 'codex':
+            codex_root = _codex_sessions_dir(env=env, agent_user=self.agent_user)
+            codex_before = codex_session_paths(codex_root) if codex_root is not None else None
+            turn_started = self._clock()
+        else:
+            codex_root = codex_before = turn_started = None
         retried = ''
         try:
             try:
@@ -1895,8 +2087,10 @@ class AgentRunner:
             stopped_log(f'could not start{retried}: {exc}')
             raise StartFailure(f'{agent.key} could not start{retried}: {exc}', log) from exc
         self.last_report = telemetry(agent.kind, done.stdout)
-        self.last_quota = claude_quota(agent.kind, done.stdout, read_at=iso(self._clock()),
-                                       group=quota_group_of(agent))
+        self.last_quota, self.last_quota_status = turn_quota(
+            agent.kind, done.stdout, read_at=iso(self._clock()), group=quota_group_of(agent),
+            workdir=workdir, sessions_root=codex_root, known_before=codex_before,
+            started_at=turn_started)
         self.last_command = public_command(agent.kind, done.stdout, workdir, self._env)
         write_log(f'exit {done.returncode}', done.stdout, done.stderr)
         if collect is not None:
