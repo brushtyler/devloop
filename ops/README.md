@@ -658,6 +658,9 @@ ops/
                              alla versione di playwright-core del lockfile del ramo principale
                              (#1065); playwright-browsers.py, la versione e le verifiche, comuni a
                              check-host.sh
+    agy-usage.py             legge la quota di agy dalla schermata di /usage, in un terminale
+                             virtuale e senza prompt al modello, e la registra nello state_dir
+                             (#1142); devloop la usa solo con [quota] agy_reader
     start-role.sh            avvia in tmux la sessione del supervisore o dell'agent dell'host,
                              con il suo utente, CLI, modello e runbook
     migrate.md               cosa copiare dalla macchina vecchia e cosa ricreare, e la

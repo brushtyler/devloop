@@ -246,8 +246,8 @@ from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role,
                      quota_group_of)
 from .quota import EXHAUSTED as QUOTA_EXHAUSTED
-from .quota import READERS as QUOTA_READERS
 from .quota import RESOLUTION as QUOTA_RESOLUTION
+from .quota import readers as quota_readers
 from .quota import STALE as QUOTA_STALE
 from .unavailability import QUOTA
 from .context import (_cli_state_refused, _content_refused, _describe_bases, _failure_text,
@@ -4427,8 +4427,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _record_quota(self, candidate=None):
         """The quota reading the last turn of ``candidate`` reported, persisted in
         ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091, #1092), or None
-        when the CLI reported none: then, for an agent whose CLI gives one (``quota.READERS``),
-        its group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
+        when the CLI reported none: then, for an agent with a reader (``quota.readers``), its
+        group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
         reading already is (``quota.findings``), and an ``absent`` or ``unattributable`` status
         is logged without host details. A write error is logged and never fails the turn."""
         reading = getattr(self.runner, 'last_quota', None)
@@ -4438,7 +4438,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             if group and status in ('absent', 'unattributable'):
                 self.log(f'  quota for group {group} not recorded ({status})')
             if (self.quota_alerts is not None and group
-                    and getattr(candidate, 'kind', None) in QUOTA_READERS):
+                    and getattr(candidate, 'kind', None) in quota_readers(self.cfg.quota)):
                 try:
                     self.quota_alerts.expect(group)
                 except OSError as exc:

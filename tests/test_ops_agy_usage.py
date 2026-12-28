@@ -1,0 +1,579 @@
+"""The offline reader of the quota of agy from its ``/usage`` screen (ADR 0010, Q10-8, #1142).
+
+``ops/host/agy-usage.py`` opens agy in a virtual terminal, sends ``/usage``, reads the screen
+within a time limit and records, with ``devloop.quota.Store``, only the percentages, the resets
+and the time of the reading of the two groups of agy. These tests drive it against a simulated
+agy (``tests/fixtures/fake_agy_usage.py``, which draws its screen in the terminal) and read its
+parser on synthetic screens built from the fields of ADR 0010, section 2: a valid reading, a
+screen not recognised, a group or a window missing, the time limit exceeded, the CLI absent, and
+a reading too old for devloop. devloop counts those readings only with ``[quota] agy_reader``,
+off by default. The comparison with the real screen is the step on the host of #1106.
+"""
+import dataclasses
+import fcntl
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from devloop import config, grade, quota, unavailability
+from devloop.config import RunPolicy
+from devloop.dispatcher import Dispatcher
+from devloop.quota import AGY_GROUPS, Alerts, Store, Thresholds, findings
+from helpers import devloop_project
+from helpers.ops import OPS, ROOT
+from test_devloop import CFG, FakeRunner, FakeWS
+from test_devloop_fallback_memory import Clock
+from test_devloop_grade_scale import lite, with_scale
+from test_devloop_ledger import LedgerGH
+
+SCRIPT = OPS / 'host/agy-usage.py'
+SPEC = importlib.util.spec_from_file_location('agy_usage', SCRIPT)
+reader = importlib.util.module_from_spec(SPEC)
+# No byte code beside it: test_ops_files reads every file under ops/ as text.
+_DONT_WRITE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+try:
+    SPEC.loader.exec_module(reader)
+finally:
+    sys.dont_write_bytecode = _DONT_WRITE
+FAKE = ROOT / 'tests/fixtures/fake_agy_usage.py'
+NOW = 1_800_000_000  # 2027-01-15T08:00:00Z
+HOUR = 3600
+iso = unavailability.iso
+CFG_DATA = devloop_project.data()
+
+# A synthetic screen of /usage, with the fields of ADR 0010, section 2: per group, its models, and
+# for each limit the percentage left and the time to the reset.
+SCREEN = """\
+Antigravity CLI
+Signed in as someone@example.com
+> /usage
+
+Usage
+╭──────────────────────────────────────────────╮
+│ Gemini                                       │
+│   Models: Neon, Carbon, Hydrogen             │
+│   Weekly limit    72% remaining   Resets in 3d 4h      │
+│   5-hour limit    40% remaining   Resets in 2h 15m     │
+╰──────────────────────────────────────────────╯
+╭──────────────────────────────────────────────╮
+│ Claude and GPT                               │
+│   Models: Claude Opus, Claude Sonnet         │
+│   Weekly limit    90.5% remaining   Resets in 6 days   │
+│   5-hour limit    100% remaining    Resets in 4 hours, 59 minutes │
+╰──────────────────────────────────────────────╯
+~/project   gemini-4-neon   (95% context left)
+"""
+EXPECTED = {
+    'agy-gemini': {'read_at': iso(NOW), 'windows': {
+        'seven_day': {'used_percent': 28.0, 'resets_at': iso(NOW + 3 * 86400 + 4 * HOUR)},
+        'five_hour': {'used_percent': 60.0, 'resets_at': iso(NOW + 2 * HOUR + 15 * 60)}}},
+    'agy-claude-gpt': {'read_at': iso(NOW), 'windows': {
+        'seven_day': {'used_percent': 9.5, 'resets_at': iso(NOW + 6 * 86400)},
+        'five_hour': {'used_percent': 0.0, 'resets_at': iso(NOW + 4 * HOUR + 59 * 60)}}},
+}
+
+
+def screen_with(old, new):
+    assert old in SCREEN, old
+    return SCREEN.replace(old, new)
+
+
+class ParserTests(unittest.TestCase):
+    """``parse``: the two groups with their two limits, or nothing."""
+
+    def test_a_valid_screen_gives_the_two_groups_in_the_shared_format(self):
+        readings = reader.parse(SCREEN, NOW)
+        self.assertEqual(readings, EXPECTED)
+        for group, reading in readings.items():
+            self.assertEqual(quota.normalize_entry(reading), reading, group)
+        self.assertEqual(tuple(readings), AGY_GROUPS)
+
+    def test_the_variants_of_the_labels_and_of_the_durations(self):
+        text = (screen_with('Claude and GPT  ', 'Claude & GPT    ')
+                .replace('Weekly limit    72%', '7-day quota:   72%')
+                .replace('Resets in 2h 15m', 'resets in 2 hrs, 15 mins'))
+        self.assertEqual(reader.parse(text, NOW), EXPECTED)
+
+    def test_a_screen_not_recognised_is_refused_whole(self):
+        refused = {
+            'the percentage used, not left': screen_with('72% remaining', '28% used'),
+            'the percentage on another line': screen_with(
+                '72% remaining   Resets in 3d 4h', '\n│   72% remaining   Resets in 3d 4h'),
+            'a percentage above 100': screen_with('40% remaining', '140% remaining'),
+            'a percentage below 0': screen_with('72% remaining', '-5% remaining'),
+            'a percentage below 0 within 100': screen_with('72% remaining', '-72% remaining'),
+            'a percentage below 0 after a dash': screen_with('72% remaining', '- -5% remaining'),
+            'a percentage below 0 with the minus sign': screen_with('72% remaining',
+                                                                    '−5% remaining'),
+            'a reset that is not a duration': screen_with('Resets in 2h 15m', 'Resets in soon'),
+            'a unit repeated': screen_with('Resets in 3d 4h', 'Resets in 3d 4d'),
+            'a limit outside a group': 'Weekly limit  72% remaining  Resets in 3d\n' + SCREEN,
+            'a group twice': SCREEN + '│ Gemini │\n',
+            'a limit twice': screen_with('│   5-hour limit    40%', '│   Weekly limit    40%'),
+            'another screen': 'Antigravity CLI\n> /usage\nUnknown command: /usage\n',
+            'an empty screen': '',
+        }
+        for case, text in refused.items():
+            with self.subTest(case=case), self.assertRaises(reader.Unrecognized):
+                reader.parse(text, NOW)
+
+    def test_a_group_or_a_window_missing_is_refused_whole(self):
+        head, gemini, claude_gpt = SCREEN.split('╭', 2)
+        cases = {
+            'no group Claude and GPT': f'{head}╭{gemini}',
+            'no group Gemini': f'{head}╭{claude_gpt}',
+            'no five-hour window': screen_with(
+                '│   5-hour limit    40% remaining   Resets in 2h 15m     │\n', ''),
+            'no weekly window': screen_with(
+                '│   Weekly limit    90.5% remaining   Resets in 6 days   │\n', ''),
+        }
+        for case, text in cases.items():
+            with self.subTest(case=case), self.assertRaisesRegex(reader.Unrecognized, 'manca'):
+                reader.parse(text, NOW)
+
+
+class ScreenTests(unittest.TestCase):
+    """``Screen``: what stays on the screen after the control sequences of a full-screen CLI."""
+
+    def test_cursor_erase_and_sequences_split_across_reads(self):
+        screen = reader.Screen(rows=4, cols=20)
+        for chunk in (b'\x1b[?1049hjunk\x1b[2J\x1b[H\x1b[1mHello\x1b[0m', b'\x1b[3;5Hab',
+                      b'\x1b', b'[2;1Hxyz\x1b[2D\x1b[K', b'\x1b]0;title\x07',
+                      'café'.encode()[:4], 'café'.encode()[4:],
+                      b'\x1b[4;1H12345\x1b[4;2H\x1b[2P\x1b[1G\x1b[1@'):
+            screen.feed(chunk)
+        self.assertEqual(screen.text().splitlines(), ['Hello', 'xcafé', '    ab', ' 145'])
+
+    def test_lines_scroll_and_wrap(self):
+        screen = reader.Screen(rows=3, cols=4)
+        screen.feed(b'one\r\ntwo\r\nthree')
+        self.assertEqual(screen.text(), 'two\nthre\ne')
+
+
+class InputTests(unittest.TestCase):
+    """The input row of agy: found by its structure, its text kept whole, and ``/usage`` sent
+    only when it is the one change of the row; the whole input area, read between the limits
+    of a box or of two horizontal rules, ambiguous without them."""
+
+    BOX = '│ >' + ' ' * 40 + '│'
+
+    def test_the_text_of_the_input_is_kept_whole(self):
+        for line, typed in (('> ', ''), ('❯', ''), ('> |||', '|||'), ('> /usage|||', '/usage|||'),
+                            ('  > a | b', 'a | b'), (self.BOX, ''),
+                            ('│ > |||' + ' ' * 37 + '│', '|||'),
+                            ('│ > /usage│' + ' ' * 33 + '│', '/usage│'),
+                            ('│ > ' + ' ' * 39 + '│', '')):
+            with self.subTest(line=line):
+                self.assertEqual(reader._input(f'Antigravity CLI\n\n{line}\nfooter')[:2],
+                                 (2, typed))
+
+    def test_no_input_row_or_more_than_one_is_ambiguous(self):
+        for text in ('Antigravity CLI\n', '> \n> \n', '╭─> \n', '>a\n'):
+            with self.subTest(text=text), self.assertRaises(reader.Problem):
+                reader._input(text)
+
+    def test_usage_is_sent_only_when_it_is_the_one_change_of_the_row(self):
+        for before in ('> ', self.BOX):
+            row, typed, column = reader._input(f'top\n{before}\n')
+            self.assertEqual((row, typed), (1, ''))
+            after = before[:column] + ' /usage' + before[column + 7:]
+            self.assertTrue(reader._only_typed(f'top\n{before}\n', f'top\n{after}\n', row,
+                                               column, '/usage'), before)
+        moved = ('> /usage|||', '> /usage x', '│ > /usage' + ' ' * 34 + '│', '│ > /usage')
+        for after in moved:
+            with self.subTest(after=after):
+                self.assertFalse(reader._only_typed(f'top\n{self.BOX}\n', f'top\n{after}\n', 1,
+                                                    3, '/usage'))
+
+    def area(self, *rows):
+        text = '\n'.join(('top',) + rows + ('footer',))
+        row, _, column = reader._input(text)
+        return reader._area(text, row, column)
+
+    TOP, BOTTOM = '╭' + '─' * 42 + '╮', '╰' + '─' * 42 + '╯'
+
+    def boxed(self, text):
+        return '│' + text.ljust(42) + '│'
+
+    def test_the_whole_area_of_the_input_is_read_between_its_limits(self):
+        top, bottom = self.TOP, self.BOTTOM
+        self.assertEqual(self.area(top, self.BOX, bottom), ((1, 3, 0, 43), '', ''))
+        self.assertEqual(self.area(top, self.boxed(' > /usage'), bottom),
+                         ((1, 3, 0, 43), '/usage', ''))
+        # The continuation rows of the box, above and below the input row, are in the area.
+        draft = self.boxed('   Explain this code')
+        self.assertEqual(self.area(top, self.BOX, draft, bottom),
+                         ((1, 4, 0, 43), '', 'Explain this code'))
+        self.assertEqual(self.area(top, draft, self.BOX, self.boxed(''), bottom),
+                         ((1, 5, 0, 43), '', 'Explain this code'))
+        # Without a box, the whole rows between two horizontal rules.
+        self.assertEqual(self.area('─' * 40, '> ', '─' * 40), ((1, 3, -1, 41), '', ''))
+        self.assertEqual(self.area('─' * 40, '> ', 'Explain this code', '', '─' * 40)[1:],
+                         ('', 'Explain this code'))
+        # A cell that is not a space is text, even a space of another kind.
+        self.assertEqual(self.area(top, self.boxed(' > ' + chr(0xa0)), bottom)[1], chr(0xa0))
+
+    def test_an_area_without_recognised_limits_is_ambiguous(self):
+        top, bottom = self.TOP, self.BOTTOM
+        for rows in (('> ',), ('> ', 'Explain this code'), ('─' * 40, '> '), ('> ', '─' * 40),
+                     ('─' * 40, '> ', '─ title ─'),
+                     (top, '│ >', bottom), (top, self.BOX), (self.BOX, bottom),
+                     (top, self.BOX, '│   Explain this code', bottom),
+                     ('╭' + '─' * 30 + '╮', self.BOX, bottom),
+                     ('╭─ Input ' + '─' * 34 + '╮', self.BOX, bottom),
+                     (bottom, self.BOX, bottom)):
+            with self.subTest(rows=rows), self.assertRaises(reader.Problem):
+                self.area(*rows)
+
+
+class ReaderCase(unittest.TestCase):
+    """The reader against the simulated agy, in a virtual terminal."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        self.log = self.tmp / 'typed.log'
+
+    def agy(self, mode):
+        """A command that starts the simulated agy in ``mode``."""
+        path = self.tmp / f'agy-{mode}'
+        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {mode} "{self.log}"\n')
+        path.chmod(0o755)
+        return str(path)
+
+    def run_reader(self, mode=None, timeout=20, agy=None, **kw):
+        argv = [sys.executable, str(SCRIPT), '--state-dir', str(self.state),
+                '--agy', agy or self.agy(mode), '--timeout', str(timeout), '--settle', '0.4']
+        return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, **kw)
+
+    def finish(self, proc):
+        out, err = proc.communicate(timeout=60)
+        return proc.returncode, out, err
+
+    def typed(self):
+        return self.log.read_bytes() if self.log.exists() else b''
+
+
+class ReaderTests(ReaderCase):
+    def test_a_valid_reading_is_recorded_with_only_percentages_resets_and_time(self):
+        before = int(time.time())
+        code, out, err = self.finish(self.run_reader('valid'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('agy-gemini: lettura delle', out)
+        # Only /usage and Enter were typed: no prompt to the model.
+        self.assertEqual(self.typed(), b'/usage\r')
+        groups = Store(self.state).groups()
+        self.assertEqual(sorted(groups), sorted(AGY_GROUPS))
+        read_at = unavailability.parse_iso(groups['agy-gemini']['read_at'])
+        self.assertTrue(before <= read_at <= time.time() + 1)
+        seven = groups['agy-gemini']['windows']['seven_day']
+        self.assertEqual(seven['used_percent'], 28.0)
+        self.assertEqual(unavailability.parse_iso(seven['resets_at']) - read_at,
+                         3 * 86400 + 4 * HOUR)
+        self.assertEqual(groups['agy-claude-gpt']['windows']['five_hour']['used_percent'], 0.0)
+        # Nothing of the account, of the models or of the screen in the recorded reading.
+        text = (self.state / quota.FILE).read_text(encoding='utf-8')
+        for absent in ('example.com', 'someone', 'Neon', 'Opus', 'Gemini', 'project'):
+            self.assertNotIn(absent, text)
+        data = json.loads(text)
+        for group in data['groups'].values():
+            self.assertEqual(set(group), {'read_at', 'windows'})
+            for window in group['windows'].values():
+                self.assertEqual(set(window), {'used_percent', 'resets_at'})
+        # Written atomically, under the lock of Store: no temporary file left.
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
+                         [quota.FILE, quota.LOCK])
+
+    def test_the_reading_waits_for_the_lock_of_store(self):
+        lock = self.state / quota.LOCK
+        with open(lock, 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = self.run_reader('valid')
+            deadline = time.monotonic() + 20
+            while self.typed() != b'/usage\r' and time.monotonic() < deadline:
+                time.sleep(0.1)
+            time.sleep(1.5)  # the screen read and parsed: the record waits for the lock
+            self.assertIsNone(proc.poll())
+            self.assertFalse((self.state / quota.FILE).exists())
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(Store(self.state).groups()), sorted(AGY_GROUPS))
+
+    def test_a_newer_reading_already_recorded_stays(self):
+        newer = {'read_at': iso(time.time() + 10 * HOUR),
+                 'windows': {'seven_day': {'used_percent': 50.0}}}
+        Store(self.state).record('agy-gemini', newer)
+        code, _, err = self.finish(self.run_reader('valid'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Store(self.state).get('agy-gemini'), newer)
+
+    def assert_nothing_recorded(self, code, err, reason):
+        self.assertEqual(code, 1)
+        self.assertIn(reason, err)
+        self.assertIn('nessuna lettura registrata', err)
+        self.assertNotIn('example.com', err)  # never the text of the screen
+        self.assertFalse((self.state / quota.FILE).exists())
+        self.assertNotIn(b'PROMPT', self.typed())
+
+    def test_a_screen_not_recognised_records_nothing(self):
+        code, _, err = self.finish(self.run_reader('used'))
+        self.assert_nothing_recorded(code, err, 'non è un limite riconosciuto')
+        self.assertEqual(self.typed(), b'/usage\r')
+
+    def test_a_percentage_below_0_records_nothing(self):
+        code, _, err = self.finish(self.run_reader('negative'))
+        self.assert_nothing_recorded(code, err, 'non è un limite riconosciuto')
+        self.assertEqual(self.typed(), b'/usage\r')
+
+    def test_a_draft_in_the_input_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_draft_shown_only_once_typed_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_a_draft_of_frame_characters_before_the_cursor_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('frame-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_hidden_draft_of_frame_characters_after_the_cursor_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-frame-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_a_draft_on_another_line_of_the_input_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('lines-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_draft_on_another_line_shown_only_once_typed_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-lines-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_an_input_without_limits_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('unframed'))
+        self.assert_nothing_recorded(code, err, 'non ha limiti riconosciuti')
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_descendant_that_ignores_sigterm_is_stopped_too(self):
+        child = Path(f'{self.log}.child')
+        heartbeat = Path(f'{self.log}.heartbeat')
+        self.addCleanup(self.kill_left, child)
+        code, _, err = self.finish(self.run_reader('stubborn-child'))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(child.exists())
+        size = heartbeat.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(heartbeat.stat().st_size, size)
+        # Gone, or a zombie that its new parent has still to reap: never running.
+        self.assertIn(self.state_of(child), ('', 'Z'))
+
+    @staticmethod
+    def state_of(child):
+        """The state of the child of ``stubborn-child`` in ``/proc``, empty once it is gone."""
+        stat = Path(f'/proc/{child.read_text()}/stat')
+        return stat.read_text().rsplit(')', 1)[1].split()[0] if stat.exists() else ''
+
+    @staticmethod
+    def kill_left(child):
+        """Kills the child of ``stubborn-child`` if the reader left it alive: it never exits
+        on its own, so it is alive exactly when its ``/proc`` entry is there and not a
+        zombie."""
+        if child.exists() and ReaderTests.state_of(child) not in ('', 'Z'):
+            os.kill(int(child.read_text()), signal.SIGKILL)
+
+    def test_a_group_or_a_window_missing_records_nothing(self):
+        for mode, reason in (('no-group', 'manca il gruppo agy-claude-gpt'),
+                             ('no-window', 'manca il limite five_hour del gruppo agy-gemini')):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                code, _, err = self.finish(self.run_reader(mode))
+                self.assert_nothing_recorded(code, err, reason)
+
+    def test_the_time_limit_exceeded_stops_agy_and_records_nothing(self):
+        start = time.monotonic()
+        code, _, err = self.finish(self.run_reader('slow', timeout=3))
+        self.assertLess(time.monotonic() - start, 15)
+        self.assert_nothing_recorded(code, err, 'tempo massimo superato')
+        self.assertEqual(self.typed(), b'/usage\r')
+        # The simulated agy is stopped: nothing still writes its log.
+        size = self.log.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(self.log.stat().st_size, size)
+
+    def test_agy_quitting_before_the_screen_records_nothing(self):
+        code, _, err = self.finish(self.run_reader('exit'))
+        self.assert_nothing_recorded(code, err, 'agy è uscita prima della lettura')
+
+    def test_the_cli_absent_records_nothing(self):
+        code, _, err = self.finish(self.run_reader(agy=str(self.tmp / 'missing-agy')))
+        self.assert_nothing_recorded(code, err, 'la CLI di agy non si trova')
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_wrong_argument_exits_with_2(self):
+        for extra in (['--timeout', '0'], ['--state-dir', str(self.tmp / 'none')]):
+            with self.subTest(extra=extra):
+                done = subprocess.run([sys.executable, str(SCRIPT), '--state-dir',
+                                       str(self.state), '--agy', self.agy('valid'), *extra],
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(self.typed(), b'')
+
+
+def agy_reading(at=NOW, seven=None, five=None):
+    windows = {}
+    for name, used in (('seven_day', seven), ('five_hour', five)):
+        if used is not None:
+            windows[name] = {'used_percent': used, 'resets_at': iso(at + 3 * 86400)}
+    return {'read_at': iso(at), 'windows': windows}
+
+
+class OptionTests(unittest.TestCase):
+    """``[quota] agy_reader``: off by default, and the groups of agy count only with it on."""
+
+    def test_the_groups_of_agy_are_the_defaults_of_the_config(self):
+        self.assertEqual({config.default_quota_group('agy', 'gemini-4-neon'),
+                          config.default_quota_group('agy', 'claude-opus-4-6'),
+                          config.default_quota_group('agy', 'gpt-5')}, set(AGY_GROUPS))
+
+    def test_off_by_default_and_a_boolean(self):
+        data = {k: v for k, v in CFG_DATA.items() if k != 'quota'}
+        self.assertFalse(config.parse_config(data).quota.agy_reader)
+        self.assertEqual(quota.readers(Thresholds()), frozenset({'claude', 'codex'}))
+        on = config.parse_config(dict(data, quota={'agy_reader': True, 'max_age_hours': 3}))
+        self.assertEqual(on.quota, Thresholds(agy_reader=True, max_age_hours=3))
+        self.assertEqual(quota.readers(on.quota), frozenset({'claude', 'codex', 'agy'}))
+        for bad in ({'agy_reader': 1}, {'agy_reader': 'true'}):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                config.parse_config(dict(data, quota=bad))
+        # The operator turns it on in the project file, or in the overlay.
+        project = {'test_cmd': 'npm test', 'quota': {'agy_reader': True}}
+        overlay = {'quota': {'week_percent': 75}}
+        cfg = config.parse_config(config.compose(CFG_DATA, project, overlay))
+        self.assertEqual(cfg.quota, Thresholds(week_percent=75, agy_reader=True))
+        cfg = config.parse_config(config.compose(CFG_DATA, {'test_cmd': 'npm test'},
+                                                 {'quota': {'agy_reader': True}}))
+        self.assertTrue(cfg.quota.agy_reader)
+
+    def test_with_the_option_off_no_alert_changes(self):
+        readings = {'agy-gemini': agy_reading(at=NOW - 30 * HOUR, seven=95),
+                    'agy-claude-gpt': agy_reading(seven=99, five=99)}
+        expected = {'agy-gemini': {'since': iso(NOW - 30 * HOUR),
+                                   'missed_at': iso(NOW - 30 * HOUR)}}
+        exhausted = [('agy-gemini', {'since': iso(NOW - HOUR), 'until': iso(NOW + HOUR)})]
+        self.assertEqual(findings(readings, [], expected, Thresholds(), NOW), {})
+        # A group without quota is alerted as before, without the reading of the reader.
+        self.assertEqual(findings(readings, exhausted, expected, Thresholds(), NOW),
+                         findings({}, exhausted, {}, Thresholds(), NOW))
+
+    def test_with_the_option_on_the_readings_count_only_within_max_age_hours(self):
+        on = Thresholds(agy_reader=True)
+        fresh = {'agy-claude-gpt': agy_reading(at=NOW - HOUR, seven=85)}
+        self.assertEqual(set(findings(fresh, [], {}, on, NOW)), {'quota_week:agy-claude-gpt'})
+        # Too old: no threshold, and the reading is stale.
+        old = {'agy-claude-gpt': agy_reading(at=NOW - 3 * HOUR, seven=85, five=95)}
+        found = findings(old, [], {}, on, NOW)
+        self.assertEqual(set(found), {'quota_stale:agy-claude-gpt'})
+        self.assertEqual(found['quota_stale:agy-claude-gpt']['read_at'], iso(NOW - 3 * HOUR))
+
+
+class DispatcherTests(unittest.TestCase):
+    """The turns of agy wait for a reading only with the option on."""
+
+    def make(self, thresholds):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.clock = Clock(NOW)
+        self.gh = LedgerGH()
+        self.alerts = Alerts(self.state, clock=self.clock)
+        self.store = Store(self.state, clock=self.clock)
+        cfg = dataclasses.replace(CFG, run=RunPolicy(alert_issue=99), quota=thresholds)
+        d = Dispatcher(cfg, self.gh, FakeWS(), FakeRunner(), log=lambda line: None,
+                       quota_state=self.store, quota_alerts=self.alerts, clock=self.clock)
+        d.runner.last_quota = None
+        return d
+
+    def agy(self):
+        agent = config.parse_config(CFG_DATA).agent('agy')
+        self.assertIn(config.quota_group_of(agent), AGY_GROUPS)
+        return agent
+
+    def published(self):
+        return [body for number, body in self.gh.comments if number == 99]
+
+    def test_off_a_turn_of_agy_is_not_expected_and_no_alert_is_given(self):
+        d = self.make(Thresholds())
+        d._record_quota(self.agy())
+        self.assertEqual(self.alerts.expected(), {})
+        # Even with a reading of the reader in the state_dir, long stale.
+        self.store.record('agy-gemini', agy_reading(at=NOW - 30 * HOUR, seven=95))
+        self.clock.now = NOW + 30 * HOUR
+        d._watch_quota()
+        self.assertEqual(self.published(), [])
+
+    def test_on_a_turn_of_agy_waits_and_the_reading_of_the_reader_meets_it(self):
+        d = self.make(Thresholds(agy_reader=True))
+        agent = self.agy()
+        group = config.quota_group_of(agent)
+        d._record_quota(agent)
+        self.assertEqual(list(self.alerts.expected()), [group])
+        self.store.record(group, agy_reading(at=NOW + HOUR, seven=10))
+        self.clock.now = NOW + 2 * HOUR + 1
+        d._watch_quota()
+        self.assertEqual(self.published(), [])
+        self.clock.now = NOW + 4 * HOUR
+        d._watch_quota()
+        (body,) = self.published()
+        self.assertIn(f'`quota_stale`, lettura troppo vecchia: gruppo `{group}`', body)
+
+    def test_a_fresh_reading_of_the_reader_shifts_the_grade_only_with_the_option_on(self):
+        # agy with a valid scale, and a fresh reading of the reader with 5% of its week left.
+        base = config.parse_config(CFG_DATA)
+        agent = base.agent('agy')
+        small = lite(agent, 'lite')
+        group = config.quota_group_of(agent)
+        low = reader.parse(screen_with('72% remaining', '5% remaining'), NOW)[group]
+        changed, numstat = [{'path': 'x.py', 'links': []}], [('x.py', 100, 0)]
+        for on in (False, True):
+            with self.subTest(agy_reader=on):
+                cfg = with_scale(dataclasses.replace(base, quota=Thresholds(agy_reader=on)),
+                                 'agy', small=small)
+                self.make(cfg.quota)
+                self.store.record(group, low)
+                d = Dispatcher(cfg, self.gh, FakeWS(), FakeRunner(), log=lambda line: None,
+                               quota_state=self.store, clock=self.clock)
+                shifts = d._quota_shifts(['agy'])
+                record = grade.pr_grade(changes=changed, numstat=numstat,
+                                        quota=shifts).to_record()
+                self.assertEqual(record['grade'], 'normal')
+                scaled = cfg.agent('agy')
+                if on:
+                    self.assertEqual([r['group'] for r in shifts], [group])
+                    self.assertEqual(grade.agent_grade(record, scaled), 'small')
+                    self.assertEqual(scaled.at_grade(record).model, small.model)
+                else:
+                    # Off: the behaviour of today, the configured profile at normal.
+                    self.assertEqual(shifts, [])
+                    self.assertEqual(grade.agent_grade(record, scaled), 'normal')
+                    self.assertIs(scaled.at_grade(record), scaled)
+
+
+if __name__ == '__main__':
+    unittest.main()

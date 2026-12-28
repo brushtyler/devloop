@@ -26,6 +26,10 @@ counts from the latest ``read_at``, or without any reading from the first such t
 already given, as ``testcost.History`` does for #761: each kind is alerted once per group in
 ``window_hours``, then due again while its cause lasts.
 
+The groups of agy (``AGY_GROUPS``) get their readings from the offline reader of the ``/usage``
+screen of agy (``ops/host/agy-usage.py``, ADR 0010, Q10-8, #1142), which records them with
+``Store.record``; they count, and are expected, only with ``[quota] agy_reader`` on.
+
 The same alerts are told to the control plane in the mailbox (#1097), by the dispatcher and so
 also with the supervisor stopped: each ``<kind>:<group>`` that ``Alerts.check`` makes due opens
 an **episode** (its activation, or its reopening after a resolution), told again at each re-arm
@@ -367,11 +371,16 @@ KINDS = (WEEK, SHORT, EXHAUSTED, STALE)
 # The window each threshold reads, and the key of ``Thresholds`` that gives it.
 THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', 'short_percent')}
 # The agent kinds whose turns give a reading (``agents.claude_quota``, ``agents.codex_quota``):
-# only the quota groups of their turns are expected to have one (``quota_stale``). agy joins
-# when it has one.
+# only the quota groups of their turns are expected to have one (``quota_stale``). agy only
+# with ``Thresholds.agy_reader`` (``readers``).
 READERS = frozenset({'claude', 'codex'})
-# The keys of ``[quota]`` (``Thresholds``).
+# The quota groups of agy (ADR 0010, section 3.1) that the offline reader of its ``/usage``
+# records (``ops/host/agy-usage.py``, #1142): with ``agy_reader`` off, neither their readings
+# nor their waits count (``counts``), for the alerts or for the shift of the grade.
+AGY_GROUPS = ('agy-gemini', 'agy-claude-gpt')
+# The keys of ``[quota]`` (``Thresholds``): the thresholds, numbers above 0, and the option.
 KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours', 'shift_percent')
+SWITCHES = ('agy_reader',)
 # The weekly window a shift of the grade reads (ADR 0010, section 5.4), and how far its reset
 # must be: within a day of the reset the quota left is enough, and sparing it serves nothing
 # (D-D).
@@ -393,12 +402,28 @@ class Thresholds:
     ones of the same kind and group. ``max_age_hours``: how old a reading may be before
     ``quota_stale``, and before it no longer counts for the thresholds. ``shift_percent``: the
     share of the weekly window left, at most 100, below which a ``normal`` job of an agent of the
-    group with a scale works at ``small`` (ADR 0010, section 5.4, D-D, ``low_week``)."""
+    group with a scale works at ``small`` (ADR 0010, section 5.4, D-D, ``low_week``).
+    ``agy_reader``, off by default (#1142): the groups of agy have a reader, the offline one of
+    ``/usage``, which the operator turns on after its step on the host (#1106)."""
     week_percent: float = 80
     short_percent: float = 90
     window_hours: float = 24
     max_age_hours: float = 2
     shift_percent: float = 30
+    agy_reader: bool = False
+
+
+def readers(thresholds):
+    """The agent kinds whose quota groups are expected to have a reading: ``READERS``, and agy
+    with ``agy_reader`` on."""
+    return READERS | {'agy'} if thresholds.agy_reader else READERS
+
+
+def counts(group, thresholds):
+    """Whether the readings and the waits of the quota group ``group`` count, for the alerts
+    (``findings``) and for the shift of the grade (``low_week``): always, but for the groups of
+    agy (``AGY_GROUPS``) with ``agy_reader`` off (#1142)."""
+    return thresholds.agy_reader or group not in AGY_GROUPS
 
 
 def low_week(reading, thresholds, now):
@@ -450,8 +475,11 @@ def findings(readings, exhausted, expected, thresholds, now):
     with a reader (``READERS``) gives: ``quota_stale`` when the latest ``read_at`` is older than
     ``max_age_hours``; with no reading at all, when the first turn that expected one
     (``since``) is. The latest turn without a reading (``missed_at``) is in the detail when
-    there is one."""
+    there is one. With ``agy_reader`` off, the readings and the waits of ``AGY_GROUPS`` do not
+    count: agy has no reader yet."""
     found = {}
+    readings = {g: r for g, r in readings.items() if counts(g, thresholds)}
+    expected = {g: w for g, w in expected.items() if counts(g, thresholds)}
     max_age = thresholds.max_age_hours * 3600
     for group, reading in sorted(readings.items()):
         read = parse_iso(reading.get('read_at'))
