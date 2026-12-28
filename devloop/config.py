@@ -1334,8 +1334,10 @@ def _grades(table, where, kind, model, effort, fallbacks):
     ``((grade, GradeModel), ...)`` in the order of ``SCALE_GRADES``, ``()`` without the table
     (off by default). A table abilitates its grade: ``small`` or ``large``, never ``normal``,
     which is the agent's own profile. Each has ``model`` and ``model_label``, ``effort`` (the
-    agent's when omitted, except for agy), and optionally ``provider``, ``quota_group`` and
-    ``fallback_models``, which without it are the agent's, less the grade's model. As the
+    agent's when omitted, except for agy), and optionally ``fallback_models``, which without it
+    are the agent's, less the grade's model, and ``provider`` and ``quota_group``, never the
+    agent's, as for a fallback model: '' when omitted, so ``provider_of`` and ``quota_group_of``
+    read them from the grade's model (its prefix, ``DEFAULT_QUOTA_GROUPS``). As the
     fallbacks (#121) every model of the scale reasons at ``high`` or above: ``small`` changes
     the model and never lowers the effort below ``high``; for agy (#763) the model and the
     effort take the two forms of the agent's (``_agy_model``), and the level must be known.
