@@ -158,7 +158,8 @@ class ScreenTests(unittest.TestCase):
 
 class InputTests(unittest.TestCase):
     """The input row of agy: found by its structure, its text kept whole, and ``/usage`` sent
-    only when it is the one change of the row."""
+    only when it is the one change of the row; the whole input area, read between the limits
+    of a box or of two horizontal rules, ambiguous without them."""
 
     BOX = '│ >' + ' ' * 40 + '│'
 
@@ -189,6 +190,46 @@ class InputTests(unittest.TestCase):
             with self.subTest(after=after):
                 self.assertFalse(reader._only_typed(f'top\n{self.BOX}\n', f'top\n{after}\n', 1,
                                                     3, '/usage'))
+
+    def area(self, *rows):
+        text = '\n'.join(('top',) + rows + ('footer',))
+        row, _, column = reader._input(text)
+        return reader._area(text, row, column)
+
+    TOP, BOTTOM = '╭' + '─' * 42 + '╮', '╰' + '─' * 42 + '╯'
+
+    def boxed(self, text):
+        return '│' + text.ljust(42) + '│'
+
+    def test_the_whole_area_of_the_input_is_read_between_its_limits(self):
+        top, bottom = self.TOP, self.BOTTOM
+        self.assertEqual(self.area(top, self.BOX, bottom), ((1, 3, 0, 43), '', ''))
+        self.assertEqual(self.area(top, self.boxed(' > /usage'), bottom),
+                         ((1, 3, 0, 43), '/usage', ''))
+        # The continuation rows of the box, above and below the input row, are in the area.
+        draft = self.boxed('   Explain this code')
+        self.assertEqual(self.area(top, self.BOX, draft, bottom),
+                         ((1, 4, 0, 43), '', 'Explain this code'))
+        self.assertEqual(self.area(top, draft, self.BOX, self.boxed(''), bottom),
+                         ((1, 5, 0, 43), '', 'Explain this code'))
+        # Without a box, the whole rows between two horizontal rules.
+        self.assertEqual(self.area('─' * 40, '> ', '─' * 40), ((1, 3, -1, 41), '', ''))
+        self.assertEqual(self.area('─' * 40, '> ', 'Explain this code', '', '─' * 40)[1:],
+                         ('', 'Explain this code'))
+        # A cell that is not a space is text, even a space of another kind.
+        self.assertEqual(self.area(top, self.boxed(' > ' + chr(0xa0)), bottom)[1], chr(0xa0))
+
+    def test_an_area_without_recognised_limits_is_ambiguous(self):
+        top, bottom = self.TOP, self.BOTTOM
+        for rows in (('> ',), ('> ', 'Explain this code'), ('─' * 40, '> '), ('> ', '─' * 40),
+                     ('─' * 40, '> ', '─ title ─'),
+                     (top, '│ >', bottom), (top, self.BOX), (self.BOX, bottom),
+                     (top, self.BOX, '│   Explain this code', bottom),
+                     ('╭' + '─' * 30 + '╮', self.BOX, bottom),
+                     ('╭─ Input ' + '─' * 34 + '╮', self.BOX, bottom),
+                     (bottom, self.BOX, bottom)):
+            with self.subTest(rows=rows), self.assertRaises(reader.Problem):
+                self.area(*rows)
 
 
 class ReaderCase(unittest.TestCase):
@@ -313,6 +354,21 @@ class ReaderTests(ReaderCase):
         code, _, err = self.finish(self.run_reader('hidden-frame-draft'))
         self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
         self.assertEqual(self.typed(), b'/usage')
+
+    def test_a_draft_on_another_line_of_the_input_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('lines-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_draft_on_another_line_shown_only_once_typed_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-lines-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_an_input_without_limits_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('unframed'))
+        self.assert_nothing_recorded(code, err, 'non ha limiti riconosciuti')
+        self.assertEqual(self.typed(), b'')
 
     def test_a_descendant_that_ignores_sigterm_is_stopped_too(self):
         child = Path(f'{self.log}.child')

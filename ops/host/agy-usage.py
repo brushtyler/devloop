@@ -8,12 +8,14 @@ script:
 
 - apre agy (``--agy``, default ``agy``) in un terminale virtuale (uno pseudo-terminale di
   ``ROWS`` x ``COLS``, disegnato da ``Screen``), aspetta che lo schermo si fermi, controlla che
-  la riga dell'input (la sola che comincia con l'indicatore del prompt, ``PROMPT``, dopo al più
-  il bordo di un riquadro) sia vuota, scrive ``/usage``, controlla subito prima di Invio che
-  quella riga sia la stessa di prima con ``/usage`` scritto su celle vuote dopo l'indicatore e
-  nient'altro di cambiato, e lo manda con Invio: nessun altro tasto, quindi nessun prompt al
-  modello; un input già scritto, anche solo di caratteri come ``|``, una bozza che compare o si
-  sposta con ciò che si scrive, o un input non riconosciuto fermano la lettura prima di Invio;
+  l'intera area dell'input sia vuota (la riga dell'input, la sola che comincia con l'indicatore
+  del prompt, ``PROMPT``, dopo al più il bordo di un riquadro, e le righe di continuazione fra i
+  limiti dell'area: il riquadro, o due righe orizzontali senza riquadro), scrive ``/usage``,
+  controlla subito prima di Invio che l'area abbia gli stessi limiti e contenga solo ``/usage``,
+  scritto su celle vuote dopo l'indicatore, e lo manda con Invio: nessun altro tasto, quindi
+  nessun prompt al modello; un input già scritto, anche solo di caratteri come ``|`` o su
+  un'altra riga dell'area, una bozza che compare o si sposta con ciò che si scrive, un input o
+  dei limiti non riconosciuti fermano la lettura prima di Invio;
 - legge lo schermo entro ``--timeout`` secondi, quando agy smette di disegnare per ``--settle``
   secondi, e lo legge con ``devloop.agy_usage.parse``, il parser puro di #1144;
 - chiude agy (SIGTERM al suo gruppo di processi, poi SIGKILL a quelli rimasti nel gruppo, anche
@@ -28,7 +30,8 @@ Una schermata che ``parse`` non riconosce intera (un gruppo, una finestra, una r
 percentuale che non capisce, un valore fuori misura o sotto zero) è rifiutata: nessuna lettura
 registrata, che vale come lettura assente, mai come un valore (ADR 0010, D-C, «Pesi»). Esce
 con 0 se ha registrato i due gruppi, con 1 se non ha registrato nulla (CLI assente, tempo
-massimo superato, schermata rifiutata, agy uscita prima, input non vuoto o non riconosciuto,
+massimo superato, schermata rifiutata, agy uscita prima, input non vuoto, input o suoi limiti
+non riconosciuti,
 ``state_dir`` non scrivibile), con il motivo su stderr e senza il testo dello schermo; con 2
 per un argomento sbagliato.
 
@@ -75,6 +78,11 @@ MAX_TAIL = 4096
 # salvo il solo bordo destro del riquadro, uguale al sinistro e preceduto da uno spazio.
 PROMPT = re.compile(r'(?P<head>[ \t]*(?:(?P<border>[│┃║])[ \t]*)?[>❯›])'
                     r'(?:[ \t]+(?P<typed>.*))?')
+# I limiti dell'area dell'input: i bordi verticali di un riquadro, i suoi angoli in alto e in
+# basso con i tratti orizzontali fra loro; senza riquadro, una riga di soli tratti orizzontali.
+VERTICAL, HORIZONTAL = '│┃║', '─━═'
+TOP, BOTTOM = ('╭┌╔┏', '╮┐╗┓'), ('╰└╚┗', '╯┘╝┛')
+RULE = re.compile(r'[ \t]*[─━═]{3,}')
 # Quanto aspettare la fine di agy dopo SIGTERM, prima di SIGKILL.
 STOP_SECONDS = 2
 
@@ -99,7 +107,7 @@ class Screen:
         self.row = self.col = 0
 
     def text(self):
-        return '\n'.join(''.join(line).rstrip() for line in self.lines)
+        return '\n'.join(''.join(line).rstrip(' ') for line in self.lines)
 
     def feed(self, data):
         text = self._tail + self._decoder.decode(data)
@@ -256,15 +264,62 @@ def _input(text):
     nessuna riga, o più d'una, è una riga di ``PROMPT``: uno stato ambiguo, in cui non si scrive
     e non si manda nulla. Il testo resta intero: solo il bordo destro di un riquadro, se la riga
     ha anche il sinistro, non ne fa parte."""
-    rows = [(n, match) for n, raw in enumerate(text.splitlines())
-            if (match := PROMPT.fullmatch(raw.rstrip()))]
+    rows = [(n, match) for n, raw in enumerate(text.split('\n'))
+            if (match := PROMPT.fullmatch(raw.rstrip(' ')))]
     if len(rows) != 1:
         raise Problem(f"l'input di agy non si riconosce ({len(rows)} righe con il prompt)")
     row, match = rows[0]
     typed, border = match['typed'] or '', match['border']
     if border and re.search(rf'(?:^|[ \t]){re.escape(border)}\Z', typed):
-        typed = typed[:-1].rstrip()
+        typed = typed[:-1].rstrip(' ')
     return row, typed, match.end('head')
+
+
+def _area(text, row, column):
+    """L'intera area dell'input di agy nello schermo ``text``, intorno alla riga dell'input
+    ``row`` (di ``_input``): ``(limiti, testo, resto)``, con i limiti ``(riga sopra, riga sotto,
+    colonna sinistra, colonna destra)``, il testo della riga dell'input dopo la colonna
+    ``column`` (dopo l'indicatore del prompt) e quello delle altre righe dell'area, senza gli
+    spazi ai lati.
+
+    Con il bordo sinistro sulla riga dell'input l'area è il riquadro: il bordo destro è
+    l'ultimo carattere della riga, ogni riga dell'area ha i due bordi nelle stesse colonne, e la
+    chiudono sopra e sotto gli angoli nelle stesse colonne con soli tratti orizzontali fra loro.
+    Senza, l'area sono le righe intere fra le due righe orizzontali (``RULE``) più vicine, sopra
+    e sotto. ``Problem`` se i limiti non ci sono o non si riconoscono: uno stato ambiguo, in cui
+    non si scrive e non si manda nulla. Solo lo spazio è una cella vuota."""
+    lines = text.split('\n')
+    width = max(map(len, lines)) + 1
+    lines = [line.ljust(width) for line in lines]
+    match = PROMPT.fullmatch(lines[row].rstrip(' '))
+    if match['border']:
+        left, right = match.start('border'), len(lines[row].rstrip(' ')) - 1
+        if right <= column or lines[row][right] not in VERTICAL:
+            raise Problem("l'area dell'input di agy non ha un bordo destro")
+
+        def side(n):
+            return lines[n][left] in VERTICAL and lines[n][right] in VERTICAL
+
+        def edge(n, corners):
+            return (lines[n][left] in corners[0] and lines[n][right] in corners[1]
+                    and all(ch in HORIZONTAL for ch in lines[n][left + 1:right]))
+    else:
+        left, right = -1, width
+
+        def side(n):
+            return not RULE.fullmatch(lines[n].rstrip(' '))
+
+        def edge(n, corners):
+            return RULE.fullmatch(lines[n].rstrip(' ')) is not None
+    top, bottom = row - 1, row + 1
+    while top >= 0 and side(top):
+        top -= 1
+    while bottom < len(lines) and side(bottom):
+        bottom += 1
+    if top < 0 or bottom >= len(lines) or not (edge(top, TOP) and edge(bottom, BOTTOM)):
+        raise Problem("l'area dell'input di agy non ha limiti riconosciuti")
+    rest = ''.join(lines[n][left + 1:right] for n in range(top + 1, bottom) if n != row)
+    return (top, bottom, left, right), lines[row][column:right].strip(' '), rest.strip(' ')
 
 
 def _only_typed(before, after, row, column, typed):
@@ -272,13 +327,13 @@ def _only_typed(before, after, row, column, typed):
     ``typed`` scritto su celle vuote dopo la colonna ``column`` (dopo l'indicatore del prompt),
     e nient'altro di cambiato nella riga. Una bozza nascosta dopo il cursore, che ciò che si
     scrive sposta o mostra, o qualunque altro cambiamento della riga, dà ``False``."""
-    old, new = (screen.splitlines()[row] if row < len(screen.splitlines()) else ''
+    old, new = (screen.split('\n')[row] if row < len(screen.split('\n')) else ''
                 for screen in (before, after))
     width = max(len(old), len(new))
     old, new = old.ljust(width), new.ljust(width)
     start = new.find(typed, column)
     end = start + len(typed)
-    return (start >= column and not old[column:end].strip()
+    return (start >= column and not old[column:end].strip(' ')
             and new == old[:start] + typed + old[end:])
 
 
@@ -335,12 +390,15 @@ def read(command, timeout, settle, clock=time.time):
         session.quiet()
         before = screen.text()
         row, typed, column = _input(before)
-        if typed:
+        limits, written, rest = _area(before, row, column)
+        if typed or written or rest:
             raise Problem("l'input di agy non è vuoto: non scrive nulla")
         session.send(b'/usage')
         session.quiet()
         after = screen.text()
+        # Subito prima di Invio, l'intera area dell'input: gli stessi limiti, e solo /usage.
         if (_input(after)[:2] != (row, '/usage')
+                or _area(after, row, column) != (limits, '/usage', '')
                 or not _only_typed(before, after, row, column, '/usage')):
             raise Problem("l'input di agy non mostra solo /usage: non lo manda")
         session.send(b'\r')

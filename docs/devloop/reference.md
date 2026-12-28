@@ -2845,16 +2845,23 @@ dedicated turn:
 agy reports no quota in its turns: only the `/usage` screen of its interactive session shows it
 (ADR 0010, sections 2 and 4.3). `python3 ops/host/agy-usage.py --state-dir DIR` reads it offline (#1142,
 Q10-8, decision D-C, option (c)): it opens agy in a virtual terminal (a pseudo-terminal of 50 x
-160, with a minimal screen emulator), waits for the screen to settle, checks that the input row
-is empty, types `/usage`, checks again, right before Enter, that the input row shows `/usage`
-alone, sends Enter and reads the screen once agy stops drawing (`--settle`, 2 seconds), within
-`--timeout` (60 seconds), with the pure parser `devloop.agy_usage.parse` (#1144). The input row
-is the only line that starts with a prompt marker (`>`, `❯` or `›`), after at most the left
-border of a box (`│`, `┃` or `║`) and spaces; the text after the marker is kept whole, frame
-characters such as `|` included, except the right border of the box, when the row has the left
-one too. Right before Enter the input row must be the same as before typing, with `/usage`
-written on blank cells after the marker and nothing else changed: a draft that shows up, or
-moves, with what is typed stops the reading. It types nothing else, so it sends no prompt to the
+160, with a minimal screen emulator), waits for the screen to settle, checks that the whole
+input area is empty, types `/usage`, checks again, right before Enter, that the whole input area
+shows `/usage` alone, sends Enter and reads the screen once agy stops drawing (`--settle`, 2
+seconds), within `--timeout` (60 seconds), with the pure parser `devloop.agy_usage.parse`
+(#1144). The input row is the only line that starts with a prompt marker (`>`, `❯` or `›`),
+after at most the left border of a box (`│`, `┃` or `║`) and spaces; the text after the marker
+is kept whole, frame characters such as `|` included, except the right border of the box, when
+the row has the left one too. The input area is that row and its continuation rows, between
+limits the reader verifies: with a left border on the input row, the box, whose right border is
+the last character of the input row, every row of the area with both borders in the same
+columns, closed above and below by its corners in those columns with only horizontal lines
+(`─`, `━`, `═`) between them; without one, the whole rows between the nearest rows made only of
+horizontal lines, above and below. Only a space is a blank cell. Right before Enter the area
+must have the same limits as before typing, its input row must be the same as before with
+`/usage` written on blank cells after the marker and nothing else changed, and its other rows
+must stay blank: a draft on another row of the area, or one that shows up, moves or makes the
+area grow with what is typed, stops the reading. It types nothing else, so it sends no prompt to the
 model and spends no quota, and it stops agy whatever the outcome: `SIGTERM` to its process group, then, after 2
 seconds, `SIGKILL` to the processes still in the group, even once agy itself has quit. It reads and writes no credentials, never touches agy's `settings.json`
 and installs nothing.
@@ -2879,10 +2886,12 @@ and installs nothing.
   (as `28% used`, or the percentage on another line), a percentage above 100 or below 0 (a
   minus sign before it, as `-5% remaining`, is never read as a separator), a reset that is not
   a duration. So do the CLI absent, the time limit exceeded (a screen that never settles), agy
-  quitting first, an input row not recognised (none, or more than one), an input row not empty
-  before typing (a draft, even of frame characters as `|||`: then nothing is typed), or not
-  showing `/usage` alone once typed, as a draft after the cursor that the typing shows or moves
-  (then Enter is never sent). The script
+  quitting first, an input row not recognised (none, or more than one), an input area whose
+  limits are not recognised (no box or horizontal lines around it, a box without a right border
+  or with a title in its edge: then nothing is typed), an input area not empty before typing (a
+  draft, even of frame characters as `|||` or on another row of the area: then nothing is
+  typed), or not showing `/usage` alone once typed, as a draft after the cursor or on another
+  row that the typing shows, moves or adds (then Enter is never sent). The script
   exits with 1 and the reason on stderr, without the text of the screen; with 0 once the two
   groups are recorded; with 2 for a wrong argument.
 - **Use by devloop.** Only with `[quota] agy_reader = true` ([below](#alerts-of-the-quota)),
