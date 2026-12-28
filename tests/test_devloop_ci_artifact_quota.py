@@ -16,6 +16,7 @@ import unittest
 from devloop.dispatch_actions import CI_ARTIFACT_QUOTA, TEXTS
 from devloop.github import (ARTIFACT_QUOTA, artifact_quota_hit, artifact_quota_refused,
                             infrastructure_reason)
+from devloop.localtests import failed_step_lines, step_log_lines
 from devloop.supervision import CI_INFRASTRUCTURE
 from test_devloop import SHA1, pr, raw_review
 from test_devloop_ci_infrastructure import RUN, InfraGH, check, ran
@@ -66,7 +67,8 @@ class RecognitionTests(unittest.TestCase):
     def test_the_refusal_in_the_only_failed_step(self):
         lines = ['With the provided path, there will be 148 files uploaded', REFUSAL]
         self.assertTrue(artifact_quota_hit(lines))
-        self.assertEqual(infrastructure_reason('failure', uploaded(), lines), 'artifact_quota')
+        self.assertEqual(infrastructure_reason('failure', uploaded(), artifact_quota_hit(lines)),
+                         'artifact_quota')
 
     def test_the_phrase_outside_an_error_annotation_is_not_it(self):
         # A test that prints the phrase, or asserts on it.
@@ -82,12 +84,21 @@ class RecognitionTests(unittest.TestCase):
         self.assertTrue(artifact_quota_refused(lines))  # a re-run would meet it, though
         self.assertFalse(artifact_quota_refused(['##[error]Process completed with exit code 1.']))
 
-    def test_two_failed_steps_or_no_lines_are_not_it(self):
+    def test_two_failed_steps_or_no_refusal_are_not_it(self):
         both = uploaded(failed=('Run Playwright', 'Upload visual artifact'))
-        self.assertIsNone(infrastructure_reason('failure', both, [REFUSAL]))
+        self.assertIsNone(infrastructure_reason('failure', both, True))
         self.assertIsNone(infrastructure_reason('failure', uploaded()))
-        self.assertIsNone(infrastructure_reason('failure', uploaded(), []))
-        self.assertIsNone(infrastructure_reason('failure', None, [REFUSAL]))  # not read
+        self.assertIsNone(infrastructure_reason('failure', uploaded(), False))
+        self.assertIsNone(infrastructure_reason('failure', None, True))  # not read
+
+    def test_an_error_beyond_the_lines_shown_counts(self):
+        # The lines shown of a step (``failed_step_lines``) may leave out an error of its own
+        # command; every line of it (``step_log_lines``) does not.
+        log = gh_lines('Run Playwright', 'AssertionError: expected 1 to equal 2',
+                       '##[error]Process completed with exit code 1.',
+                       *(f'output {i}' for i in range(50)), REFUSAL)
+        self.assertTrue(artifact_quota_hit(failed_step_lines(log)))
+        self.assertFalse(artifact_quota_hit(step_log_lines(log)))
 
     def test_both_languages_have_the_text(self):
         for language in ('en', 'it'):
@@ -174,6 +185,43 @@ class QuotaTests(Case):
             '  1 failed', '##[error]Process completed with exit code 1.')}
         self.assertEqual(self.tick(d), [('ci_failed', 100)])
         self.assertEqual(len(self.reviews()), 1)
+        self.assertEqual(self.escalations(100), [])
+
+    def test_an_error_cut_from_the_lines_shown_still_makes_it_a_ci_finding(self):
+        # A single failed step, such as a composite action that runs the tests and uploads:
+        # the error of its own command is beyond the lines shown (``failed_step_lines``), the
+        # refusal is not; the classification reads the whole log of the step.
+        d = self.make()
+        self.gh.jobs = {1: uploaded(failed=('Run Playwright',))}
+        self.gh.logs = {(RUN, 1): gh_lines(
+            'Run Playwright', 'AssertionError: expected 1 to equal 2',
+            '##[error]Process completed with exit code 1.',
+            *(f'output {i}' for i in range(50)), REFUSAL)}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        self.assertEqual(review['source'], 'ci')
+        self.assertEqual(self.escalations(100), [])
+
+    def test_an_error_cut_from_the_lines_shown_of_the_rest_log_is_a_ci_finding(self):
+        # The same step read from the REST log of the job (#1109).
+        d = self.make()
+        self.gh.jobs = {1: dict(uploaded(failed=('Run Playwright',)), steps=[
+            {'name': 'Set up job', 'number': 1, 'status': 'completed', 'conclusion': 'success',
+             'started_at': '2026-12-11T10:00:00Z', 'completed_at': '2026-12-11T10:00:01Z'},
+            {'name': 'Run Playwright', 'number': 2, 'status': 'completed',
+             'conclusion': 'failure', 'started_at': '2026-12-11T10:00:03Z',
+             'completed_at': '2026-12-11T10:00:05Z'}])}
+        self.gh.logs = {(RUN, 1): ''}
+        self.gh.rest_logs = {1: '\n'.join((
+            '2026-12-11T10:00:03.1000000Z ##[group]Run ./.github/actions/playwright',
+            '2026-12-11T10:00:03.2000000Z ##[endgroup]',
+            '2026-12-11T10:00:03.5000000Z AssertionError: expected 1 to equal 2',
+            '2026-12-11T10:00:03.6000000Z ##[error]Process completed with exit code 1.',
+            *(f'2026-12-11T10:00:04.{i:02d}00000Z output {i}' for i in range(50)),
+            f'2026-12-11T10:00:04.9000000Z {REFUSAL}'))}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        self.assertIn('AssertionError', review['blocking_findings'][0]['detail'])
         self.assertEqual(self.escalations(100), [])
 
     def test_the_refusal_in_a_step_that_did_not_fail_is_a_ci_finding(self):

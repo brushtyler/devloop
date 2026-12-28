@@ -52,7 +52,7 @@ from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, extract_failed_step_log, failed_modules,
-                         failed_step_lines, select_modules, suite_summary)
+                         failed_step_lines, select_modules, step_log_lines, suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
@@ -1252,7 +1252,8 @@ class ActionsMixin:
             if number is not None and check.get('conclusion') != 'startup_failure':
                 job = self.gh.job_details(number)
             why = infrastructure_reason(check.get('conclusion'), job,
-                                        step.get('lines') if isinstance(step, dict) else None)
+                                        isinstance(step, dict)
+                                        and step.get('artifact_quota') is True)
             if why is None:
                 return None
             found.append({'name': check.get('name'), 'conclusion': check.get('conclusion'),
@@ -1263,11 +1264,12 @@ class ActionsMixin:
         """The failed checks of ``details`` as ``_ci_infrastructure`` gives them when the CI
         failed for the infrastructure once the steps ran too (#1146): some failed job of
         ``jobs`` (``_ci_jobs`` of ``details``) has a failed step that the artifact service
-        refused (``artifact_quota_hit``), and every failed job is either such a job, with that
-        step its only failed one, or one of #879. None otherwise: a red test beside it, the
-        phrase in another line or step, or a log missing (``_ci_log_wait`` waits for it)."""
-        if not any(artifact_quota_hit(job['failed_step'].get('lines'))
-                   for job in jobs if isinstance(job.get('failed_step'), dict)):
+        refused (``artifact_quota`` of ``_failed_step``, read on its whole log and not on the
+        lines shown), and every failed job is either such a job, with that step its only failed
+        one, or one of #879. None otherwise: a red test beside it, the phrase in another line or
+        step, or a log missing (``_ci_log_wait`` waits for it)."""
+        if not any(isinstance(job.get('failed_step'), dict)
+                   and job['failed_step'].get('artifact_quota') is True for job in jobs):
             return None
         return self._ci_infrastructure(details, jobs)
 
@@ -1587,37 +1589,50 @@ class ActionsMixin:
             return log
         return redactor.redact_text(log)
 
+    def _step_record(self, log):
+        """The failed step whose log is ``log`` as ``_failed_step`` gives it: ``{lines}``, the
+        lines shown of it (``failed_step_lines``), and ``artifact_quota`` when its whole log,
+        not only those lines, is the refusal of the artifact service (#1146,
+        ``artifact_quota_hit``): an error of the step that the limits leave out still counts."""
+        log = self._redact_step_log(log)
+        step = {'lines': failed_step_lines(log)}
+        if step['lines'] and artifact_quota_hit(step_log_lines(log)):
+            step['artifact_quota'] = True
+        return step
+
     def _failed_step_rest(self, check, job):
         """Fallback for ``_failed_step`` (#1109): when ``job`` is a completed failed job, read
         its plain-text log via REST and extract the failed step using ``job_details``. Returns
-        ``(lines, error)``: ``lines`` is the list of lines extracted (possibly empty), ``error``
-        is the ``GitHubError`` if reading metadata or the REST log failed (None otherwise)."""
+        ``(step, error)``: ``step`` is the step extracted (``_step_record``, its lines possibly
+        empty), ``error`` is the ``GitHubError`` if reading metadata or the REST log failed
+        (None otherwise)."""
         try:
             details = self.gh.job_details(job)
         except GitHubError as exc:
             self.log(f'  the metadata of job {job} cannot be read for the REST log '
                      f'(job {check.get("name")}): {exc}')
-            return [], exc
+            return {'lines': []}, exc
         if (not isinstance(details, dict) or details.get('status') != 'completed'
                 or details.get('conclusion') not in FAILED_CONCLUSIONS):
-            return [], None
+            return {'lines': []}, None
         try:
             rest_log = self.gh.job_rest_log(job)
         except GitHubError as exc:
             self.log(f'  the REST log of job {job} cannot be read (job '
                      f'{check.get("name")}): {exc}')
-            return [], exc
-        step_log = extract_failed_step_log(rest_log, details)
-        lines = failed_step_lines(self._redact_step_log(step_log))
-        if lines:
+            return {'lines': []}, exc
+        step = self._step_record(extract_failed_step_log(rest_log, details))
+        if step['lines']:
             self.log(f'  the failed step of job {check.get("name")} (job {job}) was read via '
                      'the REST job log')
-        return lines, None
+        return step, None
 
     def _failed_step(self, check, job):
         """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
-        last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
-        the details of the host; the run.log has the whole reason. When the primary read
+        last lines (``failed_step_lines``), with ``artifact_quota`` when its whole log is the
+        refusal of the artifact service (#1146, ``_step_record``), or ``{unreadable}``, the
+        reason `gh` gives without the details of the host; the run.log has the whole reason.
+        When the primary read
         (``gh run view --job --log-failed``) fails or returns no lines for a completed failed
         job, falls back to the single-job REST log endpoint using ``job_details`` (#1109)."""
         primary_error = None
@@ -1627,14 +1642,13 @@ class ActionsMixin:
             self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
                      f'{check.get("name")}): {exc}')
             primary_error = exc
-            lines = []
         else:
-            lines = failed_step_lines(self._redact_step_log(log))
-        if lines:
-            return {'lines': lines}
-        rest_lines, rest_error = self._failed_step_rest(check, job)
-        if rest_lines:
-            return {'lines': rest_lines}
+            step = self._step_record(log)
+            if step['lines']:
+                return step
+        rest_step, rest_error = self._failed_step_rest(check, job)
+        if rest_step['lines']:
+            return rest_step
         if primary_error is not None and rest_error is not None:
             return {'unreadable': f'{self._public_reason(primary_error)}; '
                                   f'{self._public_reason(rest_error)}'}
@@ -1708,8 +1722,7 @@ class ActionsMixin:
                 return False
             # A re-run would meet the same quota of the artifacts (#1146): every line of the
             # log, without the prefixes of `gh`.
-            size = len(log or '') + 1
-            if artifact_quota_refused(failed_step_lines(log, max_lines=size, max_chars=size)):
+            if artifact_quota_refused(step_log_lines(log)):
                 self.log(f'  CI rerun: the failed job {check.get("name")} (run '
                          f'{check["run_id"]}) hit the artifact storage quota; no re-run')
                 return False

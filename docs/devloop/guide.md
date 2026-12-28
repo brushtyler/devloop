@@ -2501,10 +2501,11 @@ finding.
 A job whose steps ran fails for the infrastructure too when GitHub refused to store its
 artifact because the artifact storage quota of the account is hit (#1146): the tests may all
 have passed, and the upload after them failed with `Failed to CreateArtifact: Artifact storage
-quota has been hit`. The dispatcher reads it in the lines of the failed step it reads for the
-`ci` finding (`--log-failed`, or the REST log of the job): the job must have a single failed
-step in its data, and the error annotations of the runner in those lines (`##[error]`) must all
-be that refusal. The same phrase in another line, such as the output of a test, in a step that
+quota has been hit`. The dispatcher reads it in the failed step it reads for the `ci` finding
+(`--log-failed`, or the REST log of the job), in all its lines and not only in those the finding
+shows: the job must have a single failed step in its data, and the error annotations of the
+runner in the whole log of that step (`##[error]`) must all be that refusal, so that an error of
+the step that the limits of the finding leave out still makes it a failure of the code. The same phrase in another line, such as the output of a test, in a step that
 did not fail, or in a step that also failed for its own command (`Process completed with exit
 code 1.`), and a red test in the same job or in another one, keep the failure one of the code:
 a `ci` finding. When the log of the failed step is missing the finding waits for it, as

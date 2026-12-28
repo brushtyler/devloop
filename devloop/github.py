@@ -1203,7 +1203,8 @@ def _step_ran(step):
 
 
 def artifact_quota_hit(lines):
-    """Whether ``lines``, the lines of the failed step of a job (``failed_step_lines``), are
+    """Whether ``lines``, every line of the failed step of a job (``step_log_lines``, not only
+    those ``failed_step_lines`` shows: an error they leave out still counts), are
     the refusal of the artifact service of GitHub Actions, its storage quota hit (#1146): they
     have an error annotation of the runner (``##[error]``), and every one of them is that
     refusal (``ARTIFACT_QUOTA``). The phrase in another line, such as the output of a test, is
@@ -1226,7 +1227,7 @@ def _error_annotations(lines):
             if isinstance(line, str) and line.strip().startswith(_ERROR_ANNOTATION)]
 
 
-def infrastructure_reason(conclusion, job, lines=None):
+def infrastructure_reason(conclusion, job, refused=False):
     """Why a failed check of conclusion ``conclusion`` failed for the infrastructure and not for
     the code (#879, the operator's decision on the issue): ``startup_failure``, its conclusion;
     ``no_steps``, a completed job that ran no step; ``no_runner``, a completed job that had no
@@ -1235,10 +1236,10 @@ def infrastructure_reason(conclusion, job, lines=None):
     or that ran a step on a runner. A ``cancelled`` job counts only with one of these
     conditions, as any other.
 
-    With ``lines``, the lines of the failed step of the job (``failed_step_lines``), also
-    ``artifact_quota`` (#1146): a job whose steps ran, with a single failed step, whose lines
-    are the refusal of the artifact service (``artifact_quota_hit``). Two failed steps, such as
-    a red test and the upload after it, are not."""
+    With ``refused``, when the whole log of the failed step of the job, not only the lines shown
+    of it, is the refusal of the artifact service (``artifact_quota_hit``), also
+    ``artifact_quota`` (#1146): a job whose steps ran, with a single failed step. Two failed
+    steps, such as a red test and the upload after it, are not."""
     if conclusion == 'startup_failure':
         return 'startup_failure'
     if not isinstance(job, dict) or job.get('status') != 'completed':
@@ -1249,10 +1250,9 @@ def infrastructure_reason(conclusion, job, lines=None):
     if ('runner_id' in job and 'runner_name' in job and not job.get('runner_id')
             and not job.get('runner_name')):
         return 'no_runner'
-    if (lines and isinstance(steps, list)
+    if (refused is True and isinstance(steps, list)
             and sum(1 for step in steps if isinstance(step, dict)
-                    and step.get('conclusion') in _FAILED_CONCLUSIONS) == 1
-            and artifact_quota_hit(lines)):
+                    and step.get('conclusion') in _FAILED_CONCLUSIONS) == 1):
         return 'artifact_quota'
     return None
 
