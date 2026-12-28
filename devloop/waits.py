@@ -45,7 +45,7 @@ from pathlib import Path
 
 from .github import GitHubError
 from .i18n import Catalog
-from .notify import ACTIVATION, OFF, REOPENING, RESOLUTION, SENT, Notice, _Lock
+from .notify import ACTIVATION, MAILBOX, REOPENING, RESOLUTION, Notice, _Lock, tell
 from .pin import merge_known
 
 ESCALATION = 'operator-escalation'
@@ -60,7 +60,7 @@ FILE = 'operator-waits.json'
 TOLD_FILE = 'operator-waits-told.json'
 TOLD_LOCK = 'operator-waits-told.lock'
 # The only backend of ``[notify]`` the reminders are sent on (#1052: no external channel).
-CHANNEL = 'mailbox'
+CHANNEL = MAILBOX
 # How long the issue or PR of a resolved episode is remembered, so that a new episode on it is
 # a reopening.
 REMEMBER_SECONDS = 30 * 86400
@@ -419,19 +419,14 @@ class WaitsMixin:
         now = int(self.clock())
         language = self.cfg.language
         t = TEXTS.texts(language)
-        backend = self.notifier.policy.backend
-        external = self.notifier.enabled() and backend != CHANNEL
 
         def send(event, subject, since):
-            if external:
-                # No external channel (#1052): the event is delivered as this line alone.
-                self.log(f'  reminder to the operator {condition} {subject}: {event}: only in '
-                         f'the log, the backend {backend} of [notify] is not the {CHANNEL}')
-                return True
             notice, label = wait_notice(condition, subject, since, event, t)
             text = t(f'{condition}:{event}', subject=label[0].upper() + label[1:],
                      since=_when(since), hours=hours)
-            return self.notifier.notify(text, notice=notice) in (SENT, OFF)
+            # No external channel (#1052): with another backend the event is a line alone.
+            return tell(self.notifier, text, notice, self.log,
+                        f'  reminder to the operator {condition} {subject}: {event}')
 
         for event, subject, _ in self.operator_waits.step(condition, present, now,
                                                           hours * HOUR, send, checked):

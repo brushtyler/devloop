@@ -51,7 +51,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .i18n import Catalog
-from .notify import ACTIVATION, REOPENING, RESOLUTION, Notice
+from .notify import ACTIVATION, MAILBOX, REOPENING, RESOLUTION, Notice, tell
 from .planning import parked
 
 STATE_FILE = 'queue-notices.json'
@@ -59,7 +59,7 @@ QUEUE_STOPPED = 'queue-stopped'
 AUTHORIZATION_CAP = 'authorization-cap'
 QUEUE_BLOCKED = 'queue-blocked'
 # The only backend of ``[notify]`` the notices are sent on (#1051: no external channel).
-CHANNEL = 'mailbox'
+CHANNEL = MAILBOX
 # How many issues a notice names.
 SHOWN = 10
 # The wait of ``devloop run`` between two ticks without news (``runloop.IDLE_TIMEOUT``, its
@@ -597,14 +597,9 @@ class QueueNotices:
         self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event})')
         if self.notifier is None:
             return
-        policy = getattr(self.notifier, 'policy', None)
-        if policy is not None and policy.enabled() and policy.backend != CHANNEL:
-            # No external channel (#1051): the event is delivered as this line alone.
-            self.log(f'queue notices: {notice.condition}:{notice.episode} ({notice.event}): '
-                     f'only in the log, the backend {policy.backend} of [notify] is not the '
-                     f'{CHANNEL}')
-            return
-        self.notifier.notify(text, notice=notice)
+        # No external channel (#1051): with another backend the event is a line alone.
+        tell(self.notifier, text, notice, self.log,
+             f'queue notices: {notice.condition}:{notice.episode} ({notice.event})')
 
     def _load(self):
         """The state, read once (under the lock)."""

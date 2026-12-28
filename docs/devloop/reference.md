@@ -405,7 +405,10 @@ class, never with its text, which may hold the URL and so the token. The keys de
 `authorization-cap:-:<episode>` and `queue-blocked:-:<episode>` (#1127), the episode being the time it began, their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
-episodes are in `operator-waits.json` of the state_dir; the roles use
+episodes are in `operator-waits.json` of the state_dir, and in the mailbox only (#1097) the
+notices of the quota `<kind>:-:<group>.<since>`, the kind `quota_week`, `quota_short`,
+`quota_exhausted` or `quota_stale` ([alerts of the quota](#alerts-of-the-quota)), whose
+episodes are in `quota-alerts.json`; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
 
@@ -465,6 +468,8 @@ since: <UTC time> | not available
 unblock-action: <the action that unblocks it> | not available
 unblock-by: <who can take it> | not available
 self-unblock: yes[, <when>] | no | not available
+delivery: <key>             (only when the notice has one)
+correlation: <key>          (only when the notice has one)
 
 <text>
 ```
@@ -477,7 +482,13 @@ once per interval. A free message (a key, or none) keeps its text: the condition
 part of its key (`message` without a key), the subject is known only for `alert-issue:<N>`, the
 class is `urgent` for `run-stopped`, `run-refused`, `service-failed`, `sentinel-failed`,
 `roles-stopped`, `maintenance-expired` and `rest-unreadable`, `ordinary` otherwise, and the
-metadata it does not have are `not available`. No name of a line ends with a word of a secret
+metadata it does not have are `not available`. The line `correlation`, the last one, is only in
+a notice that has one: a key the same in every project for the same cause outside them, today
+`quota/<group>` of the [notices of the quota](#alerts-of-the-quota) (#1097), never part of the
+identity. The line `delivery`, before it, is only in a notice that has one: a key the same in
+every copy of one event and distinct at each re-arm of it, today `<key>@<event>.<n>` of the
+notices of the quota, so that a copy told again after a stop between its send and its record is
+recognized and kept once; never part of the identity either. No name of a line ends with a word of a secret
 (key, token, …), which the script would refuse. Telegram keeps the text alone, as before.
 
 `devloop run` writes the backend in the file `notify` of the stream of the events (`mailbox`,
@@ -2868,6 +2879,34 @@ alerts the supervisor before a group runs out:
   degli agent vicina al limite, esaurita o non rilevata" in Italian), for the supervisor, with
   no ping of `[notify]` and no mention of the operator; without `[run].alert_issue` it is only
   in `quota-alerts.json` and in a `WARNING` line of the log.
+- **The mailbox** (#1097, [guide](guide.md#the-notices-of-the-quota)). With `[notify] backend =
+  "mailbox"` the same causes go to the control plane too, from the dispatcher, with or without
+  `[run].alert_issue` and the supervisor: each kind and group the alert makes due opens an
+  episode in `quota-alerts.json` (`episodes`, the resolutions still to tell in `resolutions`,
+  those told in `resolved` for 30 days), its activation told then and at each re-arm of the
+  window, and its resolution once a reading of the group taken after the episode began, not
+  older than `max_age_hours`, shows the cause over (`quota.restored`; for `quota_exhausted`,
+  each window the episode saw exhausted, kept in its `windows`, with an explicit status of
+  available quota). The key is
+  `<kind>:-:<group>.<since>`, the group as it is when it is a part of a key of at most 28
+  characters, else `g` and 12 hexadecimal digits of its SHA-256; the envelope ends with
+  `correlation: quota/<group>`, the same in every project. An event stays due until it is
+  recorded delivered after it went (`quota.Alerts.delivered`): sent, without a channel, or as
+  a line of the log with another backend; one that failed, that the interval held back, or
+  that a stop interrupted before its record is tried again at the next tick, never lost. The
+  mailbox gives no receipt, so the delivery is at least once: each copy of an event carries the
+  same line `delivery: <key>@<event>.<n>`, `n` the number of the re-arm of the episode (0 for
+  its first event and for its resolution), and the control plane keeps one. A send whose record
+  fails is recorded again by the same dispatcher without another send; only a stop before the
+  record sends a copy. Before the send an activation or a reopening is marked
+  (`quota.Alerts.sending`, `tried` of the episode, put back by `quota.Alerts.unsent` as it was
+  before the send when the send fails or the interval of its key holds it back: the mark of an
+  earlier send that may have gone, as after a stop before its record and a restart within the
+  interval, stays), so that an episode whose notice may have gone ends with its resolution; when
+  the mark cannot be written the event is not sent, and tried again. When the mark cannot be
+  cleared after a failed send, a line of the log says so: the event stays due all the same, its
+  next send clears or confirms the mark, and an episode that ends first is told with its
+  resolution.
 - **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
   without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
   that cannot be read counts as empty; one that cannot be written is a line of the log.
