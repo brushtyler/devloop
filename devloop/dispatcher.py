@@ -4356,14 +4356,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _record_quota(self, candidate=None):
         """The quota reading the last turn of ``candidate`` reported, persisted in
-        ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091), or None when
-        the CLI reported none: then, for an agent whose CLI gives one (``quota.READERS``), its
-        group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
-        reading already is (``quota.findings``). A write error is logged and never fails the
-        turn."""
+        ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091, #1092), or None
+        when the CLI reported none: then, for an agent whose CLI gives one (``quota.READERS``),
+        its group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
+        reading already is (``quota.findings``), and an ``absent`` or ``unattributable`` status
+        is logged without host details. A write error is logged and never fails the turn."""
         reading = getattr(self.runner, 'last_quota', None)
         if not isinstance(reading, dict) or not reading.get('windows'):
             group = quota_group_of(candidate) if candidate is not None else ''
+            status = getattr(self.runner, 'last_quota_status', None)
+            if group and status in ('absent', 'unattributable'):
+                self.log(f'  quota for group {group} not recorded ({status})')
             if (self.quota_alerts is not None and group
                     and getattr(candidate, 'kind', None) in QUOTA_READERS):
                 try:

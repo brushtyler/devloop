@@ -2828,6 +2828,40 @@ dedicated turn:
   claude turn (without running any dedicated turn) is a post-merge host step documented in
   [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-claude-code-dai-turni-1091).
 
+#### Codex quota readings
+
+devloop collects Codex quota readings from the turns it already runs, without any dedicated turn
+(#1092, ADR 0010, sections 4.2 and 4.4, Q10-3):
+
+- **Sources (stdout first, then session JSONL read-only).** `agents.codex_quota_detail` first
+  checks `codex exec --json` stdout for recognised `rate_limits` events (`event_msg` with
+  `token_count` or `rate_limits`, top-level `token_count` or `rate_limits`, or `rate_limits` on
+  `turn.completed`, ignoring command outputs and model items). If stdout exposes no valid
+  reading, devloop locates in read-only mode (without following symlinks) the single session
+  JSONL under `$AGENT_HOME/.codex/sessions/` (or `$CODEX_HOME/sessions/` when set) attributable
+  to that turn (`follow.find_codex_session`), reusing the existing read ACLs of `setup-agent-user.sh`.
+- **Attribution.** When stdout emits `thread.started` with `thread_id`, attribution requires a
+  unique regular session file whose `session_meta` matches both `id == thread_id` and
+  `cwd == workdir` (never falling back to the newest file). Without `thread_id`, attribution
+  requires a unique newly created session file for `workdir` in the turn's time window. Foreign,
+  missing, ambiguous or symlinked sessions are refused.
+- **Fields and windows.** From the last matching `rate_limits` snapshot (`limit_id` absent, null,
+  empty or `"codex"`), devloop reads `primary` and `secondary`, keeping only the available valid
+  fields: `used_percent` (`0..100`), `window_minutes`, `resets_at` (UTC ISO 8601) and optional
+  `status`, plus `read_at` (UTC) and the model's quota group. Well-known durations map to the
+  shared window names (`10080` → `seven_day`, `300` → `five_hour`), while other or absent
+  durations keep their slot name (`primary`, `secondary`). Account and billing fields (`credits`,
+  `plan_type`, paths) are dropped. Missing, malformed or unattributable data never fails a turn,
+  leaves `quota` absent from the turn record and `quota-state.json` unchanged, records the missed
+  reading in `quota-alerts.json` (`codex` is in `quota.READERS`), and logs `absent` or
+  `unattributable` without host paths.
+- **Exhausted reset.** When a Codex turn fails with a CLI quota error (`quota_patterns`) and no
+  `Resets in` in the error text, a window reporting `used_percent >= 100` (or an exhausted
+  `status`) with a future `resets_at` sets the unavailability reset time for its quota group.
+- **Host check.** Comparing `stdout` and the attributed JSONL of an existing ordinary Codex turn
+  after the merge (without running any dedicated turn) is a post-merge host step documented in
+  [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-codex-dai-turni-1092).
+
 #### Alerts of the quota
 
 At each tick the dispatcher compares the latest reading of each quota group
@@ -2846,8 +2880,8 @@ alerts the supervisor before a group runs out:
   whose reset (`resets_at`) has not passed yet. A reading without `used_percent` for a window
   gives no threshold of that window.
 - **The groups expected to have a reading** are only those of the turns of an agent whose CLI
-  gives one: today claude (`quota.READERS`); codex and agy join when a reading of theirs exists
-  (ADR 0010, sections 4.2 and 4.3). A group with a reading in `quota-state.json` is one, since
+  gives one: today claude and codex (`quota.READERS`); agy joins when a reading of its own exists
+  (ADR 0010, section 4.3). A group with a reading in `quota-state.json` is one, since
   only such a turn gives it; each turn of such an agent that ends without a reading records,
   for its group, the time of the first such turn and of the latest, in `quota-alerts.json`.
   Both files survive a restart. The reading is too old when its latest `read_at` is older than

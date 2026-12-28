@@ -298,16 +298,21 @@ class DispatcherQuotaAlertTests(unittest.TestCase):
         d = self.make()
         claude = config.parse_config(with_agent('claude')).agent('claude')
         codex = config.parse_config(CFG_DATA).agent('codex')
+        agy = config.parse_config(CFG_DATA).agent('agy')
         d.runner.last_quota = None
         d._record_quota(claude)
-        d._record_quota(codex)  # no reader for codex yet: never expected
-        self.assertEqual(list(self.quota_alerts.expected()), ['claude'])
+        d._record_quota(codex)  # codex has a turn quota reader (#1092): expected too
+        d._record_quota(agy)    # no turn quota reader for agy yet: never expected
+        self.assertEqual(sorted(self.quota_alerts.expected()), ['claude', 'codex'])
         d._watch_quota()
         self.assertEqual(self.published(), [])
         self.clock.now = NOW + 2 * HOUR + 1
         d._watch_quota()
         (body,) = self.published()
         self.assertIn('`quota_stale`, lettura troppo vecchia: gruppo `claude`, nessuna lettura '
+                      f'dal primo turno che ne attendeva una, alle {iso(NOW)}, più di 2 ore fa',
+                      body)
+        self.assertIn('`quota_stale`, lettura troppo vecchia: gruppo `codex`, nessuna lettura '
                       f'dal primo turno che ne attendeva una, alle {iso(NOW)}, più di 2 ore fa',
                       body)
         # A turn with a reading: the expectation is met while the reading is recent.
