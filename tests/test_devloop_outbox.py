@@ -959,7 +959,9 @@ root = pathlib.Path(os.environ['GH_FAKE_DIR'])
 comments = root / 'comments.jsonl'
 args = sys.argv[1:]
 if args[:3] == ['api', '-X', 'POST']:
-    (root / 'started').write_text(str(os.getpid()))
+    # Published whole (#1152): a test reads the pid as soon as `started` exists.
+    (root / 'started.tmp').write_text(str(os.getpid()))
+    os.replace(root / 'started.tmp', root / 'started')
     deadline = time.monotonic() + 60
     while (root / 'hold').exists() and not (root / 'go').exists():
         if time.monotonic() > deadline:
