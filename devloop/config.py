@@ -1339,7 +1339,8 @@ def _grades(table, where, kind, model, effort, fallbacks):
     fallbacks (#121) every model of the scale reasons at ``high`` or above: ``small`` changes
     the model and never lowers the effort below ``high``; for agy (#763) the model and the
     effort take the two forms of the agent's (``_agy_model``), and the level must be known.
-    A grade's model equal to the agent's own, or listed twice in its chain, stops devloop."""
+    A grade's model listed twice in its chain, or equal to the agent's own, stops devloop, unless
+    the grade is ``large`` and raises the effort (section 5.1)."""
     value = table.get('grades', {})
     where = f'{where}.grades'
     if not isinstance(value, dict):
@@ -1372,9 +1373,13 @@ def _grades(table, where, kind, model, effort, fallbacks):
         if level not in FALLBACK_EFFORTS:
             raise ConfigError(f'{at}.effort: {level!r} is not allowed for a grade of the scale, '
                               f'use one of {FALLBACK_EFFORTS}')
-        if name == model:
-            raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model: the grade '
-                              'is then `normal`, remove its table')
+        # ``large`` may keep the agent's model and raise its effort (section 5.1); a grade
+        # with the agent's model and no higher effort is ``normal``. For agy the level is in
+        # the id: the same id is the same effort.
+        if name == model and not (grade == 'large' and _raises_effort(level, effort)):
+            raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model'
+                              + (' with no higher effort' if grade == 'large' else '')
+                              + ': the grade is then `normal`, remove its table')
         if 'fallback_models' in item:
             own = _fallback_models(item, at, kind, name, level)
         else:
@@ -1384,6 +1389,13 @@ def _grades(table, where, kind, model, effort, fallbacks):
                                         quota_group=_quota_group(item, at),
                                         fallback_models=own)))
     return tuple(sorted(scale, key=lambda pair: SCALE_GRADES.index(pair[0])))
+
+
+def _raises_effort(level, effort):
+    """Whether ``level`` is a higher effort than ``effort``, in the order of ``AGY_LEVELS``
+    (from ``minimal`` to ``max``); False when either is not one of them."""
+    return (level in AGY_LEVELS and effort in AGY_LEVELS
+            and AGY_LEVELS.index(level) > AGY_LEVELS.index(effort))
 
 
 def _grade_models(agent):
@@ -1437,14 +1449,16 @@ def _providers(agent):
 def _scale_entry(agent):
     """The tail of the entry of ``agent`` in ``ReviewPolicy.reviewers``: its declared providers
     (``_providers``), then, only when it has a grade scale (ADR 0010, section 5.1, Q10-6), the
-    scale as ``(grade, model, effort, provider, ((model, effort), ...))`` each, models by their
-    names (#763), with an empty place for the providers when it declares none. Without a scale
-    the entry, and so the version of the policy, is the one before."""
+    scale as ``(grade, model, effort, provider, ((model, effort, provider), ...))`` each, models
+    by their names (#763), with an empty place for the providers when it declares none: the
+    providers of the grade's fallbacks too, which the rules of the reviewers read. Without a
+    scale the entry, and so the version of the policy, is the one before."""
     providers = _providers(agent)
     if not agent.grades:
         return providers
     scale = tuple((grade, model_name(agent.kind, p.model), p.effort, p.provider,
-                   tuple((model_name(agent.kind, f.model), f.effort) for f in p.fallback_models))
+                   tuple((model_name(agent.kind, f.model), f.effort, f.provider)
+                         for f in p.fallback_models))
                   for grade, p in agent.grades)
     return (providers or ((),)) + (scale,)
 
@@ -1500,12 +1514,23 @@ def _check_grade_independence(agents, reviewers, implementers):
     write with, at any grade, when one of the two is a model of a scale (``every_model``). The
     rule of independence does not change: only the models it applies to. Pairs of configured
     models without a scale are checked per PR, as before; the check at runtime still holds the
-    rule, since the authors of a PR (fixers, syncs, fallbacks used) are known only per PR."""
+    rule, since the authors of a PR (fixers, syncs, fallbacks used) are known only per PR.
+    A model of a grade is a model of the scale unless it keeps the place it has in the
+    configured profile: the grade's model when it is the agent's own (``large`` raising the
+    effort), a grade's fallback when it is one of the agent's fallbacks. A grade's model that is
+    one of the agent's fallbacks is a model of the scale: at that grade it is the one that runs."""
     def models(key):
         agent = agents[key]
-        own = {model_name(m.kind, m.model) for m in agent.chain()}
-        return [(model_name(m.kind, m.model), m.grade if model_name(m.kind, m.model) not in own
-                 else '') for m in agent.every_model()]
+
+        def name(model):
+            return model_name(agent.kind, model.model)
+        found = [(name(m), '') for m in agent.chain()]
+        fallbacks = {name(f) for f in agent.fallback_models}
+        for grade, profile in agent.grades:
+            found.append((name(profile), '' if name(profile) == name(agent) else grade))
+            found += [(name(f), '' if name(f) in fallbacks else grade)
+                      for f in profile.fallback_models]
+        return found
     for reviewer in reviewers:
         for implementer in sorted(implementers):
             if not (agents[reviewer].grades or agents[implementer].grades):

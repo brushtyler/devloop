@@ -165,6 +165,52 @@ class ScaleConfigTests(unittest.TestCase):
                              large={'model': FABLE, 'model_label': 'Fable', 'effort': 'low'}),
                 'agents.claude-reviewer.grades.large.effort')
 
+    def test_large_may_raise_the_effort_of_the_agent_s_model(self):
+        """Section 5.1: ``large`` may raise the effort, also with the agent's own model, for
+        claude and codex; with no higher effort, and at ``small``, it is ``normal``."""
+        data = devloop_project.by_role()
+        for key in ('claude-implementer', 'codex-reviewer'):
+            agent = config.parse_config(data).agent(key)
+            same = {'model': agent.model, 'model_label': agent.model_label}
+            with self.subTest(key=key):
+                cfg = config.parse_config(scaled(data, key, large=dict(same, effort='max')))
+                large = cfg.agent(key).at_grade('large')
+                self.assertEqual((large.model, large.effort, large.grade),
+                                 (agent.model, 'max', 'large'))
+                at = f'agents.{key}.grades'
+                refused(self, scaled(data, key, large=dict(same, effort=agent.effort)),
+                        f'{at}.large.model', 'no higher effort')
+                refused(self, scaled(data, key, small=dict(same, effort='max')),
+                        f'{at}.small.model', "already the agent's model")
+        # agy: the level is in the id, a higher one is another id.
+        cfg = config.parse_config(scaled(data, 'agy-reviewer', large={
+            'model': 'gemini-4-neon', 'model_label': 'Gemini 4 Neon', 'effort': 'max'}))
+        self.assertEqual(cfg.agent('agy-reviewer').at_grade('large').model, 'gemini-4-neon-max')
+        refused(self, scaled(data, 'agy-reviewer', large={
+            'model': 'gemini-4-neon', 'model_label': 'Gemini 4 Neon', 'effort': 'high'}),
+                'agents.agy-reviewer.grades.large.model', 'no higher effort')
+
+    def test_the_providers_of_the_grade_fallbacks_enter_the_version(self):
+        """The provider of a grade's fallback, which the reviewer rules read, enters the
+        version of the policy and so the receipt."""
+        def built(provider):
+            grades = {'small': {'model': 'gemini-4-hydrogen', 'effort': 'high',
+                                'model_label': 'Gemini 4 Hydrogen', 'provider': 'google',
+                                'fallback_models': [{'model': 'custom-review-model',
+                                                     'effort': 'high', 'model_label': 'Custom',
+                                                     'provider': provider}]}}
+            return config.parse_config(quorum_data(
+                {'agy-reviewer': dict(declared('agy', app='agy'), grades=grades)}))
+        google, openai = built('google'), built('openai')
+        self.assertNotEqual(google.review_policy.version(), openai.review_policy.version())
+        receipts = []
+        for cfg in (google, openai):
+            ws = FakeWS(head=SHA1)
+            ws.diff = SMALL_DIFF
+            receipts.append(Dispatcher(cfg, GradeGH(), ws, FakeRunner(),
+                                       log=lambda m: None)._receipt(pr(head=SHA1)))
+        self.assertIn('policy', policy.differences(*receipts))
+
     def test_the_overlay_sets_a_scale(self):
         small = {'model': 'gemini-4-hydrogen', 'model_label': 'Gemini 4 Hydrogen',
                  'effort': 'high'}
@@ -232,6 +278,19 @@ class ScaleConfigTests(unittest.TestCase):
         refused(self, findings, 'agents.claude-reviewer.grades.large.model', 'D-A')
         findings['review_policy'] = dict(findings['review_policy'], findings_reviewer='')
         self.assertTrue(config.parse_config(findings))
+        # A grade's model that is already one of the reviewer's fallbacks is a model of the
+        # scale: at small claude-reviewer reviews with Opus, the implementer's model.
+        fallback = dict(data, agents=dict(data['agents'], **{'claude-reviewer': dict(
+            data['agents']['claude-reviewer'],
+            fallback_models=[dict(opus, effort='high')])}))
+        self.assertTrue(config.parse_config(fallback))
+        refused(self, scaled(fallback, 'claude-reviewer', small=opus),
+                'agents.claude-reviewer.grades.small.model', "'claude-opus-5-5'",
+                'claude-implementer', 'D-A')
+        # The fallbacks a grade takes from the agent keep their place: checked per PR, as
+        # before.
+        self.assertTrue(config.parse_config(scaled(fallback, 'claude-reviewer',
+                                                   large={**sonnet, 'model': FABLE})))
         # Different models at every grade: devloop starts.
         ok = scaled(scaled(data, 'claude-implementer', small={**sonnet, 'model': HAIKU}),
                     'claude-reviewer', large={**sonnet, 'model': FABLE})

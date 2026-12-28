@@ -3148,17 +3148,24 @@ provider = "google"
   forms (#763), and the level must be known. `normal` is the agent's own profile, never a table.
 - **Checks at startup.** Every model of the scale reasons at `high`, `xhigh` or `max`, as the
   fallbacks: `small` changes the model, never lowers the effort below `high`; `large` may raise
-  it. With `review_policy.provider_quorum` or `fallback_provider_ban` every model of the scale
-  declares its `provider`; with `fallback_provider_ban` a model of a reviewer's scale counts as one
-  of its fallbacks, and a model of an implementer's scale as its model. An unknown grade, a
-  `normal` table, an unknown key, a grade model equal to the agent's own, a model listed twice in
-  a grade's chain or an effort below `high` stops devloop.
+  it, also keeping the agent's own model (claude and codex: the same `model` with a higher
+  `effort`; agy: the same name at a higher level). With `review_policy.provider_quorum` or
+  `fallback_provider_ban` every model of the scale declares its `provider`; with
+  `fallback_provider_ban` a model of a reviewer's scale counts as one of its fallbacks, and a
+  model of an implementer's scale as its model. An unknown grade, a `normal` table, an unknown
+  key, a `small` model equal to the agent's own, a `large` model equal to the agent's own without
+  a higher effort, a model listed twice in a grade's chain or an effort below `high` stops
+  devloop. The scale enters the policy version with the model, effort and provider of each grade
+  and of each of its fallbacks.
 - **Independence at startup (D-A).** When a reviewer of the pool, the findings-only reviewer or
   an agent that may implement has a scale, no model a reviewer may review with, at any grade,
   has the name of a model an agent that may implement may write with, at any grade: such a pair,
   as `claude-implementer` with Sonnet at `small` and `claude-reviewer` with Sonnet, stops devloop
   (`… is a model of 'claude-reviewer', which reviews, and of 'claude-implementer', which may
-  implement`). Pairs of configured models without a scale are checked per PR, as before.
+  implement`). A grade's model counts as a model of the scale also when it is one of the agent's
+  fallbacks, since at that grade it is the one that runs; it keeps its place only when it is the
+  agent's own model (`large` raising the effort) or, as a grade's fallback, one of the agent's
+  fallbacks. Pairs of configured models without a scale are checked per PR, as before.
 - **Who works at which grade (D-F (b)).** The implementer at the grade of the issue, the fixers
   (fixes of a round and fixes a trusted user asks for) and the reviewers at the grade of the PR,
   as [Work grade](#work-grade) computes them: its section 5.3 exceptions keep `small`, and so the
