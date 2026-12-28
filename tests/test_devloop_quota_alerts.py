@@ -999,6 +999,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.parse_config(self.data()).quota,
                          Thresholds(week_percent=80, short_percent=90, window_hours=24,
                                     max_age_hours=2))
+        # The threshold of the shift of the grade (ADR 0010, D-D, Q10-7): 30% of the week left.
+        self.assertEqual(config.parse_config(self.data()).quota.shift_percent, 30)
+
+    def test_the_project_file_sets_the_threshold_of_the_shift(self):
+        project = {'test_cmd': 'npm test', 'quota': {'shift_percent': 20}}
+        cfg = config.parse_config(config.compose(CFG_DATA, project))
+        self.assertEqual(cfg.quota, Thresholds(shift_percent=20))
 
     def test_the_project_file_and_the_overlay_set_them(self):
         project = {'test_cmd': 'npm test', 'quota': {'week_percent': 70, 'max_age_hours': 4}}
@@ -1015,7 +1022,8 @@ class ConfigTests(unittest.TestCase):
     def test_a_wrong_value_stops_devloop(self):
         for bad in ({'bogus': 1}, {'week_percent': 0}, {'short_percent': 101},
                     {'week_percent': True}, {'window_hours': '24'},
-                    {'max_age_hours': float('nan')}, {'shift_percent': 30}):
+                    {'max_age_hours': float('nan')}, {'shift_percent': 0},
+                    {'shift_percent': 101}):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
                 config.parse_config(self.data(quota=bad))
         with self.assertRaises(config.ConfigError):

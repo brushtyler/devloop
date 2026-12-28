@@ -2950,15 +2950,16 @@ alerts the supervisor before a group runs out:
 
 `[quota]` is a fact of the project, as `[test_cost]`: it belongs in the
 [project file](#project-file), the overlay may replace its keys, and the installation sets none.
-Every key is optional, a number above 0, the two percentages at most 100; any other value or key
-stops devloop at startup:
+Every key is optional, a number above 0, the three percentages at most 100; any other value or
+key stops devloop at startup:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `week_percent` | `80` | The use of the weekly window beyond which `quota_week` is alerted |
 | `short_percent` | `90` | The use of the five-hour window beyond which `quota_short` is alerted |
 | `window_hours` | `24` | How long an alert of a kind and a group silences the next ones of the same kind and group |
-| `max_age_hours` | `2` | How old a reading may be before `quota_stale`, and before it counts for no threshold |
+| `max_age_hours` | `2` | How old a reading may be before `quota_stale`, and before it counts for no threshold nor for the shift of the grade |
+| `shift_percent` | `30` | The share of the weekly window left below which a `normal` work is done at `small` by the agents of the group with a scale ([The quota left shifts the grade](#the-quota-left-shifts-the-grade)) |
 
 ```toml
 [quota]
@@ -3118,12 +3119,42 @@ Q10-5, #1103; `devloop/grade.py`):
   ignored). Two or more admitted `grade:*` labels on the same issue or PR escalate as
   `configuration`.
 
-The grade, its source (`label`, `preflight`, `diff`, `default`; `quota` is reserved for Q10-7)
-and its reasons are recorded in the policy receipt's `reasons` (non-binding), in authenticated
-`fix` and `sync` markers, in ledger `request` and `turn` records, and in the PR marker
+The grade, its source (`label`, `preflight`, `diff`, `default`, and `quota` for an agent the
+quota shifts, [below](#the-quota-left-shifts-the-grade)) and its reasons are recorded in the
+policy receipt's `reasons` (non-binding), in authenticated `fix` and `sync` markers, in ledger
+`request` and `turn` records, and in the PR marker
 ([Work grade records](protocol.md#receipts)). The model and effort of each grade are those of
-the agent's scale ([Model and effort by grade](#model-and-effort-by-grade), Q10-6); quota-based
-grade shifting (Q10-7) is not part of either.
+the agent's scale ([Model and effort by grade](#model-and-effort-by-grade), Q10-6).
+
+#### The quota left shifts the grade
+
+Only for the agents with a `small` grade in their scale (ADR 0010, section 5.4, D-D, D-H,
+Q10-7, #1105; `quota.low_week`, `grade.agent_grade`): when the weekly window (`seven_day`) of the
+quota group of the agent's configured model has less than `shift_percent` (default `30`) left,
+with its reset more than 24 hours away, a `normal` work is done at `small` by that agent.
+
+- **The reading** is the latest of the group in `quota-state.json`
+  ([Claude Code](#claude-code-quota-readings), [Codex](#codex-quota-readings)), valid only when
+  not older than
+  `max_age_hours` and with the use and the reset of the weekly window. A reading absent, too old
+  or partial shifts nothing: the agent works at the grade of the work. Today only claude and
+  codex give a reading; agy, with no reading, is never shifted (ADR 0010, D-C).
+- **What never shifts:** a `large` work, a `small` one (already there), a work with one of the
+  section 5.3 exceptions (they keep everyone at least at `normal`, whatever the quota), an agent
+  without a `small` table, and an agent of another group. A `grade:normal` label makes the work
+  `normal`, which the quota may shift; `grade:large` does not.
+- **The record.** The grade of the work does not change: the decision records, among its
+  reasons, one `{kind: "quota", group, window, used_percent, left_percent, resets_at, read_at,
+  threshold}` per group shifted. Each agent of such a group with a scale works at `small`, and
+  its turn (and, for the implementer, the `request` and the PR marker) records the grade `small`
+  with the source `quota`, the reasons of the work and the quota reason of its group.
+- **Decided once per PR.** The quota is read only at the first decision of the grade of a PR,
+  before any of its records (normally its first round); every later head keeps the groups that
+  decision recorded (`grade.recorded_quota`, from the receipts and the `fix`/`sync` markers),
+  so a new reading neither shifts nor restores a reviewer, and the approvals stay valid. The
+  grade still rises with the diff: at `large`, or with an exception, the shift no longer applies,
+  and the change of profile voids the approvals as any rise. A PR whose first records predate
+  this step is never shifted. The issue of the implementer is decided at its takeover.
 
 ### Model and effort by grade
 
@@ -3181,7 +3212,9 @@ provider = "google"
   (fixes of a round and fixes a trusted user asks for) and the reviewers at the grade of the PR,
   as [Work grade](#work-grade) computes them: its section 5.3 exceptions keep `small`, and so the
   lighter model, away from every PR at review level 2, with security implications, on
-  operator-only paths or on the trust policy. Conflict syncs and the other turns keep the
+  operator-only paths or on the trust policy. On a `normal` work, an agent of a quota group with
+  little weekly quota left works at `small` ([The quota left shifts the
+  grade](#the-quota-left-shifts-the-grade), Q10-7). Conflict syncs and the other turns keep the
   configured profile. The model of a grade runs with its own chain of fallbacks.
 - **Independence and quorum at runtime (D-A).** The selection of the reviewers and every model a
   review turn runs are checked (`choice.check`) with the profiles of the grade of the PR; the
