@@ -287,6 +287,8 @@ class MailboxChannel(Channel):
 
 
 CHANNELS = {'telegram': TelegramChannel, 'mailbox': MailboxChannel}
+# The only backend the notices of the conditions of devloop are sent on (``tell``).
+MAILBOX = 'mailbox'
 
 
 def key_of(text):
@@ -305,7 +307,13 @@ class Notice:
     what is stopped and ``since`` from when (seconds of the epoch); ``action`` the action that
     unblocks it and ``actor`` who can take it; ``unblocks_itself`` None when not known, else
     whether it unblocks by itself, ``unblocks_at`` when. An empty value is ``NOT_AVAILABLE`` in
-    the envelope."""
+    the envelope. ``correlation``, when set, is a key the same in every project for the same
+    cause outside them (the quota group of #1097, ``quota/<group>``), its own last line of the
+    envelope, never part of the identity. ``delivery``, when set, is a key the same in every copy
+    of one event and distinct at each re-arm of it (the quota of #1097, ``<key>@<event>.<n>``):
+    a caller that tells an event again when it cannot know whether its send went (a stop right
+    after it) gives the copy the same value, so that the reader keeps one; never part of the
+    identity either."""
     condition: str
     issue: int = 0
     pull: int = 0
@@ -318,6 +326,8 @@ class Notice:
     actor: str = ''
     unblocks_itself: bool | None = None
     unblocks_at: str = ''
+    correlation: str = ''
+    delivery: str = ''
 
     @classmethod
     def free(cls, key):
@@ -338,6 +348,10 @@ class Notice:
             raise ValueError('the episode is not valid')
         if self.event not in EVENTS:
             raise ValueError('the event is not valid')
+        if self.correlation and not KEY.fullmatch(self.correlation):
+            raise ValueError('the correlation is not valid')
+        if self.delivery and not KEY.fullmatch(self.delivery):
+            raise ValueError('the delivery is not valid')
         for number in (self.issue, self.pull):
             if not isinstance(number, int) or isinstance(number, bool) or number < 0:
                 raise ValueError('the issue or the pull request is not valid')
@@ -384,6 +398,10 @@ def envelope(repo, message, key, notice):
              ('subject', notice.subject()), ('episode', notice.episode), ('notice', key),
              ('stopped', notice.stopped), ('since', since), ('unblock-action', notice.action),
              ('unblock-by', notice.actor), ('self-unblock', itself)]
+    if notice.delivery:
+        lines.append(('delivery', notice.delivery))
+    if notice.correlation:
+        lines.append(('correlation', notice.correlation))
     text = message.strip()
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT - 1] + '…'
@@ -524,6 +542,22 @@ class _Lock:
 
     def __exit__(self, *exc):
         os.close(self.fd)
+
+
+def tell(notifier, message, notice, log, what):
+    """Tell the event of ``notice`` with ``message`` in the mailbox alone, the rule of the
+    notices of the conditions of devloop (the queue #1051, the waits of the operator #1052, the
+    quota #1097): with another backend of ``[notify]`` the event is the line ``what: only in
+    the log, …`` alone, never an external channel. Returns whether the event is delivered: sent,
+    without a channel (``OFF``, the line of the notifier) or as that line alone; False when the
+    send failed or the interval of its key holds it back (``FAILED``, ``SKIPPED``), to try it
+    again later."""
+    policy = getattr(notifier, 'policy', None)
+    if policy is not None and policy.enabled() and policy.backend != MAILBOX:
+        log(f'{what}: only in the log, the backend {policy.backend} of [notify] is not the '
+            f'{MAILBOX}')
+        return True
+    return notifier.notify(message, notice=notice) in (SENT, OFF)
 
 
 def from_config(cfg, state_dir, log=print, **kw):

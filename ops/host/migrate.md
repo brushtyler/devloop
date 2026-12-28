@@ -5786,6 +5786,96 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 `<STATE_DIR>/quota-state.json` eventualmente scritto è ignorato dalle versioni precedenti e può
 essere lasciato o rimosso a loop fermo.
 
+## Lettura della quota di Codex dai turni (#1092)
+
+Con #1092 (ADR 0010, Q10-3) devloop raccoglie lo stato di quota Codex dai turni che già esegue:
+controlla prima lo stdout di `codex exec --json` (`agents.codex_quota_detail`) e, se non riporta
+eventi `rate_limits`, legge in sola lettura il solo file JSONL della sessione attribuita a quel
+turno in `$AGENT_HOME/.codex/sessions/` (`follow.find_codex_session`, tramite `thread_id` di
+`thread.started` e `cwd` di `session_meta`, senza mai affidarsi al solo file più recente né
+seguire link simbolici), usando le ACL in sola lettura già impostate da
+`ops/host/setup-agent-user.sh`. Registra nel record del turno (`quota`) e in
+`<STATE_DIR>/quota-state.json` solo percentuale (`used_percent`), finestra (`window_minutes`, con
+`10080` → `seven_day` e `300` → `five_hour`), reset (`resets_at`, UTC) e ora dell'osservazione
+(`read_at`, UTC) disponibili ([reference](../../docs/devloop/reference.md#codex-quota-readings),
+[protocol](../../docs/devloop/protocol.md#evidence-and-telemetry)). Un dato assente, malformato o
+non attribuibile non ferma il turno, lascia `quota` assente nel record e `quota-state.json`
+invariato, registra l'attesa in `<STATE_DIR>/quota-alerts.json` (`codex` entra in `quota.READERS`)
+e scrive nel log il motivo (`absent` o `unattributable`) senza percorsi dell'host.
+
+I test di devloop coprono il parser e l'attribuzione con sole fixture sintetiche: nel repository
+non c'è una cattura abbinata reale di stdout `codex exec --json` e JSONL di sessione con dati di
+quota. La verifica del formato reale e della fonte effettiva (stdout o JSONL) si esegue qui, dopo
+il merge, confrontando **stdout e JSONL di un turno ordinario di codex già eseguito**, senza
+avviare alcun turno dedicato (nessun consumo di quota aggiuntivo). Nessuna chiave nuova
+dell'overlay o del file di progetto, nessuno script, unità, sudoers o ACL nuovi. devloop mergia
+la PR di #1092 come le altre e trattiene il pin automatico finché il pin a mano di questo passo
+non completa il passaggio ([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)).
+
+Il passo vale per i progetti dell'host con almeno un agent codex (`kind = "codex"` nel file del
+progetto o nell'overlay); per gli altri bastano i passi 1, 2 e 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1092), **per ogni progetto dell'host**
+con un agent codex, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Lettura della quota di
+   Codex dai turni (#1092)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+3. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`);
+
+4. **il confronto su un turno ordinario di codex già eseguito** (senza turni dedicati): appena il
+   loop ha completato un turno ordinario di codex con la copia nuova (o usando un log
+   `<STATE_DIR>/logs/*-codex-*.log` già presente insieme al corrispondente JSONL in
+   `$AGENT_HOME/.codex/sessions/`), confrontare in sola lettura lo stdout del log e il JSONL
+   attribuito, e controllare `<STATE_DIR>/quota-state.json`:
+
+   ```bash
+   LOG=$(ls -t <STATE_DIR>/logs/*-codex-*.log | head -n 1)
+   python3 -I -c '
+   import json, sys
+   from pathlib import Path
+   sys.path.insert(0, sys.argv[1])
+   from devloop import agents, follow
+   text = Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
+   stdout = text.split("\n--- stdout\n", 1)[1].rsplit("\n--- stderr\n", 1)[0]
+   tid = agents.codex_thread_id(stdout)
+   q_out, st_out = agents.codex_quota_detail("codex", stdout, read_at="2026-01-01T00:00:00Z", group="codex")
+   print("thread_id:", bool(tid), "from_stdout:", st_out, q_out)
+   sessions = Path(sys.argv[3]) / ".codex" / "sessions"
+   if tid and sessions.is_dir():
+       probe = json.dumps({"type": "thread.started", "thread_id": tid}) + "\n"
+       for p in sorted(sessions.glob("*/*/*/*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True)[:40]:
+           meta = follow.codex_session_meta(p, root=sessions)
+           if meta and meta["id"] == tid:
+               q_sess, st_sess = agents.codex_quota_detail(
+                   "codex", probe, read_at="2026-01-01T00:00:00Z", group="codex",
+                   workdir=meta["cwd"], sessions_root=sessions)
+               print("from_session:", st_sess, q_sess)
+               break
+   ' <checkout> "$LOG" "$AGENT_HOME"
+   test -f <STATE_DIR>/quota-state.json && cat <STATE_DIR>/quota-state.json
+   ```
+
+   Verificare quale fonte riporta i dati (`from_stdout: stdout` oppure `from_session: session`) e
+   che `<STATE_DIR>/quota-state.json` riporti per il gruppo `codex` solo percentuale, finestra,
+   reset UTC e `read_at` coerenti con il turno, senza campi dell'account né percorsi dell'host.
+   Se la CLI emette i dati in una forma diversa che il parser non riconosce (`None`), il turno non
+   si è comunque fermato: aprire o aggiornare un'issue con la sola struttura dei campi (senza
+   dettagli dell'host né dell'account).
+
+**Rollback**: il pin della versione di prima, che smette di leggere la quota dai turni di codex.
+Il passo non cambia nessun file di sistema dell'host; le voci eventualmente scritte in
+`<STATE_DIR>/quota-state.json` sono ignorate dalle versioni precedenti.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

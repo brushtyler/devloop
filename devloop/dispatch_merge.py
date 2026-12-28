@@ -27,7 +27,7 @@ from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merg
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
 from .grade import (GRADE_LABELS, conflict_text, grade_reason, issue_grade, label_grade,
-                    pr_grade, recorded_grade)
+                    pr_grade, receipt_grade, recorded_grade)
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -945,20 +945,28 @@ class MergeMixin:
         # Level 0 (#107): only read when enabled, so that without it nothing changes.
         zero = (self.gh.label_events(pr.number, policy.zero_label) if policy.zero_enabled()
                 else [])
+        graded = {}
+
+        def grade_at(level):
+            # ADR 0010, §5.5 (Q10-5, #1103): record the PR's work grade and its source in
+            # ``receipt['reasons']`` (excluded from binding comparisons). Decided once the level
+            # is known and before the reviewers are chosen, who review with the profile of the
+            # grade (Q10-6, D-F): their profiles in the receipt bind it.
+            decision = self._pr_grade(pr, base=base, head=head, changes=changes, level=level,
+                                      reviews=reviews, issue_comments=issue_comments)
+            if decision.conflict:
+                return None
+            graded['grade'] = decision.grade
+            return grade_reason(decision)
         receipt = evaluate(policy, pr=pr.number, base=base, head=head, changes=changes,
                            labelers=self.gh.labelers(pr.number, policy.label),
                            trusted_users=self.cfg.trusted_users,
                            previous_level=recorded_level(records),
-                           select=lambda level: self._select(pr, level, reviews=reviews)[0],
-                           profile=lambda key: self._profile(key, 'review'),
-                           zero_events=zero, refused=zero_refused(records))
-        # ADR 0010, §5.5 (Q10-5, #1103): record the PR's work grade and its source in
-        # ``receipt['reasons']`` (excluded from binding comparisons).
-        decision = self._pr_grade(pr, base=base, head=head, changes=changes,
-                                  level=receipt['level'], reviews=reviews,
-                                  issue_comments=issue_comments)
-        if not decision.conflict:
-            receipt['reasons'].append(grade_reason(decision))
+                           select=lambda level: self._select(pr, level, reviews=reviews,
+                                                             grade=graded.get('grade'))[0],
+                           profile=lambda key: self._profile(key, 'review',
+                                                             grade=graded.get('grade')),
+                           zero_events=zero, refused=zero_refused(records), grade=grade_at)
         # The set of reviewers chosen for the PR the selection used (ADR 0012, P12-3): not a
         # binding field, it tells the rounds after which set this one used.
         choice = self._round_choice(pr, reviews)
@@ -1035,15 +1043,16 @@ class MergeMixin:
             return []
         cfg, initial = self.cfg, pr.meta['implementer']
         authors = [p for p in [profile_of(pr.meta)] if p is not None]
+        # Each model at every grade of its scale too (ADR 0010, D-A, Q10-6).
         if initial in cfg.agents:
-            authors += cfg.agent(initial).chain()
+            authors += cfg.agent(initial).every_model()
         if not authors:
             return []
         authors += [*map(profile_of, pr.fixes + pr.syncs), *replaced_profiles(
             pr.implementer_records)]
         current = pr_implementer(pr.meta, pr.implementer_records)
         if current != initial and current in cfg.agents:
-            authors += cfg.agent(current).chain()
+            authors += cfg.agent(current).every_model()
         return authors
 
     @staticmethod
@@ -1054,7 +1063,7 @@ class MergeMixin:
         return (any(profile_of(r) is None for r in pr.fixes + pr.syncs)
                 or None in replaced_profiles(pr.implementer_records))
 
-    def _select(self, pr, level, fresh=False, reviews=None):
+    def _select(self, pr, level, fresh=False, reviews=None, grade=None):
         """``(reviewers, problem)``: the reviewers ``level`` requires on the PR, in order, or
         none and why.
 
@@ -1089,21 +1098,25 @@ class MergeMixin:
         With a set of reviewers chosen for the PR (ADR 0012, P12-3, ``_round_choice``) the
         reviewers are chosen among it, in the order of the pool, in place of the PR's recorded
         reviewer and of the pool: a set that is no longer enough (the level rose, a fix added an
-        author) gives no reviewers, with the outcome of before."""
+        author) gives no reviewers, with the outcome of before.
+
+        ``grade``: the work grade of the PR (ADR 0010, Q10-6, D-F): each reviewer is checked
+        with the profile of that grade of its scale; None, the configured one."""
         if self.cfg.review_policy.provider_quorum:
-            return self._select_by_provider(pr, level, fresh, reviews)
+            return self._select_by_provider(pr, level, fresh, reviews, grade)
         cfg, t = self.cfg, self._merge_texts()
         implementer = '`, `'.join(pr_implementers(pr.meta, pr.implementer_records))
         chosen = self._chosen_keys(pr, reviews, fresh)
         if level == 1:
-            context = self._review_context(pr, level, implementer=self._implementer_agents(pr))
+            context = self._review_context(pr, level, implementer=self._implementer_agents(pr),
+                                           grade=grade)
             if self._unverifiable(context):
                 return [], (t('select_unverifiable') if self._unknown_records(pr)
                             else t('select_unverifiable_one', implementer=pr.meta['implementer']))
             keys = chosen if chosen is not None else (pr.meta['reviewer'], *cfg.pool())
             empty_problem = t('select_none_one', implementer=implementer)
         else:
-            context = self._review_context(pr, level, authors=self._authors(pr))
+            context = self._review_context(pr, level, authors=self._authors(pr), grade=grade)
             if self._unverifiable(context):
                 return [], t('select_unverifiable')
             keys = chosen if chosen is not None else cfg.pool()
@@ -1134,7 +1147,8 @@ class MergeMixin:
         # The owners of open findings who may review: only they close their findings.
         owners = {f['owner'] for f in open_findings(pr.reviews, pr.closures)} & set(candidates)
         quota_only = not cfg.review_policy.provider_quorum
-        out = {key for key in candidates if self._unavailable_reviewer(key, quota_only=quota_only)}
+        out = {key for key in candidates
+               if self._unavailable_reviewer(key, quota_only=quota_only, grade=context.grade)}
         # ``min`` keeps the first of equals: the configuration order decides the rest.
         selected = min(groups, key=lambda g: (len(owners - set(g)), bool(out & set(g))))
         for key in sorted(out & (set(groups[0]) - set(selected))):
@@ -1171,11 +1185,14 @@ class MergeMixin:
             return None
         return [k for k in self.cfg.pool() if k in choice['keys']]
 
-    def _review_context(self, pr, level, implementer=(), authors=()):
+    def _review_context(self, pr, level, implementer=(), authors=(), grade=None):
         """The ``choice.ReviewContext`` of a selection of the reviewers of ``pr`` at ``level``,
-        with the profiles of the reviewers as they review now (``_profile``)."""
+        with the profiles of the reviewers as they review now (``_profile``), at the work grade
+        ``grade`` of the PR (ADR 0010, Q10-6)."""
         return ReviewContext(level=level, implementer=tuple(implementer), authors=authors,
-                             profile=lambda key, model: self._profile(key, 'review', model))
+                             profile=lambda key, model: self._profile(key, 'review', model,
+                                                                      grade=grade),
+                             grade=grade or '')
 
     def _unverifiable(self, context):
         """Whether ``choice.check`` finds that the independence of the reviewers cannot be
@@ -1184,7 +1201,7 @@ class MergeMixin:
         verdict = check_choice(self.cfg, REVIEWERS, (), replace(context, stage=CANDIDATE))
         return verdict.rule == UNVERIFIABLE
 
-    def _select_by_provider(self, pr, level, fresh, reviews=None):
+    def _select_by_provider(self, pr, level, fresh, reviews=None, grade=None):
         """``(reviewers, problem)`` with the reviewer rules of ADR 0005, P5-5 (#409), at both
         levels:
 
@@ -1212,7 +1229,7 @@ class MergeMixin:
         When every valid group has such a reviewer, the first is kept, as before: its turn
         fails as ``tool_failure``."""
         cfg, t = self.cfg, self._merge_texts()
-        context = self._review_context(pr, level, authors=self._authors(pr))
+        context = self._review_context(pr, level, authors=self._authors(pr), grade=grade)
         if self._unverifiable(context):
             return [], t('select_unverifiable')
         # A set chosen for the PR (ADR 0012, P12-3) takes the place of the recorded reviewer and
@@ -1241,7 +1258,8 @@ class MergeMixin:
                 or not same_agent(cfg.agent(key), implementer)):
             return []
         authors = self._authors(pr)
-        profile = self._profile(key, 'review')
+        # The profile of the grade of the PR (ADR 0010, Q10-6, D-A).
+        profile = self._profile(key, 'review', grade=self._receipt_grade(receipt))
         if authors is None or not all(another_model(profile, a) for a in authors):
             self.log(f'  findings-only reviewer {key} skipped: not independent of the authors '
                      'of the PR, or of the model of one of them')
@@ -1271,15 +1289,22 @@ class MergeMixin:
             return False
         return self.memory.active(candidate.key, candidate.model) is not None
 
-    def _unavailable_reviewer(self, key, *, quota_only=False):
+    def _unavailable_reviewer(self, key, *, quota_only=False, grade=None):
         """Whether every model of the chain of reviewer ``key`` is remembered unavailable
         (#151, ADR 0010, section 3.3): its turn would run no CLI. A remembered quota group holds
         for every agent, even without ``fallback_models``; per-model memory holds only for
-        agents with ``fallback_models`` (and only when ``not quota_only``)."""
+        agents with ``fallback_models`` (and only when ``not quota_only``). The chain of the
+        work grade ``grade`` of the PR (ADR 0010, Q10-6), the one the turn would run."""
         if self.memory is None:
             return False
-        agent = self.cfg.agent(key)
+        agent = self._graded(key, grade)
         return all(self._model_remembered(agent, m, quota_only=quota_only) for m in agent.chain())
+
+    @staticmethod
+    def _receipt_grade(receipt):
+        """The work grade ``receipt`` records (ADR 0010, Q10-5), the one its reviewers review
+        at (Q10-6), or None for a receipt without one."""
+        return (receipt_grade(receipt) or {}).get('grade')
 
     def _fresh_receipt(self, pr, receipt):
         """``receipt`` with the reviewers a new round chooses (``_select`` with ``fresh``):
@@ -1290,11 +1315,12 @@ class MergeMixin:
             return receipt
         policy = self.cfg.review_policy
         choice = self._round_choice(pr, fresh=True)
-        reviewers = self._select(pr, receipt['level'], fresh=True)[0]
+        grade = self._receipt_grade(receipt)
+        reviewers = self._select(pr, receipt['level'], fresh=True, grade=grade)[0]
         if reviewers == receipt['reviewers'] and choice == receipt.get(RECEIPT_FIELD):
             return receipt
         fresh = dict(receipt, reviewers=reviewers,
-                     profiles=[self._profile(key, 'review') for key in reviewers])
+                     profiles=[self._profile(key, 'review', grade=grade) for key in reviewers])
         fresh.pop(RECEIPT_FIELD, None)
         fresh.pop('second_reviewer', None)
         if choice is not None:
@@ -1356,7 +1382,8 @@ class MergeMixin:
         self._policy_comment(
             pr, t('level_title', level=level),
             t('level_text', level=level, needed=needed,
-              why=self._select(pr, level, fresh=fresh)[1]),
+              why=self._select(pr, level, fresh=fresh,
+                               grade=self._receipt_grade(receipt))[1]),
             receipt, 'level', cls='review_level', operator=True)
         self.gh.edit_labels(pr.number, add=[lb.needs_operator],
                             remove=[lb.review, lb.changes, lb.ready_to_merge])

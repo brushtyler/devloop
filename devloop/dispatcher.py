@@ -246,6 +246,7 @@ from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role,
                      quota_group_of)
 from .quota import EXHAUSTED as QUOTA_EXHAUSTED
+from .quota import RESOLUTION as QUOTA_RESOLUTION
 from .quota import readers as quota_readers
 from .quota import STALE as QUOTA_STALE
 from .unavailability import QUOTA
@@ -280,6 +281,7 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
 from .localtests import environment_print, module_command, reusable, select_modules
+from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
                        publishable, read_marker,
@@ -524,6 +526,20 @@ TEXTS = Catalog(
         'quota_used': '{percent}% used',
         'quota_status': 'status `{status}`',
         'quota_resets': 'resets at {resets}',
+        'quota_notice': ('Quota of the agents: {line}. Agents of the project in the group: '
+                         '{agents}. An alert, not a stop: the queue goes on with the work that '
+                         'can still run.'),
+        'quota_notice_restored': ('Quota of the agents: `{kind}` of group `{group}`, told since '
+                                  '{since}, is over, ascertained by a reading of the group '
+                                  'taken after it{reading}. Agents of the project in the group: '
+                                  '{agents}.'),
+        'quota_no_agents': 'none in the configuration now',
+        'quota_stopped': ('the turns of the models of quota group `{group}` ({agents}): they '
+                          'go to a model of another group, or wait for the reset'),
+        'quota_running': 'nothing yet: the turns of quota group `{group}` still run',
+        'quota_action': ('change the models of the agents of quota group `{group}` in the '
+                         'projects (their models and fallbacks), or wait for its reset'),
+        'quota_actor': 'the operator, or the assistant of the control plane',
         'not_measured': 'not measured',
         'attempt_unreadable': 'the journal of the turns is not readable: {error}',
         'attempt_bound': 'ties it to the attempt `{attempt}`',
@@ -830,6 +846,20 @@ TEXTS = Catalog(
         'quota_used': 'usata al {percent}%',
         'quota_status': 'stato `{status}`',
         'quota_resets': 'ricarica alle {resets}',
+        'quota_notice': ('Quota degli agent: {line}. Agent del progetto nel gruppo: {agents}. '
+                         'Un avviso, non un arresto: la coda prosegue con il lavoro ancora '
+                         'eseguibile.'),
+        'quota_notice_restored': ('Quota degli agent: `{kind}` del gruppo `{group}`, segnalato '
+                                  'dalle {since}, è finito, accertato da una lettura del gruppo '
+                                  'presa dopo{reading}. Agent del progetto nel gruppo: '
+                                  '{agents}.'),
+        'quota_no_agents': 'nessuno nella configurazione di ora',
+        'quota_stopped': ('i turni dei modelli del gruppo di quota `{group}` ({agents}): passano '
+                          'a un modello di un altro gruppo, o attendono la ricarica'),
+        'quota_running': 'niente per ora: i turni del gruppo di quota `{group}` proseguono',
+        'quota_action': ('cambiare i modelli degli agent del gruppo di quota `{group}` nei '
+                         'progetti (i loro modelli e le riserve), o attendere la ricarica'),
+        'quota_actor': 'l\'operatore, o l\'assistente del piano di controllo',
         'not_measured': 'non misurato',
         'attempt_unreadable': 'il journal dei turni non è leggibile: {error}',
         'attempt_bound': 'le associa il tentativo `{attempt}`',
@@ -1059,6 +1089,43 @@ def kept_work_note(timeout, stats, applied, error, patch):
                  f'{fence}diff\n{text.rstrip()}\n{fence}\n')
     return note + ('\nTo end within the time limit, run the targeted tests of what you change '
                    'first, and any long suite only after them.\n')
+
+
+def quota_window(view, t):
+    """A window of a reading of the quota (``quota._window_view``), with the texts ``t``: its
+    name, then the use, the status and the reset it has."""
+    parts = [t('quota_used', percent=f'{view["used_percent"]:g}')
+             if 'used_percent' in view else '',
+             t('quota_status', status=view['status']) if 'status' in view else '',
+             t('quota_resets', resets=view['resets_at']) if 'resets_at' in view else '']
+    return f'`{view["window"]}`: ' + ', '.join(p for p in parts if p)
+
+
+def quota_reading(detail, t):
+    """The latest reading of ``detail`` (``read_at`` and ``windows``), '' without one."""
+    if 'read_at' not in detail:
+        return ''
+    return t('quota_reading', read_at=detail['read_at'],
+             windows='; '.join(quota_window(v, t) for v in detail.get('windows', ())))
+
+
+def quota_line(detail, t):
+    """The line of a cause of the quota (a detail of ``quota.findings``, #1093), with the texts
+    ``t``: the alert on ``[run].alert_issue`` and the notice in the mailbox (#1097) share it."""
+    kind = detail.get('kind')
+    if kind == QUOTA_EXHAUSTED:
+        return t('quota_exhausted', group=detail['group'], since=detail.get('since'),
+                 until=detail.get('until'), reading=quota_reading(detail, t))
+    if kind == QUOTA_STALE:
+        if 'read_at' in detail:
+            missed = (t('quota_missed', missed_at=detail['missed_at'])
+                      if 'missed_at' in detail else '')
+            return t('quota_stale', group=detail['group'], hours=f'{detail["hours"]:g}',
+                     missed=missed, reading=quota_reading(detail, t))
+        return t('quota_stale_none', group=detail['group'], hours=f'{detail["hours"]:g}',
+                 since=detail.get('since'), missed_at=detail['missed_at'])
+    return t(kind, group=detail['group'], threshold=f'{detail["threshold"]:g}',
+             window=quota_window(detail, t), read_at=detail['read_at'])
 
 
 def _timestamp(value):
@@ -1529,6 +1596,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # published by one thread at a time (``_flush_quota``).
         self.quota_alerts = quota_alerts
         self._quota_lock = threading.Lock()
+        # The ``delivery`` of the notices of the quota sent but not yet recorded delivered
+        # (#1097, ``_notify_quota``): this dispatcher records them again without a new send.
+        self._quota_sent = set()
         # The advisory turns run and not yet published (#369, ``AdvisoryResults``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.advisory_results = (advisory_results if advisory_results is not None
@@ -4356,14 +4426,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _record_quota(self, candidate=None):
         """The quota reading the last turn of ``candidate`` reported, persisted in
-        ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091), or None when
-        the CLI reported none: then, for an agent with a reader (``quota.readers``), its
+        ``self.quota_state`` for its quota group (ADR 0010, section 4.4, #1091, #1092), or None
+        when the CLI reported none: then, for an agent with a reader (``quota.readers``), its
         group is expected to have one (``quota.Alerts.expect``, #1093), as a group with a
-        reading already is (``quota.findings``). A write error is logged and never fails the
-        turn."""
+        reading already is (``quota.findings``), and an ``absent`` or ``unattributable`` status
+        is logged without host details. A write error is logged and never fails the turn."""
         reading = getattr(self.runner, 'last_quota', None)
         if not isinstance(reading, dict) or not reading.get('windows'):
             group = quota_group_of(candidate) if candidate is not None else ''
+            status = getattr(self.runner, 'last_quota_status', None)
+            if group and status in ('absent', 'unattributable'):
+                self.log(f'  quota for group {group} not recorded ({status})')
             if (self.quota_alerts is not None and group
                     and getattr(candidate, 'kind', None) in quota_readers(self.cfg.quota)):
                 try:
@@ -4681,7 +4754,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         readings of the groups (``self.quota_state``) and the groups remembered without quota
         (``self.memory``) against ``[quota]`` (``quota.Alerts.check``); each cause whose kind
         and group was neither alerted in ``window_hours`` nor pending becomes a pending alert to
-        the supervisor, published at once (``_flush_quota``). Never raises, never stops the
+        the supervisor, published at once (``_flush_quota``), and its episode is told to the
+        control plane in the mailbox (``_notify_quota``, #1097). Never raises, never stops the
         queue: a group without quota is skipped by its turns as before, and the work that can
         still run goes on. Nothing without ``self.quota_alerts``."""
         if self.quota_alerts is None:
@@ -4701,6 +4775,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          'kept only in the state_dir (quota-alerts.json) and in '
                                          'this log'))
         self._flush_quota()
+        self._notify_quota()
 
     def _flush_quota(self):
         """Publish the pending alerts of the quota (``quota.Alerts.pending``), as
@@ -4712,40 +4787,116 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ``[run].alert_issue``, without the ping of the operator nor mentions. Each cause with
         its group, its window, the latest reading and the reset, where available."""
         t = TEXTS.texts(self.cfg.language)
-
-        def window(view):
-            parts = [t('quota_used', percent=f'{view["used_percent"]:g}')
-                     if 'used_percent' in view else '',
-                     t('quota_status', status=view['status']) if 'status' in view else '',
-                     t('quota_resets', resets=view['resets_at']) if 'resets_at' in view else '']
-            return f'`{view["window"]}`: ' + ', '.join(p for p in parts if p)
-
-        def reading(detail):
-            if 'read_at' not in detail:
-                return ''
-            return t('quota_reading', read_at=detail['read_at'],
-                     windows='; '.join(window(v) for v in detail.get('windows', ())))
-        lines = ''
-        for detail in entry['due'].values():
-            kind = detail.get('kind')
-            if kind == QUOTA_EXHAUSTED:
-                lines += t('quota_exhausted', group=detail['group'], since=detail.get('since'),
-                           until=detail.get('until'), reading=reading(detail))
-            elif kind == QUOTA_STALE:
-                if 'read_at' in detail:
-                    missed = (t('quota_missed', missed_at=detail['missed_at'])
-                              if 'missed_at' in detail else '')
-                    lines += t('quota_stale', group=detail['group'], hours=f'{detail["hours"]:g}',
-                               missed=missed, reading=reading(detail))
-                else:
-                    lines += t('quota_stale_none', group=detail['group'],
-                               hours=f'{detail["hours"]:g}', since=detail.get('since'),
-                               missed_at=detail['missed_at'])
-            else:
-                lines += t(kind, group=detail['group'], threshold=f'{detail["threshold"]:g}',
-                           window=window(detail), read_at=detail['read_at'])
+        lines = ''.join(quota_line(detail, t) for detail in entry['due'].values())
         return publishable(dispatcher_header() + f'\n## {t("quota_title")}\n\n' + t(
             'quota_text', lines=lines, window=f'{self.cfg.quota.window_hours:g}'))
+
+    def _notify_quota(self):
+        """Tell the episodes of the quota to the control plane in the mailbox (#1097,
+        ``quota.Alerts.notices``), at each tick after the alerts: from the dispatcher, so also
+        with the supervisor stopped, and without ``[run].alert_issue``. An event stays due in the
+        state_dir until it is recorded delivered (``quota.Alerts.delivered``) **after** it went:
+        sent, without a channel, or as a line of the log with another backend (``notify.tell``).
+        A failed send, or one that the interval of its key holds back, stays due and is tried
+        again at the next tick; so does one that a stop interrupts before the record, never
+        lost. The mailbox gives no receipt, so the delivery is at least once: every copy of an
+        event carries the same ``delivery`` line (``<key>@<event>.<seq>``, distinct at each
+        re-arm), and the control plane keeps one. A send whose record fails is remembered by
+        this dispatcher (``_quota_sent``), which records it again without sending it again.
+        Before the send the event is marked (``quota.Alerts.sending``), so that an episode whose
+        activation may have gone ends with its resolution, also when the attempts after it fail
+        or are held back; when the mark cannot be written the event is not sent, and tried
+        again. Never raises."""
+        if self.quota_alerts is None:
+            return
+        t = TEXTS.texts(self.cfg.language)
+        with self._quota_lock:
+            try:
+                events = [(event, *self._quota_notice(event, t))
+                          for event in self.quota_alerts.notices()]
+                self._quota_sent &= {notice.delivery for _, notice, _ in events}
+                for event, notice, text in events:
+                    what = f'  quota notice {notice.delivery}'
+                    if notice.delivery not in self._quota_sent:
+                        if not self._send_quota(event, notice, text, what):
+                            continue
+                        self._quota_sent.add(notice.delivery)
+                    try:
+                        self.quota_alerts.delivered(event)
+                    except OSError as exc:
+                        self.log(f'{what}: sent, not recorded in the state_dir '
+                                 f'({type(exc).__name__}): recorded at the next tick, without '
+                                 'another send')
+                        continue
+                    self._quota_sent.discard(notice.delivery)
+            except Exception as exc:  # only a notice: its class, never its output
+                self.log(f'  the notices of the quota not told ({type(exc).__name__}): tried '
+                         'again at the next tick')
+
+    def _send_quota(self, event, notice, text, what):
+        """Send the notice of ``event`` (``_notify_quota``), marked before it goes: whether it
+        went (``notify.tell``). Not sent when the mark cannot be written; a send failed or held
+        back puts the mark back as it was before it (``quota.Alerts.unsent``), and stays due: the
+        mark of an earlier send that may have gone stays, so that the episode still ends with its
+        resolution (#1097, R4-1). When the mark cannot be put back either, the log says so: the
+        event stays due all the same, and its next send clears or confirms the mark."""
+        try:
+            earlier = self.quota_alerts.sending(event)
+        except OSError as exc:
+            self.log(f'{what}: not marked in the state_dir ({type(exc).__name__}): not sent, '
+                     'tried again at the next tick')
+            return False
+        if self.notifier is None:
+            self.log(f'{what}: only in the log, no notifier')
+            return True
+        if tell(self.notifier, text, notice, self.log, what):
+            return True
+        try:
+            self.quota_alerts.unsent(event, earlier)
+        except OSError as exc:
+            # The event stays due all the same; the mark stays until the next send of it
+            # clears or confirms it, and an episode that ends before then is resolved.
+            self.log(f'{what}: not delivered, its mark not cleared in the state_dir '
+                     f'({type(exc).__name__}): tried again at the next tick; if the episode '
+                     'ends first, its resolution is told although its activation may not '
+                     'have gone')
+            return False
+        self.log(f'{what}: not delivered, tried again at the next tick')
+        return False
+
+    def _quota_notice(self, event, t):
+        """``(notice, text)`` of an event of ``quota.Alerts.notices`` (#1097): the condition is
+        the kind, the episode the group and the time the episode began, ``correlation`` the
+        same key for the same group in every project (``quota/<group>``); the text names the
+        cause with its window, use, status, reading time and reset where available
+        (``quota_line``), and the agents of this project in the group. Nothing of the account:
+        the reading keeps percentages, statuses and times only (``quota.normalize_entry``)."""
+        detail, since = event['detail'], event['since']
+        kind, _, group = event['item'].partition(':')
+        part = (group if PART.fullmatch(group) and len(group) <= 28
+                else 'g' + hashlib.sha256(group.encode('utf-8')).hexdigest()[:12])
+        agents = ', '.join(f'`{key}`' for key in sorted(self.cfg.agents)
+                           if any(quota_group_of(c) == group
+                                  for c in self.cfg.agents[key].chain())) or t('quota_no_agents')
+        if kind == QUOTA_EXHAUSTED:
+            stopped = t('quota_stopped', group=group, agents=agents)
+            itself, at = True, detail.get('until') or ''
+        else:
+            stopped = t('quota_running', group=group)
+            at = detail.get('resets_at') or ''  # a threshold: its window resets
+            itself = True if at else None
+        if event['event'] == QUOTA_RESOLUTION:
+            text = t('quota_notice_restored', kind=kind, group=group,
+                     since=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since)),
+                     reading=quota_reading(event['restored'], t), agents=agents)
+        else:
+            text = t('quota_notice', line=quota_line(detail, t).lstrip('\n- '), agents=agents)
+        notice = Notice(condition=kind, episode=f'{part}.{int(since)}', event=event['event'],
+                        urgent=False, stopped=stopped, since=since,
+                        action=t('quota_action', group=group), actor=t('quota_actor'),
+                        unblocks_itself=itself, unblocks_at=at, correlation=f'quota/{part}')
+        return replace(
+            notice, delivery=f'{notice.key()}@{notice.event}.{event["seq"]}'), text
 
     def _test_cost_body(self, entry):
         """The alert of the pending ``entry`` (``testcost.History.pending``): to the
@@ -5618,11 +5769,19 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                        remove=remove, cls='protected_paths')
 
     # Review policy -----------------------------------------------------------
-    def _profile(self, key, mode, used=None):
+    def _profile(self, key, mode, used=None, grade=None):
         """The identity and tuple agent ``key`` acts with now in ``mode`` (``write`` or
         ``review``), as markers record them. ``used``: the configuration a turn actually ran
-        with, on a fallback model (#121), instead of the configured one."""
-        return agent_profile(used or self.cfg.agent(key), self._app_login(key), mode)
+        with, on a fallback model (#121), instead of the configured one. ``grade``: the work
+        grade it acts at (ADR 0010, Q10-6), when ``used`` is not given: the profile of that grade
+        of its scale (``_graded``)."""
+        return agent_profile(used or self._graded(key, grade), self._app_login(key), mode)
+
+    def _graded(self, key, grade):
+        """The configuration agent ``key`` works with at the work grade ``grade`` (ADR 0010,
+        sections 5.1, 5.2, D-F, Q10-6): the model, effort and fallbacks of that grade of its
+        scale, the configured ones at ``normal``, without a grade (None) and without a scale."""
+        return self.cfg.agent(key).at_grade(grade)
 
     def _authors(self, pr):
         """The profiles of who wrote code on the PR, or may write it next, or None when a
@@ -5630,7 +5789,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         agent that resolved conflicts in a sync, as their markers record them, every
         implementer a change of the implementer replaced (ADR 0012, P12-6), as the record of
         the change keeps it, and the agent configured now under the key of the implementer in
-        effect, which runs fixes and syncs, with each of its models (#121)."""
+        effect, which runs fixes and syncs, with each of its models (#121), at every grade of its
+        scale (ADR 0010, D-A, Q10-6): the grade of the next fix is known only then."""
         authors = [profile_of(pr.meta), *map(profile_of, pr.fixes + pr.syncs),
                    *replaced_profiles(pr.implementer_records)]
         if None in authors:
@@ -5638,7 +5798,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         implementer = pr_implementer(pr.meta, pr.implementer_records)
         if implementer in self.cfg.agents:
             authors += [self._profile(implementer, 'write', used)
-                        for used in self.cfg.agent(implementer).chain()]
+                        for used in self.cfg.agent(implementer).every_model()]
         return authors
 
     def _approvals_match(self, pr, records, current, paths, step='promotion'):

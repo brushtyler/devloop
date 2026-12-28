@@ -415,10 +415,12 @@ class ChoiceMixin:
             key = cfg.implementer
         agent = cfg.agent(key)
         level = min(MAX_LEVEL, max(MIN_LEVEL, cfg.review_policy.default_level))
+        # Every model of the implementer, at every grade of its scale (ADR 0010, D-A).
         return ReviewContext(level=level,
                              profile=lambda k, model: self._profile(k, 'review', model),
-                             implementer=tuple(agent.chain()),
-                             authors=[self._profile(key, 'write', m) for m in agent.chain()])
+                             implementer=tuple(agent.every_model()),
+                             authors=[self._profile(key, 'write', m)
+                                      for m in agent.every_model()])
 
     def _settle_issue_reviewers(self, number, issue, comments, history, may_choose,
                                 implementer_records):

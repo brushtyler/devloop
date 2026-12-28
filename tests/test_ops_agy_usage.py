@@ -398,10 +398,10 @@ class OptionTests(unittest.TestCase):
     def test_off_by_default_and_a_boolean(self):
         data = {k: v for k, v in CFG_DATA.items() if k != 'quota'}
         self.assertFalse(config.parse_config(data).quota.agy_reader)
-        self.assertEqual(quota.readers(Thresholds()), frozenset({'claude'}))
+        self.assertEqual(quota.readers(Thresholds()), frozenset({'claude', 'codex'}))
         on = config.parse_config(dict(data, quota={'agy_reader': True, 'max_age_hours': 3}))
         self.assertEqual(on.quota, Thresholds(agy_reader=True, max_age_hours=3))
-        self.assertEqual(quota.readers(on.quota), frozenset({'claude', 'agy'}))
+        self.assertEqual(quota.readers(on.quota), frozenset({'claude', 'codex', 'agy'}))
         for bad in ({'agy_reader': 1}, {'agy_reader': 'true'}):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
                 config.parse_config(dict(data, quota=bad))

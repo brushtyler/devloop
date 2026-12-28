@@ -754,6 +754,28 @@ class FallbackModel:
     quota_group: str = ''
 
 
+# The grades of the scale of an agent (ADR 0010, section 5.1, Q10-6), as ``devloop/grade.py``
+# names them: ``normal`` is the agent's own profile (``model``, ``effort``, ``fallback_models``),
+# never a table of the scale.
+SCALE_GRADES = ('small', 'large')
+NORMAL_GRADE = 'normal'
+# The keys of a table ``[agents.<key>.grades.<grade>]``.
+GRADE_KEYS = ('model', 'model_label', 'effort', 'provider', 'quota_group', 'fallback_models')
+
+
+@dataclass(frozen=True)
+class GradeModel:
+    """The profile of an agent at a grade of its scale (ADR 0010, section 5.1, Q10-6): its model,
+    label, effort, provider and quota group, and the fallback models of that grade, its own or,
+    without, the agent's (less the grade's model)."""
+    model: str
+    model_label: str
+    effort: str
+    provider: str = ''
+    quota_group: str = ''
+    fallback_models: tuple = ()
+
+
 @dataclass(frozen=True)
 class AgentConfig:
     key: str
@@ -805,6 +827,37 @@ class AgentConfig:
     # The quota group of ``model`` (ADR 0010, section 3.1), lowercase, '' when not declared:
     # then ``quota_group_of`` reads it from ``DEFAULT_QUOTA_GROUPS``.
     quota_group: str = ''
+    # The scale of the agent (ADR 0010, section 5.1, Q10-6): ``((grade, GradeModel), ...)`` in
+    # the order of ``SCALE_GRADES``, ``()`` without one (off by default, D10): then the agent
+    # works at ``normal``, as before, whatever the grade of the work.
+    grades: tuple = ()
+    # Set on the configuration ``at_grade`` derives: the grade of the scale it runs at; '' for
+    # the configured profile (``normal``).
+    grade: str = ''
+
+    def at_grade(self, grade):
+        """The agent as it works at the work grade ``grade`` (ADR 0010, sections 5.1, 5.2, D-F):
+        with the model, label, effort, provider, quota group and fallback models of that grade of
+        its scale; the agent itself at ``normal``, at a grade its scale does not declare and
+        without a scale. Same key, CLI, arguments and commands: only the model changes."""
+        scale = dict(self.grades)
+        profile = scale.get(grade)
+        if profile is None:
+            return self
+        return dataclasses.replace(self, model=profile.model, model_label=profile.model_label,
+                                   effort=profile.effort, provider=profile.provider,
+                                   quota_group=profile.quota_group,
+                                   fallback_models=profile.fallback_models, grades=(),
+                                   grade=grade)
+
+    def every_model(self):
+        """Every configuration the agent may run with, whatever the grade (ADR 0010, D-A): the
+        models of its ``chain``, then those of the chain of each grade of its scale. Who may
+        write the next code of a PR is compared with all of them."""
+        models = self.chain()
+        for grade, _ in self.grades:
+            models += self.at_grade(grade).chain()
+        return models
 
     def chain(self):
         """The agent with its configured model, then with each fallback model in order: same
@@ -925,8 +978,9 @@ def unknown_quota_group_models(cfg):
     3.1)."""
     found = []
     for key in sorted(cfg.agents):
-        for candidate in cfg.agents[key].chain():
-            if not quota_group_of(candidate):
+        # The models of its grade scale too (ADR 0010, section 5.1, Q10-6).
+        for candidate in cfg.agents[key].every_model():
+            if not quota_group_of(candidate) and (key, candidate.model) not in found:
                 found.append((key, candidate.model))
     return found
 
@@ -971,6 +1025,20 @@ def foreign(reviewer, authors):
     provider = provider_of(reviewer)
     return bool(provider) and all(provider_of(a) and provider_of(a) != provider
                                   for a in authors)
+
+
+def stands_in(model, agents):
+    """Whether ``model``, an ``AgentConfig`` a reviewer runs, takes the place of the model of the
+    agent configured under its key, for the rules of the fallbacks (ADR 0005, D8, P5-5, P5-6): a
+    fallback model (``fallback_for``), or the model of a grade of its scale (ADR 0010, section
+    1, Q10-6) of a provider other than the configured model's (``provider_of``). A grade model of
+    the same provider is the agent itself with another model: the rules of the reviewer hold."""
+    if getattr(model, 'fallback_for', ''):
+        return True
+    if not getattr(model, 'grade', ''):
+        return False
+    configured = agents.get(model.key)
+    return configured is None or provider_of(model) != provider_of(configured)
 
 
 def provider_quorum(reviewers, authors):
@@ -1262,6 +1330,89 @@ def _fallback_models(table, where, kind, model, effort):
     return tuple(models)
 
 
+def _grades(table, where, kind, model, effort, fallbacks):
+    """``[agents.<key>.grades.<grade>]`` (ADR 0010, section 5.1, Q10-6): the scale of an agent,
+    ``((grade, GradeModel), ...)`` in the order of ``SCALE_GRADES``, ``()`` without the table
+    (off by default). A table abilitates its grade: ``small`` or ``large``, never ``normal``,
+    which is the agent's own profile. Each has ``model`` and ``model_label``, ``effort`` (the
+    agent's when omitted, except for agy), and optionally ``fallback_models``, which without it
+    are the agent's, less the grade's model, and ``provider`` and ``quota_group``, never the
+    agent's, as for a fallback model: '' when omitted, so ``provider_of`` and ``quota_group_of``
+    read them from the grade's model (its prefix, ``DEFAULT_QUOTA_GROUPS``). As the
+    fallbacks (#121) every model of the scale reasons at ``high`` or above: ``small`` changes
+    the model and never lowers the effort below ``high``; for agy (#763) the model and the
+    effort take the two forms of the agent's (``_agy_model``), and the level must be known.
+    A grade's model listed twice in its chain, or equal to the agent's own, stops devloop, unless
+    the grade is ``large`` and raises the effort (section 5.1)."""
+    value = table.get('grades', {})
+    where = f'{where}.grades'
+    if not isinstance(value, dict):
+        raise ConfigError(f'{where}: expected a table of grades')
+    scale = []
+    for grade, item in value.items():
+        at = f'{where}.{grade}'
+        if grade == NORMAL_GRADE:
+            raise ConfigError(f'{at}: `normal` is the agent\'s own profile (model, effort, '
+                              'fallback_models): declare only small or large')
+        if grade not in SCALE_GRADES:
+            raise ConfigError(f'{at}: unknown grade, use one of {SCALE_GRADES}')
+        if not isinstance(item, dict):
+            raise ConfigError(f'{at}: expected a table with model, model_label and effort')
+        unknown = set(item) - set(GRADE_KEYS)
+        if unknown:
+            raise ConfigError(f'{at}: unknown keys {sorted(unknown)}')
+        name = _require(item, 'model', str, at)
+        label = _require(item, 'model_label', str, at)
+        if not name.strip() or not label.strip():
+            raise ConfigError(f'{at}: model and model_label must not be empty')
+        if kind == 'agy':
+            level = _require(item, 'effort', str, at) if 'effort' in item else ''
+            name, level = _agy_model(name, level, at)
+            if not level:
+                raise ConfigError(f'{at}.effort: the level of {name!r} is not known: set '
+                                  f'effort, one of {FALLBACK_EFFORTS}')
+        else:
+            level = _require(item, 'effort', str, at) if 'effort' in item else effort
+        if level not in FALLBACK_EFFORTS:
+            raise ConfigError(f'{at}.effort: {level!r} is not allowed for a grade of the scale, '
+                              f'use one of {FALLBACK_EFFORTS}')
+        # ``large`` may keep the agent's model and raise its effort (section 5.1); a grade
+        # with the agent's model and no higher effort is ``normal``. For agy the level is in
+        # the id: the same id is the same effort.
+        if name == model and not (grade == 'large' and _raises_effort(level, effort)):
+            raise ConfigError(f'{at}.model: {name!r} is already the agent\'s model'
+                              + (' with no higher effort' if grade == 'large' else '')
+                              + ': the grade is then `normal`, remove its table')
+        if 'fallback_models' in item:
+            own = _fallback_models(item, at, kind, name, level)
+        else:
+            own = tuple(f for f in fallbacks if f.model != name)
+        scale.append((grade, GradeModel(model=name, model_label=label, effort=level,
+                                        provider=_provider(item, at, name),
+                                        quota_group=_quota_group(item, at),
+                                        fallback_models=own)))
+    return tuple(sorted(scale, key=lambda pair: SCALE_GRADES.index(pair[0])))
+
+
+def _raises_effort(level, effort):
+    """Whether ``level`` is a higher effort than ``effort``, in the order of ``AGY_LEVELS``
+    (from ``minimal`` to ``max``); False when either is not one of them."""
+    return (level in AGY_LEVELS and effort in AGY_LEVELS
+            and AGY_LEVELS.index(level) > AGY_LEVELS.index(effort))
+
+
+def _grade_models(agent):
+    """``[(where, model), ...]``: every model of the grade scale of ``agent`` (ADR 0010, Q10-6),
+    the grade's own and its fallbacks, with the place of the configuration that declares it."""
+    found = []
+    for grade, profile in agent.grades:
+        at = f'agents.{agent.key}.grades.{grade}'
+        found.append((at, profile))
+        found += [(f'{at}.fallback_models[{i}]', f)
+                  for i, f in enumerate(profile.fallback_models)]
+    return found
+
+
 def _quota_group(table, where):
     """``quota_group`` of an agent or of a fallback model (ADR 0010, section 3.1): lowercase,
     or '' when not declared (``default_quota_group`` then decides)."""
@@ -1298,6 +1449,23 @@ def _providers(agent):
     return (providers,) if any(providers) else ()
 
 
+def _scale_entry(agent):
+    """The tail of the entry of ``agent`` in ``ReviewPolicy.reviewers``: its declared providers
+    (``_providers``), then, only when it has a grade scale (ADR 0010, section 5.1, Q10-6), the
+    scale as ``(grade, model, effort, provider, ((model, effort, provider), ...))`` each, models
+    by their names (#763), with an empty place for the providers when it declares none: the
+    providers of the grade's fallbacks too, which the rules of the reviewers read. Without a
+    scale the entry, and so the version of the policy, is the one before."""
+    providers = _providers(agent)
+    if not agent.grades:
+        return providers
+    scale = tuple((grade, model_name(agent.kind, p.model), p.effort, p.provider,
+                   tuple((model_name(agent.kind, f.model), f.effort, f.provider)
+                         for f in p.fallback_models))
+                  for grade, p in agent.grades)
+    return (providers or ((),)) + (scale,)
+
+
 def _check_providers(agents, rule='review_policy.provider_quorum'):
     """With ``review_policy.provider_quorum`` (P5-5, #409) or ``fallback_provider_ban`` (P5-6,
     #410), ``rule``, every agent and every fallback model declares its provider (D8, option
@@ -1310,25 +1478,75 @@ def _check_providers(agents, rule='review_policy.provider_quorum'):
             if not fallback.provider:
                 raise ConfigError(f'agents.{key}.fallback_models[{position}].provider: required '
                                   f'with {rule}')
+        # Every model of the grade scale too (ADR 0010, section 5.1, Q10-6), as the fallbacks.
+        for at, model in _grade_models(agent):
+            if not model.provider:
+                raise ConfigError(f'{at}.provider: required with {rule}')
 
 
 def _check_reviewer_fallbacks(agents, pool, implementers):
     """With ``review_policy.fallback_provider_ban`` (ADR 0005, P5-6, #410), the check at
     startup: no reviewer of ``pool`` has a fallback model of a provider other than its own
     model's and the same as an agent's of ``implementers``, the keys that may implement (agy
-    falling back on Claude while claude implements). The ban at runtime still holds the rule:
-    the authors of a PR are known only per PR."""
-    providers = {provider_of(agents[key]): key for key in sorted(implementers)}
+    falling back on Claude while claude implements). The models of the grade scales count as
+    the fallbacks (ADR 0010, section 1, Q10-6): those of a reviewer as its fallbacks, and the
+    grade models of an implementer as its model. The ban at runtime still holds the rule: the
+    authors of a PR are known only per PR."""
+    providers = {}
+    for key in sorted(implementers):
+        for model in [agents[key]] + [profile for _, profile in agents[key].grades]:
+            providers.setdefault(provider_of(model), key)
     providers.pop('', None)
     for key in pool:
         agent = agents[key]
-        for position, fallback in enumerate(agent.fallback_models):
+        models = [(f'agents.{key}.fallback_models[{position}]', fallback)
+                  for position, fallback in enumerate(agent.fallback_models)]
+        for at, fallback in models + _grade_models(agent):
             provider = provider_of(fallback)
             if provider != provider_of(agent) and provider in providers:
                 raise ConfigError(
-                    f'agents.{key}.fallback_models[{position}].provider: {provider!r} is the '
+                    f'{at}.provider: {provider!r} is the '
                     f'provider of {providers[provider]!r}, which may implement, and not of the '
                     'reviewer\'s model: refused with review_policy.fallback_provider_ban')
+
+
+def _check_grade_independence(agents, reviewers, implementers):
+    """The check at startup of ADR 0010, D-A (c) (Q10-6): with a grade scale, no model a
+    reviewer of ``reviewers`` (the pool and the findings-only reviewer) may review with, at any
+    grade, has the name of a model an agent of ``implementers`` (the keys that may implement) may
+    write with, at any grade, when one of the two is a model of a scale (``every_model``). The
+    rule of independence does not change: only the models it applies to. Pairs of configured
+    models without a scale are checked per PR, as before; the check at runtime still holds the
+    rule, since the authors of a PR (fixers, syncs, fallbacks used) are known only per PR.
+    A model of a grade is a model of the scale unless it keeps the place it has in the
+    configured profile: the grade's model when it is the agent's own (``large`` raising the
+    effort), a grade's fallback when it is one of the agent's fallbacks. A grade's model that is
+    one of the agent's fallbacks is a model of the scale: at that grade it is the one that runs."""
+    def models(key):
+        agent = agents[key]
+
+        def name(model):
+            return model_name(agent.kind, model.model)
+        found = [(name(m), '') for m in agent.chain()]
+        fallbacks = {name(f) for f in agent.fallback_models}
+        for grade, profile in agent.grades:
+            found.append((name(profile), '' if name(profile) == name(agent) else grade))
+            found += [(name(f), '' if name(f) in fallbacks else grade)
+                      for f in profile.fallback_models]
+        return found
+    for reviewer in reviewers:
+        for implementer in sorted(implementers):
+            if not (agents[reviewer].grades or agents[implementer].grades):
+                continue
+            for name, grade in models(reviewer):
+                for other, other_grade in models(implementer):
+                    if name == other and (grade or other_grade):
+                        raise ConfigError(
+                            f'agents.{reviewer if grade else implementer}.grades.'
+                            f'{grade or other_grade}.model: {name!r} is a model of '
+                            f'{reviewer!r}, which reviews, and of {implementer!r}, which may '
+                            'implement: a reviewer would not be independent of the author '
+                            '(ADR 0010, D-A)')
 
 
 def _memory_seconds(table, where):
@@ -2962,6 +3180,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             effort = _require(table, 'effort', str, where)
         patterns, codes = _unavailable(table, where)
         write_commands, review_commands = _agy_commands(table, where, kind, agent_cmd)
+        fallbacks = _fallback_models(table, where, kind, model, effort)
         agents[key] = AgentConfig(
             key=key, kind=kind,
             display_name=_require(table, 'display_name', str, where),
@@ -2972,7 +3191,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
             write_args=_str_list(table, 'write_args', where),
             review_args=_str_list(table, 'review_args', where),
             commit_trailer=table.get('commit_trailer', ''),
-            fallback_models=_fallback_models(table, where, kind, model, effort),
+            fallback_models=fallbacks,
+            grades=_grades(table, where, kind, model, effort, fallbacks),
             unavailable_patterns=patterns, unavailable_exit_codes=codes,
             quota_patterns=_patterns(table, 'quota_patterns', where, DEFAULT_QUOTA_PATTERNS),
             refusal_patterns=_patterns(table, 'refusal_patterns', where,
@@ -3101,13 +3321,18 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
                 for f in agents[k].fallback_models),
           agents[k].review_commands)
          # The declared providers (#409) only when there are some: without them the pool is
-         # recorded as before.
-         + _providers(agents[k]) for k in pool], agents)
+         # recorded as before. The grade scale (ADR 0010, section 5.1, Q10-6) likewise only
+         # when the reviewer has one.
+         + _scale_entry(agents[k]) for k in pool], agents)
     if review_policy.provider_quorum:
         _check_providers(agents)
     if review_policy.fallback_provider_ban:
         _check_providers(agents, 'review_policy.fallback_provider_ban')
         _check_reviewer_fallbacks(agents, pool, selectable)
+    # ADR 0010, D-A (c) (Q10-6): the independence of the grade scales, refused at startup.
+    _check_grade_independence(
+        agents, (*pool, *([review_policy.findings_reviewer]
+                          if review_policy.findings_reviewer else [])), selectable)
     if project:
         review_policy = dataclasses.replace(review_policy, project=project)
     # The roles whose turns can run (#365): conclave and advisory only when configured.
@@ -3254,6 +3479,9 @@ _AGENT_KEYS = dict.fromkeys(('kind', 'display_name', 'model', 'model_label', 'ef
                              'quota_patterns', 'refusal_patterns', 'fallback_memory_seconds',
                              'denied_cooldown_hours', 'write_commands', 'review_commands', 'app',
                              'provider', 'quota_group'))
+# The grade scale of an agent (ADR 0010, section 5.1, Q10-6): a table per grade, whose name
+# ``_grades`` checks.
+_AGENT_KEYS['grades'] = {'*': dict.fromkeys(GRADE_KEYS)}
 _PROMPTS_KEYS = {**dict.fromkeys(('instructions', 'fix_instructions', 'module_test_cmd',
                                   'module_test_helpers', 'conditional')),
                  'adr': dict.fromkeys(PROMPT_ADR_KEYS)}

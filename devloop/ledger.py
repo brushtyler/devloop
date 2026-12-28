@@ -467,7 +467,7 @@ class Ledger:
         does not report it (#479); ``denied_permission`` the permission headless agy denied, for
         a turn stopped on one, None otherwise: the daily summary counts those turns per model
         from it, whether agy reports the command or not (#479); ``quota`` the quota reading the
-        CLI reported (ADR 0010, section 4.4, #1091), omitted when absent.
+        CLI reported (ADR 0010, section 4.4, #1091, #1092), omitted when absent.
 
         The journal records the outcome first (``returned`` for ``success``, ``failed``
         otherwise); if it cannot, the record stays open and the turn becomes ``uncertain`` at
@@ -908,6 +908,8 @@ def _render_turn(t, r, title=None):
                     bits.append(f'status={win["status"]}')
                 if win.get('used_percent') is not None:
                     bits.append(f'{win["used_percent"]}%')
+                if win.get('window_minutes') is not None:
+                    bits.append(f'window={win["window_minutes"]}m')
                 if win.get('resets_at') is not None:
                     bits.append(f'resets={win["resets_at"]}')
                 if bits:

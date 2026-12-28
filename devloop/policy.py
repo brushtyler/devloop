@@ -158,6 +158,11 @@ class ReviewPolicy:
                                                      if len(r) > 6 and r[6] else []),
                                *([{'commands': list(r[7])}] if len(r) > 7 and r[7] else []),
                                *([{'providers': list(r[8])}] if len(r) > 8 and any(r[8])
+                                 else []),
+                               # Its grade scale (ADR 0010, section 5.1, Q10-6) likewise only
+                               # when it has one: turning it on voids the approvals.
+                               *([{'grades': [[*g[:4], [list(f) for f in g[4]]]
+                                              for g in r[9]]}] if len(r) > 9 and r[9]
                                  else [])]
                               for r in self.reviewers]}
         # The reviewer rules of P5-5 (#409) only when on, so that off the version is the one
@@ -290,7 +295,10 @@ def evaluate(policy, *, pr, base, head, changes, labelers, trusted_users, previo
     none when the pool has not enough independent ones; ``profile(key)`` the identity and
     tuple reviewer ``key`` reviews with now. ``zero_events`` are the ``labeled`` and
     ``unlabeled`` events of ``policy.zero_label`` (see ``zero_grant``) and ``refused`` the
-    ``zero_refused`` time of the PR's records; both count only when level 0 is enabled."""
+    ``zero_refused`` time of the PR's records; both count only when level 0 is enabled.
+    ``grade``: the ``reasons`` entry of the work grade of the PR (ADR 0010, Q10-5), or a
+    function of the level that returns it (or None), called before ``select``: the reviewers
+    review with the profile of the grade (Q10-6)."""
     level = max(MIN_LEVEL, policy.default_level)
     reasons = [{'kind': 'default', 'level': level}]
     by = next((who for who in labelers if who in trusted_users), None)
@@ -318,6 +326,8 @@ def evaluate(policy, *, pr, base, head, changes, labelers, trusted_users, previo
                         'outside': outside[:MAX_LISTED_PATHS], 'count': len(outside)})
         if not why:
             level = ZERO_LEVEL
+    if callable(grade):
+        grade = grade(level)
     if grade is not None:
         reasons.append(grade)
     reviewers = list(select(level)) if level else []

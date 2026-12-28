@@ -38,7 +38,7 @@ import functools
 import itertools
 from dataclasses import dataclass
 
-from .config import foreign, key_role, provider_quorum, same_agent
+from .config import foreign, key_role, provider_quorum, same_agent, stands_in
 from .policy import distinct, independent, receipt_of
 from .review import current_round
 
@@ -122,7 +122,10 @@ class ReviewContext:
     - ``profile``: ``profile(key, model)``, the profile of reviewer ``key`` with ``model`` (an
       ``AgentConfig`` of its chain, or None for the configured one), read only when needed;
     - ``stage``: ``CANDIDATE``, ``GROUP`` or ``TURN`` (see above);
-    - ``peers``, ``waiting``: the profiles of the round's other reviewers at ``TURN``."""
+    - ``peers``, ``waiting``: the profiles of the round's other reviewers at ``TURN``;
+    - ``grade``: the work grade of the PR (ADR 0010, Q10-6), '' when not known: a reviewer is
+      checked with the model of that grade of its scale (``AgentConfig.at_grade``), and
+      ``profile`` gives the profile of that grade."""
     level: int
     profile: object
     implementer: tuple = ()
@@ -130,6 +133,7 @@ class ReviewContext:
     stage: str = GROUP
     peers: tuple = ()
     waiting: tuple = ()
+    grade: str = ''
 
 
 def check(cfg, role, choice, context=None):
@@ -203,7 +207,7 @@ def banned_fallback(cfg, model, profile, authors):
     of a provider other than every one of ``authors``, or any fallback when ``authors`` is None
     (a marker does not record who wrote the code). ``check`` applies it to the reviewers; the
     review turn of the findings-only reviewer (#416), outside the quorum, too."""
-    if not (getattr(model, 'fallback_for', '') and cfg.review_policy.fallback_provider_ban):
+    if not (stands_in(model, cfg.agents) and cfg.review_policy.fallback_provider_ban):
         return False
     return authors is None or not foreign(profile(), authors)
 
@@ -245,12 +249,15 @@ def _reviewers(cfg, members, ctx):
             return Verdict(False, ROLE_APP, key, f'`{key}` signs with a role app')
         if ctx.stage == PROJECT:
             continue
-        agent = model or cfg.agent(key)
+        # The model the reviewer runs: at ``TURN`` the turn's, else the one of the grade of the
+        # PR (ADR 0010, Q10-6), the configured one without a scale.
+        agent = model or cfg.agent(key).at_grade(ctx.grade)
         own = functools.partial(profile, i, key, model)
-        fallback = bool(getattr(model, 'fallback_for', ''))
+        # A fallback, or a grade model of another provider (``stands_in``).
+        fallback = stands_in(agent, cfg.agents)
         # With fallback_provider_ban (#410), and with provider_quorum (#409), a fallback model
         # is never of an author's provider; unverifiable authors admit none under the ban.
-        if banned_fallback(cfg, model, own, ctx.authors):
+        if banned_fallback(cfg, agent, own, ctx.authors):
             return Verdict(False, FALLBACK_PROVIDER_BAN, key,
                            f'a fallback of `{key}` is of the provider of an author of the PR, '
                            'or the authors are not known (fallback_provider_ban)')

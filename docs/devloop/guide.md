@@ -1348,9 +1348,12 @@ Q10-5, #1103):
 The grade, its source and its reasons are recorded in the `request` snapshot, the PR marker, the
 policy receipt's `reasons`, the authenticated `fix` and `sync` markers (so the grade acquired on
 a fix or conflict sync is recovered across restarts even without the optional ledger) and the
-ledger turns (`implement`, `review`, `fix`, `sync`). Selecting
-models and efforts per grade (Q10-6) and shifting grades by remaining quota (Q10-7) belong to
-later steps.
+ledger turns (`implement`, `review`, `fix`, `sync`). An agent may declare a scale,
+`[agents.<key>.grades.small]` and `[agents.<key>.grades.large]`, off by default: then the
+implementer works with the model and effort of the grade of the issue, the fixers and the
+reviewers with those of the grade of the PR, and the receipt binds them
+([Model and effort by grade](reference.md#model-and-effort-by-grade), Q10-6, #1104). Shifting
+grades by remaining quota (Q10-7) belongs to a later step.
 
 ### Readiness check before implementation
 
@@ -3613,7 +3616,8 @@ so the phone is never a channel of commands.
   the journal, the warnings of the start), one per interval, never for the supervisor's alert of
   the [cost of the local tests](#cost-of-the-local-tests): the alert stays on the issue as
   before; and, with the backend `mailbox` only, the reminders of the [waits of the
-  operator](#the-waits-of-the-operator) beyond their thresholds.
+  operator](#the-waits-of-the-operator) beyond their thresholds and the [notices of the
+  quota](#the-notices-of-the-quota).
 - **A service down.** A dead process cannot warn: the units of the service
   (`ops/host/devloop.service`, `ops/host/devloop@.service`) have an
   `OnFailure=devloop-failed@<project>.service`, which runs `devloop notify --service-failed
@@ -3800,6 +3804,54 @@ backend `telegram` a reminder is only a line in the log, as without `[notify]`.
   in `operator-waits.json` of the state_dir, so that a restart does not send them again. A list
   of GitHub or a file of the holds that cannot be read leaves its condition as it was: a failed
   read is never taken for the end of a wait.
+
+### The notices of the quota
+
+The [alerts of the quota](reference.md#alerts-of-the-quota) of #1093, near the limit
+(`quota_week`, `quota_short`), exhausted (`quota_exhausted`) or not read (`quota_stale`), go to
+the supervisor on `[run].alert_issue`; a group without quota can stop that supervisor too. So
+the dispatcher also tells them to the control plane in the mailbox (#1097, ADR 0010, section
+4.5), with the contract of the [mailbox channel](#the-mailbox-channel): from the loop itself, so
+with the supervisor stopped and without `[run].alert_issue`, class ordinary, no mention and no
+external channel; with the backend `telegram` each event is a line in the log alone, as without
+`[notify]`.
+
+- **Episodes.** Each kind and group that #1093 alerts opens an episode, told with its
+  activation (a reopening after a resolution of the same kind and group); while its cause
+  lasts, it is told again at each re-arm of #1093 (once per `[quota] window_hours`), under the
+  same key. The thresholds and the re-arm are those of #1093, nothing of its own.
+- **The end, when ascertained.** An episode ends with one resolution only when a reading of the
+  group, taken after the episode began and not older than `max_age_hours`, shows the cause over:
+  the use of the window within its threshold, or simply a recent reading for `quota_stale`; for
+  `quota_exhausted`, no window exhausted and each window the episode saw exhausted (without any,
+  both `five_hour` and `seven_day`) present with an explicit status of available quota. The
+  memory of a group without quota that expires lets a turn try again, but proves nothing; a
+  reading grown old, a window whose reset passed without a new reading, or a partial reading (the
+  window exhausted missing, or with a use or a reset alone) prove nothing either: the episode
+  stays open, without notices. An episode whose activation was never delivered ends without a
+  resolution.
+- **What it says.** The condition is the kind, the episode the group and the time the episode
+  began, and the last line of the envelope, `correlation: quota/<group>`, is the same in every
+  project for the same group, so that the control plane correlates the episodes of one quota
+  across projects. The text has the group, the window, the use, the status, the time of the
+  reading and the reset where available, and the agents of the project in the group; what is
+  stopped (the turns of the group, when exhausted), the action (change the models of the agents
+  of the group, or wait for the reset), who can take it, and whether it ends by itself (the reset
+  of the window, or the end of the memory). Nothing of the account: the readings keep only
+  percentages, statuses and times.
+- **Delivery.** An event counts as delivered once sent in the mailbox, or as a line of the log
+  without it, and stays due until that is recorded, after the send: a failed send, one that the
+  interval of its key holds back, or one that a stop of the dispatcher interrupts before its
+  record is tried again at the next ticks, never lost. The mailbox gives no receipt, so the
+  delivery is at least once: every copy of an event carries the same line `delivery` of the
+  envelope (`<key>@<event>.<n>`, `n` the number of the re-arm), distinct for each re-arm, and
+  the control plane keeps one copy. A record that fails after the send is written again by the
+  same dispatcher without another send; only a stop between the send and its record tells the
+  event again. An episode whose activation may have gone (marked before the send) ends with its
+  resolution, also when the attempts after it fail or are held back. The episodes are in `quota-alerts.json` of the
+  state_dir, beside the alerts of #1093, so that a restart forgets none, and repeats only the
+  event of a stop between its send and its record, with the same `delivery`. A
+  notice stops nothing: the turns that can still run go on, as with the alerts.
 
 ### Vulnerabilities: private advisories
 
@@ -4002,7 +4054,10 @@ parallel), so `devloop follow pr-<N>` looks at all of them and follows the newes
 reviewer's while a review runs, the fixer's while a fix runs. It reads local files only and needs no GitHub access. Ctrl-C
 stops it. Antigravity sessions are not supported. For this reason devloop runs `codex exec`
 without `--ephemeral` (and with `--json`, for the [telemetry](protocol.md#evidence-and-telemetry)): Codex saves the session of every turn in `~/.codex/sessions`, and these
-transcripts stay there after the turn. Claude turns run with `--output-format stream-json
+transcripts stay there after the turn; devloop also reads Codex quota windows from `--json`
+stdout or, when absent there, in read-only mode from the session attributed to that turn (#1092,
+[Codex quota readings](reference.md#codex-quota-readings)), updating `<state_dir>/quota-state.json`.
+Claude turns run with `--output-format stream-json
 --verbose` (#1091, [Claude Code quota readings](reference.md#claude-code-quota-readings)), which
 keeps the session transcripts in `~/.claude/projects` unchanged for `devloop follow` and stores
 the latest quota reading per group in `<state_dir>/quota-state.json`.

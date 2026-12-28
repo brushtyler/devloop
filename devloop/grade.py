@@ -36,8 +36,10 @@ The exceptions of section 5.3 always enforce at least ``normal``, overriding lab
 A PR's grade never goes down between heads: it rises when the diff grows (or a higher label is
 applied) and stays acquired when the diff shrinks, persisted through the PR's policy receipts
 and authenticated ``fix``/``sync`` records (independently of the optional ledger).
-Model/effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) belong to later
-steps.
+The model and effort of each grade come from the agent's scale (``[agents.<key>.grades.*]``,
+``config.AgentConfig.at_grade``, Q10-6): the implementer works at the grade of the issue, the
+fixers and the reviewers at the grade of the PR. Quota-based grade shifting (Q10-7) belongs to a
+later step.
 """
 
 from dataclasses import dataclass

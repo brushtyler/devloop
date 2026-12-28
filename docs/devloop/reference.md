@@ -308,8 +308,9 @@ configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level
 `label` (default `reviews:2`), `sensitive_paths` and `sensitive_path_lists`; changing any of them,
-or the reviewers of the pool (their order, app, kind, model, effort, `review_args` or
-`fallback_models`), changes the policy version, so pending approvals need a new review.
+or the reviewers of the pool (their order, app, kind, model, effort, `review_args`,
+`fallback_models` or, when they have one, their [grade scale](#model-and-effort-by-grade)),
+changes the policy version, so pending approvals need a new review.
 `advisory_reviewer` (empty by default: off) names the agent of the
 [advisory review](guide.md#advisory-review-for-the-operator) of a PR in
 `agent:needs-operator` (#369); it may be the implementer, and an agent that is not configured,
@@ -405,7 +406,10 @@ class, never with its text, which may hold the URL and so the token. The keys de
 `authorization-cap:-:<episode>` and `queue-blocked:-:<episode>` (#1127), the episode being the time it began, their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
-episodes are in `operator-waits.json` of the state_dir; the roles use
+episodes are in `operator-waits.json` of the state_dir, and in the mailbox only (#1097) the
+notices of the quota `<kind>:-:<group>.<since>`, the kind `quota_week`, `quota_short`,
+`quota_exhausted` or `quota_stale` ([alerts of the quota](#alerts-of-the-quota)), whose
+episodes are in `quota-alerts.json`; the roles use
 `<role>:<topic>`; the host `roles-stopped:<project>:<since>` (the watchdog of the roles) and
 `maintenance-expired:<project>:<start>`.
 
@@ -465,6 +469,8 @@ since: <UTC time> | not available
 unblock-action: <the action that unblocks it> | not available
 unblock-by: <who can take it> | not available
 self-unblock: yes[, <when>] | no | not available
+delivery: <key>             (only when the notice has one)
+correlation: <key>          (only when the notice has one)
 
 <text>
 ```
@@ -477,7 +483,13 @@ once per interval. A free message (a key, or none) keeps its text: the condition
 part of its key (`message` without a key), the subject is known only for `alert-issue:<N>`, the
 class is `urgent` for `run-stopped`, `run-refused`, `service-failed`, `sentinel-failed`,
 `roles-stopped`, `maintenance-expired` and `rest-unreadable`, `ordinary` otherwise, and the
-metadata it does not have are `not available`. No name of a line ends with a word of a secret
+metadata it does not have are `not available`. The line `correlation`, the last one, is only in
+a notice that has one: a key the same in every project for the same cause outside them, today
+`quota/<group>` of the [notices of the quota](#alerts-of-the-quota) (#1097), never part of the
+identity. The line `delivery`, before it, is only in a notice that has one: a key the same in
+every copy of one event and distinct at each re-arm of it, today `<key>@<event>.<n>` of the
+notices of the quota, so that a copy told again after a stop between its send and its record is
+recognized and kept once; never part of the identity either. No name of a line ends with a word of a secret
 (key, token, …), which the script would refuse. Telegram keeps the text alone, as before.
 
 `devloop run` writes the backend in the file `notify` of the stream of the events (`mailbox`,
@@ -2881,6 +2893,42 @@ and installs nothing.
   and the check of `check-host.sh` are the step on the host of #1106: until then agy stays
   without a reading.
 
+#### Codex quota readings
+
+devloop collects Codex quota readings from the turns it already runs, without any dedicated turn
+(#1092, ADR 0010, sections 4.2 and 4.4, Q10-3):
+
+- **Sources (stdout first, then session JSONL read-only).** `agents.codex_quota_detail` first
+  checks `codex exec --json` stdout for recognised `rate_limits` events (`event_msg` with
+  `token_count` or `rate_limits`, top-level `token_count` or `rate_limits`, or `rate_limits` on
+  `turn.completed`, ignoring command outputs and model items). If stdout exposes no valid
+  reading, devloop locates in read-only mode (without following symlinks) the single session
+  JSONL under `$AGENT_HOME/.codex/sessions/` (or `$CODEX_HOME/sessions/` when forwarded to the
+  turn; under `TurnUnits`, the helper sets `HOME=$AGENT_HOME` and does not forward `CODEX_HOME`,
+  so devloop reads `$AGENT_HOME/.codex/sessions/`) attributable to that turn
+  (`follow.find_codex_session`), reusing the existing read ACLs of `setup-agent-user.sh`.
+- **Attribution.** When stdout emits `thread.started` with `thread_id`, attribution requires a
+  unique regular session file whose `session_meta` matches both `id == thread_id` and
+  `cwd == workdir` (never falling back to the newest file). Without `thread_id`, attribution
+  requires a unique newly created session file for `workdir` in the turn's time window. Foreign,
+  missing, ambiguous or symlinked sessions are refused.
+- **Fields and windows.** From the last matching `rate_limits` snapshot (`limit_id` absent, null,
+  empty or `"codex"`), devloop reads `primary` and `secondary`, keeping only the available valid
+  fields: `used_percent` (`0..100`), `window_minutes`, `resets_at` (UTC ISO 8601) and optional
+  `status`, plus `read_at` (UTC) and the model's quota group. Well-known durations map to the
+  shared window names (`10080` → `seven_day`, `300` → `five_hour`), while other or absent
+  durations keep their slot name (`primary`, `secondary`). Account and billing fields (`credits`,
+  `plan_type`, paths) are dropped. Missing, malformed or unattributable data never fails a turn,
+  leaves `quota` absent from the turn record and `quota-state.json` unchanged, records the missed
+  reading in `quota-alerts.json` (`codex` is in `quota.READERS`), and logs `absent` or
+  `unattributable` without host paths.
+- **Exhausted reset.** When a Codex turn fails with a CLI quota error (`quota_patterns`) and no
+  `Resets in` in the error text, a window reporting `used_percent >= 100` (or an exhausted
+  `status`) with a future `resets_at` sets the unavailability reset time for its quota group.
+- **Host check.** Comparing `stdout` and the attributed JSONL of an existing ordinary Codex turn
+  after the merge (without running any dedicated turn) is a post-merge host step documented in
+  [ops/host/migrate.md](../../ops/host/migrate.md#lettura-della-quota-di-codex-dai-turni-1092).
+
 #### Alerts of the quota
 
 At each tick the dispatcher compares the latest reading of each quota group
@@ -2899,13 +2947,12 @@ alerts the supervisor before a group runs out:
   whose reset (`resets_at`) has not passed yet. A reading without `used_percent` for a window
   gives no threshold of that window.
 - **The groups expected to have a reading** are only those of the turns of an agent with a
-  reader (`quota.readers`): claude, whose CLI gives one; agy only with `agy_reader` on, whose
-  reader is [offline](#agy-quota-readings) (#1142); codex joins when a reading of its exists
-  (ADR 0010, section 4.2). A group with a reading in `quota-state.json` is one, since only such
-  a reader gives it; with `agy_reader` off, the readings and the waits of the groups of agy
-  (`agy-gemini`, `agy-claude-gpt`) count for nothing, as before #1142, while a group of agy
-  remembered without quota is alerted as before. Each turn of such an agent that ends without
-  a reading records,
+  reader (`quota.readers`): claude and codex, whose CLIs give one (`quota.READERS`); agy only
+  with `agy_reader` on, whose reader is [offline](#agy-quota-readings) (#1142). A group with a
+  reading in `quota-state.json` is one, since only such a reader gives it; with `agy_reader`
+  off, the readings and the waits of the groups of agy (`agy-gemini`, `agy-claude-gpt`) count
+  for nothing, as before #1142, while a group of agy remembered without quota is alerted as
+  before. Each turn of such an agent that ends without a reading records,
   for its group, the time of the first such turn and of the latest, in `quota-alerts.json`.
   Both files survive a restart. The reading is too old when its latest `read_at` is older than
   `max_age_hours`, whether or not a turn of the group ran since, as in an idle night: the
@@ -2925,6 +2972,34 @@ alerts the supervisor before a group runs out:
   degli agent vicina al limite, esaurita o non rilevata" in Italian), for the supervisor, with
   no ping of `[notify]` and no mention of the operator; without `[run].alert_issue` it is only
   in `quota-alerts.json` and in a `WARNING` line of the log.
+- **The mailbox** (#1097, [guide](guide.md#the-notices-of-the-quota)). With `[notify] backend =
+  "mailbox"` the same causes go to the control plane too, from the dispatcher, with or without
+  `[run].alert_issue` and the supervisor: each kind and group the alert makes due opens an
+  episode in `quota-alerts.json` (`episodes`, the resolutions still to tell in `resolutions`,
+  those told in `resolved` for 30 days), its activation told then and at each re-arm of the
+  window, and its resolution once a reading of the group taken after the episode began, not
+  older than `max_age_hours`, shows the cause over (`quota.restored`; for `quota_exhausted`,
+  each window the episode saw exhausted, kept in its `windows`, with an explicit status of
+  available quota). The key is
+  `<kind>:-:<group>.<since>`, the group as it is when it is a part of a key of at most 28
+  characters, else `g` and 12 hexadecimal digits of its SHA-256; the envelope ends with
+  `correlation: quota/<group>`, the same in every project. An event stays due until it is
+  recorded delivered after it went (`quota.Alerts.delivered`): sent, without a channel, or as
+  a line of the log with another backend; one that failed, that the interval held back, or
+  that a stop interrupted before its record is tried again at the next tick, never lost. The
+  mailbox gives no receipt, so the delivery is at least once: each copy of an event carries the
+  same line `delivery: <key>@<event>.<n>`, `n` the number of the re-arm of the episode (0 for
+  its first event and for its resolution), and the control plane keeps one. A send whose record
+  fails is recorded again by the same dispatcher without another send; only a stop before the
+  record sends a copy. Before the send an activation or a reopening is marked
+  (`quota.Alerts.sending`, `tried` of the episode, put back by `quota.Alerts.unsent` as it was
+  before the send when the send fails or the interval of its key holds it back: the mark of an
+  earlier send that may have gone, as after a stop before its record and a restart within the
+  interval, stays), so that an episode whose notice may have gone ends with its resolution; when
+  the mark cannot be written the event is not sent, and tried again. When the mark cannot be
+  cleared after a failed send, a line of the log says so: the event stays due all the same, its
+  next send clears or confirms the mark, and an episode that ends first is told with its
+  resolution.
 - **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
   without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
   that cannot be read counts as empty; one that cannot be written is a line of the log.
@@ -3103,8 +3178,78 @@ Q10-5, #1103; `devloop/grade.py`):
 The grade, its source (`label`, `preflight`, `diff`, `default`; `quota` is reserved for Q10-7)
 and its reasons are recorded in the policy receipt's `reasons` (non-binding), in authenticated
 `fix` and `sync` markers, in ledger `request` and `turn` records, and in the PR marker
-([Work grade records](protocol.md#receipts)). Model and
-effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) are not part of Q10-5.
+([Work grade records](protocol.md#receipts)). The model and effort of each grade are those of
+the agent's scale ([Model and effort by grade](#model-and-effort-by-grade), Q10-6); quota-based
+grade shifting (Q10-7) is not part of either.
+
+### Model and effort by grade
+
+An agent may declare a **scale**: the model and effort it works with at the work grades `small`
+and `large` (ADR 0010, sections 5.1, 5.2, D-A, D-F, Q10-6, #1104; `AgentConfig.at_grade`). It is
+off by default, for every agent: without a scale, and at `normal`, the agent works with its
+configured profile (`model`, `effort`, `fallback_models`), as before. A table abilitates its
+grade, in `devloop/config.toml` or in the local overlay:
+
+```toml
+[agents.agy-reviewer.grades.small]
+model = "gemini-4-hydrogen"
+model_label = "Gemini 4 Hydrogen"
+effort = "high"
+provider = "google"
+# fallback_models = [...]   optional; without, the agent's, less the grade's model
+```
+
+- **Schema.** `model` and `model_label`, required; `effort`, for claude and codex the agent's when
+  omitted; and optionally `provider`, `quota_group` and `fallback_models`, with the schema of the
+  [fallback models](#fallback-models). For agy the model and the effort take the agent's two
+  forms (#763), and the level must be known. `normal` is the agent's own profile, never a table.
+- **Omitted values.** A grade inherits from the agent only `effort` (claude and codex) and
+  `fallback_models` (the agent's, less the grade's model, each with its own `provider` and
+  `quota_group`). An omitted `provider` and `quota_group` are never the agent's, as for a
+  fallback model: the provider is the one the prefix of the grade's model names
+  (`claude-`, `gpt-`, `gemini-`), unknown otherwise (and so, for the rules of the fallbacks,
+  another provider than the configured model's), and the quota group the default one of the
+  CLI and of the grade's model (the quota groups of [Fallback models](#fallback-models)), a group
+  of its own otherwise. So a grade of agy with a Claude model, without `provider`, is of
+  `anthropic` and in `agy-claude-gpt`, even when the agent declares `google` or another group;
+  a key on another account declares its `quota_group` in each grade too. The rules of the
+  reviewers and the memory of the unavailable groups read these values, at the grade.
+- **Checks at startup.** Every model of the scale reasons at `high`, `xhigh` or `max`, as the
+  fallbacks: `small` changes the model, never lowers the effort below `high`; `large` may raise
+  it, also keeping the agent's own model (claude and codex: the same `model` with a higher
+  `effort`; agy: the same name at a higher level). With `review_policy.provider_quorum` or
+  `fallback_provider_ban` every model of the scale declares its `provider`; with
+  `fallback_provider_ban` a model of a reviewer's scale counts as one of its fallbacks, and a
+  model of an implementer's scale as its model. An unknown grade, a `normal` table, an unknown
+  key, a `small` model equal to the agent's own, a `large` model equal to the agent's own without
+  a higher effort, a model listed twice in a grade's chain or an effort below `high` stops
+  devloop. The scale enters the policy version with the model, effort and provider of each grade
+  and of each of its fallbacks.
+- **Independence at startup (D-A).** When a reviewer of the pool, the findings-only reviewer or
+  an agent that may implement has a scale, no model a reviewer may review with, at any grade,
+  has the name of a model an agent that may implement may write with, at any grade: such a pair,
+  as `claude-implementer` with Sonnet at `small` and `claude-reviewer` with Sonnet, stops devloop
+  (`… is a model of 'claude-reviewer', which reviews, and of 'claude-implementer', which may
+  implement`). A grade's model counts as a model of the scale also when it is one of the agent's
+  fallbacks, since at that grade it is the one that runs; it keeps its place only when it is the
+  agent's own model (`large` raising the effort) or, as a grade's fallback, one of the agent's
+  fallbacks. Pairs of configured models without a scale are checked per PR, as before.
+- **Who works at which grade (D-F (b)).** The implementer at the grade of the issue, the fixers
+  (fixes of a round and fixes a trusted user asks for) and the reviewers at the grade of the PR,
+  as [Work grade](#work-grade) computes them: its section 5.3 exceptions keep `small`, and so the
+  lighter model, away from every PR at review level 2, with security implications, on
+  operator-only paths or on the trust policy. Conflict syncs and the other turns keep the
+  configured profile. The model of a grade runs with its own chain of fallbacks.
+- **Independence and quorum at runtime (D-A).** The selection of the reviewers and every model a
+  review turn runs are checked (`choice.check`) with the profiles of the grade of the PR; the
+  authors of a PR include every model of the implementer in effect at every grade of its scale;
+  a grade model of a provider other than the reviewer's configured model is a fallback for the
+  rules of the fallbacks ([No fallback on the authors' provider](#no-fallback-on-the-authors-provider)).
+- **Traceability and approvals.** The profile of the grade is the one recorded in the turn, in the
+  PR marker, in the `fix` and review records and in the receipt's `profiles`: a rise of the grade
+  that changes a reviewer's model or effort voids its approvals. The scale of a reviewer of the
+  pool enters the policy version only when it has one: turning it on voids the approvals of the
+  open PRs, so it is turned on when no PR is close to the merge.
 
 ### Explicit operator merge reservations
 
