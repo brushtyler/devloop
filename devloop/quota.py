@@ -44,6 +44,12 @@ each re-arm), and the reader keeps one. ``Alerts.sending`` marks an activation o
 before its send, so that an episode whose notice may have gone ends with its resolution, and
 ``Alerts.unsent`` puts the mark back as it was before the send when the send failed or was held
 back: the mark of an earlier send that may have gone stays.
+
+The same readings shift the work grade (ADR 0010, section 5.4, D-D, D-H, Q10-7, ``low_week``):
+a group whose weekly window (``seven_day``) has less than ``shift_percent`` left, with its reset
+more than ``SHIFT_RESET_HOURS`` away, on a reading not older than ``max_age_hours``, lets the
+agents of that group with a ``small`` grade in their scale work a ``normal`` job at ``small``
+(``grade.agent_grade``). Without such a reading nothing shifts.
 """
 
 import fcntl
@@ -365,7 +371,12 @@ THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', '
 # when it has one.
 READERS = frozenset({'claude', 'codex'})
 # The keys of ``[quota]`` (``Thresholds``).
-KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours')
+KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours', 'shift_percent')
+# The weekly window a shift of the grade reads (ADR 0010, section 5.4), and how far its reset
+# must be: within a day of the reset the quota left is enough, and sparing it serves nothing
+# (D-D).
+SHIFT_WINDOW = 'seven_day'
+SHIFT_RESET_HOURS = 24
 # The events of an episode told in the mailbox (#1097): those of ``notify.EVENTS``, which this
 # module cannot import (``notify`` imports ``config``, which imports this module).
 ACTIVATION, REOPENING, RESOLUTION = 'activation', 'reopening', 'resolution'
@@ -380,11 +391,39 @@ class Thresholds:
     ``short_percent``: the same for the five-hour window (``five_hour``), ``quota_short``; both
     at most 100. ``window_hours``: how long an alert of a kind and a group silences the next
     ones of the same kind and group. ``max_age_hours``: how old a reading may be before
-    ``quota_stale``, and before it no longer counts for the thresholds."""
+    ``quota_stale``, and before it no longer counts for the thresholds. ``shift_percent``: the
+    share of the weekly window left, at most 100, below which a ``normal`` job of an agent of the
+    group with a scale works at ``small`` (ADR 0010, section 5.4, D-D, ``low_week``)."""
     week_percent: float = 80
     short_percent: float = 90
     window_hours: float = 24
     max_age_hours: float = 2
+    shift_percent: float = 30
+
+
+def low_week(reading, thresholds, now):
+    """The detail of the weekly window of ``reading`` (``Store.get`` of a group) when it shifts
+    the work grade (ADR 0010, section 5.4, D-D, D-H): read not later than ``now`` and not older
+    than ``max_age_hours``, with ``used_percent`` and ``resets_at``, less than ``shift_percent``
+    left and the reset more than ``SHIFT_RESET_HOURS`` after ``now``. None otherwise: a reading
+    absent, too old, partial or invalid never shifts anything. The detail: ``{window,
+    used_percent, left_percent, resets_at, read_at, threshold}``."""
+    if not isinstance(reading, dict) or not isinstance(reading.get('windows'), dict):
+        return None
+    read = parse_iso(reading.get('read_at'))
+    if read is None or read > now or now - read > thresholds.max_age_hours * 3600:
+        return None
+    win = reading['windows'].get(SHIFT_WINDOW)
+    used = _finite_float(win.get('used_percent')) if isinstance(win, dict) else None
+    resets = parse_iso(win.get('resets_at')) if isinstance(win, dict) else None
+    if used is None or resets is None or resets - now <= SHIFT_RESET_HOURS * 3600:
+        return None
+    left = round(100 - used, 2)
+    if left >= thresholds.shift_percent:
+        return None
+    return {'window': SHIFT_WINDOW, 'used_percent': used, 'left_percent': left,
+            'resets_at': win['resets_at'], 'read_at': reading['read_at'],
+            'threshold': thresholds.shift_percent}
 
 
 def _window_view(name, win):

@@ -42,7 +42,7 @@ from .generated import generated_record, render_generated
 from .github import (FAILED_CONCLUSIONS, GitHubError, GitHubUncertain, LogUnreadable,
                      artifact_quota_hit, artifact_quota_refused, infrastructure_reason,
                      job_id)
-from .grade import conflict_text, receipt_grade
+from .grade import agent_record, conflict_text
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .journal import JournalError, pick_ci_log_wait
 from .hoststep import format_step, render_step
@@ -875,13 +875,15 @@ class ActionsMixin:
             self.log(f'  implementer {key} ({why})')
         # ADR 0010, Q10-5 (#1103): work grade of the issue at takeover (label, preflight or
         # default, with section 5.3 exceptions). Incompatible grade labels escalate as
-        # ``configuration`` before taking over.
-        grade_decision = self._issue_grade(issue, readiness)
+        # ``configuration`` before taking over. The grade assigned to the implementer: ``small``
+        # with the source ``quota`` when the quota of its group shifts a ``normal`` issue (ADR
+        # 0010, section 5.4, Q10-7).
+        grade_decision = self._issue_grade(issue, readiness, implementer=key)
         if grade_decision.conflict:
             return self._escalate(
                 number, conflict_text(grade_decision.conflict, pr=False, language=cfg.language),
                 remove=[lb.ready], cls='configuration')
-        grade_record = grade_decision.to_record()
+        grade_record = agent_record(grade_decision.to_record(), agent)
         if self.ledger is not None:
             # The request as the implementer gets it, at the takeover (#133): not necessarily
             # the text at the time of the label.
@@ -2167,7 +2169,8 @@ class ActionsMixin:
                                           'review', copy, label, admitted(key),
                                           where=(pr.number, 'review', round_no),
                                           instructions=BaseInstructions(),
-                                          grade=receipt_grade(receipt), **extra, **visual_)
+                                          grade=agent_record(grade, cfg.agent(key)),
+                                          **extra, **visual_)
 
                     label = f'pr-{pr.number}-review'
                     if comparison is None:
@@ -2497,7 +2500,7 @@ class ActionsMixin:
         result, failure, used, tested, local = self._write_turn(
             self._fixer(agent, grade_record), prompt, 'fix', path,
             f'pr-{pr.number}-fix-r{latest["round"]}', where=where, base_check=True, instructions=True, **({'visual': visual} if visual else {}),
-            grade=grade_record)
+            grade=agent_record(grade_record, agent))
         self._publish_fix(pr, agent, name, path, (result, failure, used, tested, local),
                           since=start, round_no=latest['round'], remove=[lb.changes],
                           merged=merged, conclave=decision, where=where, grade=grade_record)
@@ -2505,9 +2508,10 @@ class ActionsMixin:
     @staticmethod
     def _fixer(agent, grade_record):
         """The configuration the fixer ``agent`` works with on a PR whose grade record is
-        ``grade_record`` (ADR 0010, section 5.2, Q10-6): the profile of that grade of its scale;
-        the configured one without a record (incompatible grade labels) or without a scale."""
-        return agent.at_grade(grade_record['grade']) if grade_record else agent
+        ``grade_record`` (ADR 0010, section 5.2, Q10-6): the profile of that grade of its scale,
+        ``small`` when the quota of its group shifts a ``normal`` PR (section 5.4, Q10-7); the
+        configured one without a record (incompatible grade labels) or without a scale."""
+        return agent.at_grade(grade_record) if grade_record else agent
 
     def _pr_conditional(self, pr, issue, path, step, remove):
         """The selection of the conditional instructions of the turn of ``step`` on ``pr``
@@ -2978,7 +2982,8 @@ class ActionsMixin:
         turn = self._write_turn(self._fixer(agent, grade_record), prompt, 'fix', path,
                                 f'pr-{pr.number}-fix-request',
                                 where=where, base_check=True, instructions=True,
-                                **({'visual': visual} if visual else {}), grade=grade_record)
+                                **({'visual': visual} if visual else {}),
+                                grade=agent_record(grade_record, agent))
         self._publish_fix(pr, agent, name, path, turn, since=start, round_no=round_no,
                           remove=remove, extra={'requests': requests, 'from': pr.head_sha},
                           merged=merged, conclave=decision, where=where, grade=grade_record)

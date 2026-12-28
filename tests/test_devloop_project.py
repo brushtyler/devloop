@@ -199,7 +199,8 @@ class SchemaTests(FilesCase):
             'test_cost', 'quota', 'playwright', 'integrity'})
         # #1093: the thresholds of the alerts of the quota, a fact the overlay may replace.
         self.assertEqual(config.PROJECT_KEYS['quota'], dict.fromkeys(
-            ('week_percent', 'short_percent', 'window_hours', 'max_age_hours')))
+            ('week_percent', 'short_percent', 'window_hours', 'max_age_hours',
+             'shift_percent')))
         # #1065: the browsers of Playwright of the agent user, a fact the overlay may replace.
         self.assertEqual(config.PROJECT_KEYS['playwright'], {'browsers': None})
         self.assertEqual(config.OVERLAY_KEYS['playwright'], config.PROJECT_KEYS['playwright'])

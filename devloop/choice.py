@@ -123,9 +123,10 @@ class ReviewContext:
       ``AgentConfig`` of its chain, or None for the configured one), read only when needed;
     - ``stage``: ``CANDIDATE``, ``GROUP`` or ``TURN`` (see above);
     - ``peers``, ``waiting``: the profiles of the round's other reviewers at ``TURN``;
-    - ``grade``: the work grade of the PR (ADR 0010, Q10-6), '' when not known: a reviewer is
-      checked with the model of that grade of its scale (``AgentConfig.at_grade``), and
-      ``profile`` gives the profile of that grade."""
+    - ``grade``: the work grade of the PR (ADR 0010, Q10-6), its name or its record, '' when not
+      known: a reviewer is checked with the model of that grade of its scale
+      (``AgentConfig.at_grade``; with a record, ``small`` when the quota of its group shifts it,
+      section 5.4, Q10-7), and ``profile`` gives the profile of that grade."""
     level: int
     profile: object
     implementer: tuple = ()
