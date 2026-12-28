@@ -52,6 +52,7 @@ from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, quota_group_of, same_agent
+from .quota import counts as quota_counts
 from .quota import low_week
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
@@ -872,13 +873,16 @@ class MergeMixin:
         for the quota group of each agent of ``keys`` (every configured one with None) with a
         ``small`` grade in its scale, its latest reading in ``self.quota_state`` when
         ``quota.low_week`` finds its weekly window low; ``[]`` without the state of the
-        readings. Only agents with a scale: the others work at ``normal`` whatever the quota."""
+        readings. Only agents with a scale: the others work at ``normal`` whatever the quota;
+        and only the groups whose readings count (``quota.counts``: those of agy only with
+        ``[quota] agy_reader`` on)."""
         if self.quota_state is None:
             return []
         agents = [self.cfg.agents[k] for k in (self.cfg.agents if keys is None else keys)
                   if k in self.cfg.agents]
         groups = sorted({quota_group_of(a) for a in agents
-                         if any(g == 'small' for g, _ in a.grades)} - {''})
+                         if any(g == 'small' for g, _ in a.grades) and quota_counts(
+                             quota_group_of(a), self.cfg.quota)} - {''})
         now = self.clock()
         shifts = []
         for group in groups:

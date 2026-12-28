@@ -376,7 +376,7 @@ THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', '
 READERS = frozenset({'claude', 'codex'})
 # The quota groups of agy (ADR 0010, section 3.1) that the offline reader of its ``/usage``
 # records (``ops/host/agy-usage.py``, #1142): with ``agy_reader`` off, neither their readings
-# nor their waits count (``findings``).
+# nor their waits count (``counts``), for the alerts or for the shift of the grade.
 AGY_GROUPS = ('agy-gemini', 'agy-claude-gpt')
 # The keys of ``[quota]`` (``Thresholds``): the thresholds, numbers above 0, and the option.
 KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours', 'shift_percent')
@@ -417,6 +417,13 @@ def readers(thresholds):
     """The agent kinds whose quota groups are expected to have a reading: ``READERS``, and agy
     with ``agy_reader`` on."""
     return READERS | {'agy'} if thresholds.agy_reader else READERS
+
+
+def counts(group, thresholds):
+    """Whether the readings and the waits of the quota group ``group`` count, for the alerts
+    (``findings``) and for the shift of the grade (``low_week``): always, but for the groups of
+    agy (``AGY_GROUPS``) with ``agy_reader`` off (#1142)."""
+    return thresholds.agy_reader or group not in AGY_GROUPS
 
 
 def low_week(reading, thresholds, now):
@@ -471,9 +478,8 @@ def findings(readings, exhausted, expected, thresholds, now):
     there is one. With ``agy_reader`` off, the readings and the waits of ``AGY_GROUPS`` do not
     count: agy has no reader yet."""
     found = {}
-    if not thresholds.agy_reader:
-        readings = {g: r for g, r in readings.items() if g not in AGY_GROUPS}
-        expected = {g: w for g, w in expected.items() if g not in AGY_GROUPS}
+    readings = {g: r for g, r in readings.items() if counts(g, thresholds)}
+    expected = {g: w for g, w in expected.items() if counts(g, thresholds)}
     max_age = thresholds.max_age_hours * 3600
     for group, reading in sorted(readings.items()):
         read = parse_iso(reading.get('read_at'))

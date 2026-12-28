@@ -22,7 +22,7 @@ import time
 import unittest
 from pathlib import Path
 
-from devloop import config, quota, unavailability
+from devloop import config, grade, quota, unavailability
 from devloop.config import RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.quota import AGY_GROUPS, Alerts, Store, Thresholds, findings
@@ -30,6 +30,7 @@ from helpers import devloop_project
 from helpers.ops import OPS, ROOT
 from test_devloop import CFG, FakeRunner, FakeWS
 from test_devloop_fallback_memory import Clock
+from test_devloop_grade_scale import lite, with_scale
 from test_devloop_ledger import LedgerGH
 
 SCRIPT = OPS / 'host/agy-usage.py'
@@ -541,6 +542,37 @@ class DispatcherTests(unittest.TestCase):
         d._watch_quota()
         (body,) = self.published()
         self.assertIn(f'`quota_stale`, lettura troppo vecchia: gruppo `{group}`', body)
+
+    def test_a_fresh_reading_of_the_reader_shifts_the_grade_only_with_the_option_on(self):
+        # agy with a valid scale, and a fresh reading of the reader with 5% of its week left.
+        base = config.parse_config(CFG_DATA)
+        agent = base.agent('agy')
+        small = lite(agent, 'lite')
+        group = config.quota_group_of(agent)
+        low = reader.parse(screen_with('72% remaining', '5% remaining'), NOW)[group]
+        changed, numstat = [{'path': 'x.py', 'links': []}], [('x.py', 100, 0)]
+        for on in (False, True):
+            with self.subTest(agy_reader=on):
+                cfg = with_scale(dataclasses.replace(base, quota=Thresholds(agy_reader=on)),
+                                 'agy', small=small)
+                self.make(cfg.quota)
+                self.store.record(group, low)
+                d = Dispatcher(cfg, self.gh, FakeWS(), FakeRunner(), log=lambda line: None,
+                               quota_state=self.store, clock=self.clock)
+                shifts = d._quota_shifts(['agy'])
+                record = grade.pr_grade(changes=changed, numstat=numstat,
+                                        quota=shifts).to_record()
+                self.assertEqual(record['grade'], 'normal')
+                scaled = cfg.agent('agy')
+                if on:
+                    self.assertEqual([r['group'] for r in shifts], [group])
+                    self.assertEqual(grade.agent_grade(record, scaled), 'small')
+                    self.assertEqual(scaled.at_grade(record).model, small.model)
+                else:
+                    # Off: the behaviour of today, the configured profile at normal.
+                    self.assertEqual(shifts, [])
+                    self.assertEqual(grade.agent_grade(record, scaled), 'normal')
+                    self.assertIs(scaled.at_grade(record), scaled)
 
 
 if __name__ == '__main__':

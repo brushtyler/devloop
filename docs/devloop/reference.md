@@ -2896,9 +2896,11 @@ and installs nothing.
   groups are recorded; with 2 for a wrong argument.
 - **Use by devloop.** Only with `[quota] agy_reader = true` ([below](#alerts-of-the-quota)),
   off by default: the turns of agy then expect a reading of their group, and a reading counts
-  for the thresholds only within `max_age_hours`, as any other; past it, `quota_stale`. Off,
-  devloop behaves as before (D-C, option (a)): agy has no reading, and its quota acts only
-  through the memory of the quota groups. The onboarding of the interactive session, the timer
+  for the thresholds and for the shift of the grade only within `max_age_hours`, as any other;
+  past it, `quota_stale`. Off, devloop behaves as before (D-C, option (a)): agy has no reading,
+  a reading of its groups in `quota-state.json` neither alerts nor shifts the grade of an agent
+  with a scale (`quota.counts`), and its quota acts only through the memory of the quota
+  groups. The onboarding of the interactive session, the timer
   and the check of `check-host.sh` are the step on the host of #1106: until then agy stays
   without a reading.
 
