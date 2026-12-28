@@ -3843,7 +3843,7 @@ external channel; with the backend `telegram` each event is a line in the log al
   the control plane keeps one copy. A record that fails after the send is written again by the
   same dispatcher without another send; only a stop between the send and its record tells the
   event again. An episode whose activation may have gone (marked before the send) ends with its
-  resolution. The episodes are in `quota-alerts.json` of the
+  resolution, also when the attempts after it fail or are held back. The episodes are in `quota-alerts.json` of the
   state_dir, beside the alerts of #1093, so that a restart forgets none, and repeats only the
   event of a stop between its send and its record, with the same `delivery`. A
   notice stops nothing: the turns that can still run go on, as with the alerts.

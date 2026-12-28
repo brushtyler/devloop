@@ -39,7 +39,8 @@ the delivery is at least once: a copy told again after a stop that came between 
 record carries the same ``delivery`` line of the envelope (``<key>@<event>.<seq>``, distinct at
 each re-arm), and the reader keeps one. ``Alerts.sending`` marks an activation or a reopening
 before its send, so that an episode whose notice may have gone ends with its resolution, and
-``Alerts.unsent`` clears the mark when the send failed.
+``Alerts.unsent`` puts the mark back as it was before the send when the send failed or was held
+back: the mark of an earlier send that may have gone stays.
 """
 
 import fcntl
@@ -660,24 +661,31 @@ class Alerts(_LockedState):
     def sending(self, event):
         """Mark ``event`` (one of ``notices``), before its send, as an activation or a
         reopening whose notice may go: its episode then ends with a resolution also when the
-        dispatcher stops before ``delivered``. Nothing for a resolution. ``OSError`` when the
-        file cannot be written: the caller does not send it, and tries again."""
-        self._mark(event, True)
+        dispatcher stops before ``delivered``. Returns whether the mark was already there: an
+        earlier send of the episode that may have gone (a stop after it and before its record),
+        for ``unsent``. Nothing for a resolution (False). ``OSError`` when the file cannot be
+        written: the caller does not send it, and tries again."""
+        return self._mark(event, True)
 
-    def unsent(self, event):
-        """Clear the mark of ``sending`` of ``event`` whose send failed: it stays due, tried
-        again at the next tick, and an episode never told ends without a resolution.
-        ``OSError`` when the file cannot be written: the mark stays, and at worst the episode
-        ends with the resolution of an activation that did not go."""
-        self._mark(event, False)
+    def unsent(self, event, earlier):
+        """Put back the mark of ``sending`` of ``event`` whose send failed or was held back as
+        it was before it (``earlier``, what ``sending`` returned): it stays due, tried again at
+        the next tick. An episode never told ends without a resolution; one whose earlier send
+        may have gone keeps its mark, and ends with its resolution also when the attempts after
+        it do not go (#1097, R4-1). ``OSError`` when the file cannot be written: the mark stays,
+        and at worst the episode ends with the resolution of an activation that did not go."""
+        self._mark(event, earlier)
 
     def _mark(self, event, tried):
+        """Set ``tried`` on the open episode of ``event``: whether it was set before."""
         if event['event'] == RESOLUTION:
-            return
+            return False
         with self._locked() as data:
             episode = self._episode(data, event)
-            if episode is not None:
-                episode['tried'] = tried
+            if episode is None:
+                return False
+            before, episode['tried'] = episode.get('tried', False), tried
+            return before
 
     def delivered(self, event):
         """Record ``event`` (one of ``notices``) delivered, **after** its send: a resolution is

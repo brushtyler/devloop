@@ -572,18 +572,18 @@ class EpisodeTests(unittest.TestCase):
         # #1097, R2-1: marked before the send, never given up before it is recorded delivered.
         self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
         (event,) = self.alerts.notices()
-        self.alerts.sending(event)
+        self.assertFalse(self.alerts.sending(event))
         self.assertEqual(Alerts(self.state, clock=self.clock).notices(), [event])
-        self.alerts.unsent(event)
+        self.alerts.unsent(event, False)
         self.assertEqual(self.alerts.notices(), [event])
-        self.alerts.sending(event)
+        self.assertFalse(self.alerts.sending(event))
         self.alerts.delivered(event)
         self.assertEqual(self.alerts.notices(), [])
         self.clock.now += 60
         self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
         (resolution,) = self.alerts.notices()
-        self.alerts.sending(resolution)
-        self.alerts.unsent(resolution)
+        self.assertFalse(self.alerts.sending(resolution))
+        self.alerts.unsent(resolution, False)
         self.assertEqual(self.alerts.notices(), [resolution])
         self.alerts.delivered(resolution)
         self.alerts.delivered(resolution)  # recorded twice: still one
@@ -612,6 +612,20 @@ class EpisodeTests(unittest.TestCase):
         self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
         self.assertEqual([(e['item'], e['event']) for e in self.alerts.notices()],
                          [('quota_week:claude', 'resolution')])
+
+    def test_a_failed_attempt_keeps_the_mark_of_an_earlier_send(self):
+        # #1097, R4-1: the first send may have gone (a stop before its record); the attempt after
+        # it fails, and puts the mark back as it was: the episode still ends with a resolution.
+        self.alerts.check({'claude': reading(seven=85)}, [], Thresholds())
+        (event,) = self.alerts.notices()
+        self.assertFalse(self.alerts.sending(event))
+        earlier = self.alerts.sending(event)  # the attempt after the stop
+        self.assertTrue(earlier)
+        self.alerts.unsent(event, earlier)
+        self.clock.now += 60
+        self.alerts.check({'claude': reading(at=self.clock.now, seven=10)}, [], Thresholds())
+        self.assertEqual([(e['item'], e['event'], e['since']) for e in self.alerts.notices()],
+                         [('quota_week:claude', 'resolution', NOW)])
 
     def test_a_missing_reading_ends_with_a_fresh_one(self):
         self.alerts.expect('claude')
@@ -845,6 +859,32 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         self.assertEqual([envelope_fields(text)['event'] for text in Box.sent],
                          ['activation', 'resolution'])
         self.assertEqual(self.quota_alerts.notices(), [])
+
+    def test_a_held_back_attempt_keeps_the_uncertain_send_before_it(self):
+        # #1097, R4-1: a send gone, a stop before its record, a restart within the interval of
+        # the notifier (the attempt held back), then the quota back before the send again.
+        d = self.make()
+        self.store.record('claude', reading(seven=85))
+        with mock.patch.object(Alerts, 'delivered', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                d._watch_quota()
+        self.assertEqual(len(Box.sent), 1)
+        self.clock.now += 60
+        self.make()._watch_quota()
+        self.assertEqual(len(Box.sent), 1)  # held back by the interval of its key
+        self.assertTrue([line for line in self.logs if 'not delivered, tried again' in line])
+        self.clock.now += 60
+        self.store.record('claude', reading(at=self.clock.now, seven=10))
+        self.make()._watch_quota()
+        self.assertEqual([envelope_fields(text)['event'] for text in Box.sent],
+                         ['activation', 'resolution'])
+        (activation, resolution) = (envelope_fields(text) for text in Box.sent)
+        self.assertEqual(activation['delivery'], f'quota_week:-:claude.{NOW}@activation.0')
+        self.assertEqual(resolution['notice'], activation['notice'])
+        self.assertEqual(self.quota_alerts.notices(), [])
+        self.clock.now += 901
+        self.make()._watch_quota()
+        self.assertEqual(len(Box.sent), 2)
 
     def test_a_failed_resolution_whose_mark_cannot_be_cleared_is_not_lost(self):
         # #1097, R2-1: the send of the resolution fails, the state cannot be written after it,

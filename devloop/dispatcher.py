@@ -4801,8 +4801,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         re-arm), and the control plane keeps one. A send whose record fails is remembered by
         this dispatcher (``_quota_sent``), which records it again without sending it again.
         Before the send the event is marked (``quota.Alerts.sending``), so that an episode whose
-        activation may have gone ends with its resolution; when the mark cannot be written the
-        event is not sent, and tried again. Never raises."""
+        activation may have gone ends with its resolution, also when the attempts after it fail
+        or are held back; when the mark cannot be written the event is not sent, and tried
+        again. Never raises."""
         if self.quota_alerts is None:
             return
         t = TEXTS.texts(self.cfg.language)
@@ -4831,11 +4832,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
     def _send_quota(self, event, notice, text, what):
         """Send the notice of ``event`` (``_notify_quota``), marked before it goes: whether it
-        went (``notify.tell``). Not sent when the mark cannot be written; a failed send clears
-        the mark, and stays due. When the mark cannot be cleared either, the log says so: the
+        went (``notify.tell``). Not sent when the mark cannot be written; a send failed or held
+        back puts the mark back as it was before it (``quota.Alerts.unsent``), and stays due: the
+        mark of an earlier send that may have gone stays, so that the episode still ends with its
+        resolution (#1097, R4-1). When the mark cannot be put back either, the log says so: the
         event stays due all the same, and its next send clears or confirms the mark."""
         try:
-            self.quota_alerts.sending(event)
+            earlier = self.quota_alerts.sending(event)
         except OSError as exc:
             self.log(f'{what}: not marked in the state_dir ({type(exc).__name__}): not sent, '
                      'tried again at the next tick')
@@ -4846,7 +4849,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if tell(self.notifier, text, notice, self.log, what):
             return True
         try:
-            self.quota_alerts.unsent(event)
+            self.quota_alerts.unsent(event, earlier)
         except OSError as exc:
             # The event stays due all the same; the mark stays until the next send of it
             # clears or confirms it, and an episode that ends before then is resolved.

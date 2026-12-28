@@ -2899,8 +2899,10 @@ alerts the supervisor before a group runs out:
   its first event and for its resolution), and the control plane keeps one. A send whose record
   fails is recorded again by the same dispatcher without another send; only a stop before the
   record sends a copy. Before the send an activation or a reopening is marked
-  (`quota.Alerts.sending`, `tried` of the episode, cleared by `quota.Alerts.unsent` when the
-  send fails), so that an episode whose notice may have gone ends with its resolution; when
+  (`quota.Alerts.sending`, `tried` of the episode, put back by `quota.Alerts.unsent` as it was
+  before the send when the send fails or the interval of its key holds it back: the mark of an
+  earlier send that may have gone, as after a stop before its record and a restart within the
+  interval, stays), so that an episode whose notice may have gone ends with its resolution; when
   the mark cannot be written the event is not sent, and tried again. When the mark cannot be
   cleared after a failed send, a line of the log says so: the event stays due all the same, its
   next send clears or confirms the mark, and an episode that ends first is told with its
