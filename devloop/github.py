@@ -64,6 +64,10 @@ FAILED_CONCLUSIONS = frozenset({'failure', 'timed_out', 'cancelled', 'action_req
                                 'startup_failure', 'stale'})
 _FAILED_CONCLUSIONS = FAILED_CONCLUSIONS
 _FAILED_STATUSES = {'failure', 'error'}
+# The refusal of the artifact service of GitHub Actions when the storage quota of the account is
+# hit (#1146), as the runner logs it in the failed upload step: an error annotation.
+ARTIFACT_QUOTA = 'Failed to CreateArtifact: Artifact storage quota has been hit'
+_ERROR_ANNOTATION = '##[error]'
 # What `gh` reports for an issue or PR that does not exist (deleted, transferred): GraphQL for
 # `gh pr view` and `gh issue view`, the HTTP status for `gh api`.
 _NOT_FOUND = re.compile(r'Could not resolve to an? (?:PullRequest|issue)\b|\(HTTP (?:404|410)\)')
@@ -1198,14 +1202,43 @@ def _step_ran(step):
             and step.get('conclusion') != 'skipped')
 
 
-def infrastructure_reason(conclusion, job):
+def artifact_quota_hit(lines):
+    """Whether ``lines``, the lines of the failed step of a job (``failed_step_lines``), are
+    the refusal of the artifact service of GitHub Actions, its storage quota hit (#1146): they
+    have an error annotation of the runner (``##[error]``), and every one of them is that
+    refusal (``ARTIFACT_QUOTA``). The phrase in another line, such as the output of a test, is
+    not; a step that fails for its own command too ends with an error of its own
+    (``Process completed with exit code 1.``), so neither is that step."""
+    errors = _error_annotations(lines)
+    return bool(errors) and all(error.startswith(ARTIFACT_QUOTA) for error in errors)
+
+
+def artifact_quota_refused(lines):
+    """Whether one of the error annotations of ``lines`` is the refusal of the artifact service
+    (``artifact_quota_hit``), whatever the other ones say: a re-run of that job would meet the
+    same quota (#1146)."""
+    return any(error.startswith(ARTIFACT_QUOTA) for error in _error_annotations(lines))
+
+
+def _error_annotations(lines):
+    """The texts of the error annotations of the runner (``##[error]``) among ``lines``."""
+    return [line.strip()[len(_ERROR_ANNOTATION):] for line in lines or ()
+            if isinstance(line, str) and line.strip().startswith(_ERROR_ANNOTATION)]
+
+
+def infrastructure_reason(conclusion, job, lines=None):
     """Why a failed check of conclusion ``conclusion`` failed for the infrastructure and not for
     the code (#879, the operator's decision on the issue): ``startup_failure``, its conclusion;
     ``no_steps``, a completed job that ran no step; ``no_runner``, a completed job that had no
     runner. ``job``: the GitHub Actions job of the check as ``GitHub.job_details`` reads it, or
     None when it was not read. None when nothing establishes it: a job not read, not completed,
     or that ran a step on a runner. A ``cancelled`` job counts only with one of these
-    conditions, as any other."""
+    conditions, as any other.
+
+    With ``lines``, the lines of the failed step of the job (``failed_step_lines``), also
+    ``artifact_quota`` (#1146): a job whose steps ran, with a single failed step, whose lines
+    are the refusal of the artifact service (``artifact_quota_hit``). Two failed steps, such as
+    a red test and the upload after it, are not."""
     if conclusion == 'startup_failure':
         return 'startup_failure'
     if not isinstance(job, dict) or job.get('status') != 'completed':
@@ -1216,6 +1249,11 @@ def infrastructure_reason(conclusion, job):
     if ('runner_id' in job and 'runner_name' in job and not job.get('runner_id')
             and not job.get('runner_name')):
         return 'no_runner'
+    if (lines and isinstance(steps, list)
+            and sum(1 for step in steps if isinstance(step, dict)
+                    and step.get('conclusion') in _FAILED_CONCLUSIONS) == 1
+            and artifact_quota_hit(lines)):
+        return 'artifact_quota'
     return None
 
 

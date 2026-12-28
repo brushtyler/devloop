@@ -5982,15 +5982,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         supervisor granted. To the supervisor as ``round_grantable`` when it may grant the next
         round (#405, ``_round_grant``), otherwise to the operator as ``round_limit``, with why
         the delegation does not apply when it is on. A head whose CI failed for the
-        infrastructure (#879) needs no round: it escalates ``ci_infrastructure`` instead."""
+        infrastructure (#879), or once its steps ran for the artifact quota (#1146), needs no
+        round: it escalates ``ci_infrastructure`` instead."""
         lb = self.cfg.labels
         if pr.checks == 'fail':
             if self.gh.pr_head(pr.number) != pr.head_sha:
                 self.log('  head moved since the snapshot; retrying next tick')
                 return
-            infrastructure = self._ci_infrastructure(self.gh.check_details(pr.head_sha))
+            details = self.gh.check_details(pr.head_sha)
+            infrastructure = (self._ci_infrastructure(details)
+                              or self._ci_artifact_quota(details, self._ci_jobs(details)))
             if infrastructure is not None:
-                return self._escalate_ci_infrastructure(pr, infrastructure)
+                return self._escalate_ci_infrastructure(pr, infrastructure, details)
         limit = self.cfg.max_review_rounds + pr.granted_rounds
         route, why = self._round_grant(pr, pr.reviews)
         t = TEXTS.texts(self.cfg.language)
