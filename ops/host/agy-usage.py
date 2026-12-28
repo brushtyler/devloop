@@ -8,12 +8,14 @@ script:
 
 - apre agy (``--agy``, default ``agy``) in un terminale virtuale (uno pseudo-terminale di
   ``ROWS`` x ``COLS``, disegnato da ``Screen``), aspetta che lo schermo si fermi, controlla che
-  la riga dell'input (la sola che comincia con l'indicatore del prompt, ``PROMPT``) sia vuota,
-  scrive ``/usage``, controlla che quella riga mostri solo ``/usage`` e lo manda con Invio:
-  nessun altro tasto, quindi nessun prompt al modello; un input già scritto, o non
-  riconosciuto, ferma la lettura prima di Invio;
+  la riga dell'input (la sola che comincia con l'indicatore del prompt, ``PROMPT``, dopo al più
+  il bordo di un riquadro) sia vuota, scrive ``/usage``, controlla subito prima di Invio che
+  quella riga sia la stessa di prima con ``/usage`` scritto su celle vuote dopo l'indicatore e
+  nient'altro di cambiato, e lo manda con Invio: nessun altro tasto, quindi nessun prompt al
+  modello; un input già scritto, anche solo di caratteri come ``|``, una bozza che compare o si
+  sposta con ciò che si scrive, o un input non riconosciuto fermano la lettura prima di Invio;
 - legge lo schermo entro ``--timeout`` secondi, quando agy smette di disegnare per ``--settle``
-  secondi, e lo legge con ``parse``;
+  secondi, e lo legge con ``devloop.agy_usage.parse``, il parser puro di #1144;
 - chiude agy (SIGTERM al suo gruppo di processi, poi SIGKILL a quelli rimasti nel gruppo, anche
   dopo l'uscita di agy), qualunque sia l'esito;
 - registra con ``devloop.quota.Store.record``, sotto il suo lock e con la sostituzione atomica,
@@ -54,38 +56,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from devloop.quota import AGY_GROUPS, Store, normalize_entry
-from devloop.unavailability import iso
+from devloop.agy_usage import Unrecognized, parse
+from devloop.quota import Store
 
 # Le dimensioni del terminale virtuale.
 ROWS, COLS = 50, 160
-# I gruppi della schermata (ADR 0010, sezioni 2 e 3.1): il gruppo di quota di devloop e la riga
-# del titolo del gruppo, intera, tolta la cornice.
-GROUPS = ((AGY_GROUPS[0], re.compile(r'gemini(?:\s+models)?', re.I)),
-          (AGY_GROUPS[1], re.compile(r'claude\s*(?:and|&|e)\s*gpt(?:\s+models)?', re.I)))
-# Le finestre di un gruppo: il nome di devloop (``devloop.quota.WINDOWS``) e l'etichetta.
-WINDOWS = (('seven_day', re.compile(r'weekly|week|7[- ]?days?|seven[- ]?days?', re.I)),
-           ('five_hour', re.compile(r'5[- ]?hours?|five[- ]?hours?', re.I)))
-# La riga di un limite: l'etichetta della finestra, la percentuale rimasta e il tempo alla
-# ricarica, in quest'ordine, sulla stessa riga. Un trattino attaccato alla percentuale è il suo
-# segno, non un separatore: "-5% remaining" non è un limite, e la schermata non si riconosce.
-LIMIT = re.compile(
-    r'\b(?P<label>weekly|week|7[- ]?days?|seven[- ]?days?|5[- ]?hours?|five[- ]?hours?)'
-    r'(?:\s+(?:limit|quota|window))?[\s:·|-]+'
-    r'(?<!-)(?P<left>\d{1,3}(?:\.\d+)?)\s*%\s*(?:remaining|left)[\s,;·|-]+'
-    r'resets?\s+in\s+(?P<reset>.+)', re.I)
-# Una riga che parla di un limite: l'etichetta di una finestra, o una percentuale rimasta o
-# usata. Se non è una riga di ``LIMIT``, la schermata non si riconosce (per esempio "72% used",
-# o la percentuale su un'altra riga): mai indovinare. Una percentuale d'altro, come quella del
-# contesto ("95% context left"), non lo è.
-MENTION = re.compile(r'\b(?:weekly|week|7[- ]?days?|seven[- ]?days?|5[- ]?hours?'
-                     r'|five[- ]?hours?)\b|\d\s*%\s*(?:remaining|left|used)\b', re.I)
-# Una parte del tempo alla ricarica: "3d", "4 h", "15 minutes".
-PART = re.compile(r'(\d{1,4})\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b',
-                  re.I)
-UNIT = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
-# I caratteri della cornice di un riquadro, tolti ai due capi di una riga.
-FRAME = ' \t│┃║|╭╮╰╯┌┐└┘├┤─━═'
 # Una sequenza di controllo completa (CSI, OSC, DCS e simili, ESC e un carattere) e una appena
 # iniziata, che si tiene per il blocco successivo dello pseudo-terminale.
 ESCAPE = re.compile(r'\x1b(?:\[(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])'
@@ -94,18 +69,18 @@ ESCAPE = re.compile(r'\x1b(?:\[(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])'
 PARTIAL = re.compile(r'\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[PX^_][^\x1b]*\x1b?'
                      r'|[()*+\-./#%])?')
 MAX_TAIL = 4096
-# La riga dell'input di agy, tolta la cornice: l'indicatore del prompt e il testo scritto.
-PROMPT = re.compile(r'[>❯›](?:\s+(?P<typed>.*))?')
+# La riga dell'input di agy, senza gli spazi in coda: al più un bordo verticale di un riquadro
+# (``border``) fra spazi, l'indicatore del prompt, e dopo uno spazio il testo scritto, intero.
+# Nessun altro carattere si toglie: un ``|`` o un ``│`` dopo l'indicatore è testo dell'input,
+# salvo il solo bordo destro del riquadro, uguale al sinistro e preceduto da uno spazio.
+PROMPT = re.compile(r'(?P<head>[ \t]*(?:(?P<border>[│┃║])[ \t]*)?[>❯›])'
+                    r'(?:[ \t]+(?P<typed>.*))?')
 # Quanto aspettare la fine di agy dopo SIGTERM, prima di SIGKILL.
 STOP_SECONDS = 2
 
 
 class Problem(Exception):
     """Nessuna lettura: il motivo."""
-
-
-class Unrecognized(Problem):
-    """Una schermata che ``parse`` non riconosce intera."""
 
 
 class Screen:
@@ -242,78 +217,6 @@ class Screen:
         self.col = max(0, min(self.cols, self.col))
 
 
-def seconds(text):
-    """I secondi di un tempo alla ricarica come "3d 4h", "2 hours, 15 minutes", "45m"; ``None``
-    per un testo che contiene altro, un'unità ripetuta o nessuna parte."""
-    units = []
-    total = 0
-    for number, unit in PART.findall(text):
-        key = unit[0].lower()
-        if key in units:
-            return None
-        units.append(key)
-        total += int(number) * UNIT[key]
-    rest = re.sub(r'[\s,]+|\band\b', '', PART.sub('', text), flags=re.I)
-    return total if units and not rest else None
-
-
-def _group_of(core):
-    for group, title in GROUPS:
-        if title.fullmatch(core):
-            return group
-    return None
-
-
-def parse(text, now):
-    """``{gruppo: lettura}`` dei due gruppi di agy dalla schermata ``text`` di ``/usage``, letta
-    all'epoca ``now``, nel formato di ``devloop.quota.normalize_entry``: ``read_at`` e, per
-    ``seven_day`` e ``five_hour``, ``used_percent`` (100 meno la percentuale rimasta) e
-    ``resets_at`` (``now`` più il tempo alla ricarica). ``Unrecognized`` se manca un gruppo o una
-    sua finestra, se uno dei due si ripete, o se una riga con una percentuale non è un limite
-    riconosciuto: nessun valore parziale."""
-    found = {}
-    group = None
-    for number, raw in enumerate(text.splitlines(), 1):
-        core = raw.strip(FRAME)
-        if not core:
-            continue
-        title = _group_of(core)
-        if title is not None:
-            if title in found:
-                raise Unrecognized(f'il gruppo {title} compare due volte')
-            group = title
-            found[group] = {}
-            continue
-        limit = LIMIT.search(core)
-        if limit is None:
-            if MENTION.search(core):
-                raise Unrecognized(f'la riga {number} non è un limite riconosciuto')
-            continue
-        if group is None:
-            raise Unrecognized(f'la riga {number} è un limite fuori da un gruppo')
-        name = next(name for name, pattern in WINDOWS if pattern.fullmatch(limit['label']))
-        if name in found[group]:
-            raise Unrecognized(f'il limite {name} del gruppo {group} compare due volte')
-        left = float(limit['left'])
-        wait = seconds(limit['reset'])
-        if left > 100 or wait is None:
-            raise Unrecognized(f'la riga {number} ha un valore che non si legge')
-        found[group][name] = {'used_percent': round(100 - left, 2),
-                              'resets_at': iso(now + wait)}
-    readings = {}
-    for title, _ in GROUPS:
-        if title not in found:
-            raise Unrecognized(f'manca il gruppo {title}')
-        missing = [name for name, _ in WINDOWS if name not in found[title]]
-        if missing:
-            raise Unrecognized(f'manca il limite {missing[0]} del gruppo {title}')
-        entry = normalize_entry({'read_at': iso(now), 'windows': found[title]})
-        if entry is None or len(entry['windows']) != len(WINDOWS):
-            raise Unrecognized(f'la lettura del gruppo {title} non è valida')
-        readings[title] = entry
-    return readings
-
-
 class _Session:
     """Il lato di devloop dello pseudo-terminale di agy: legge quello che disegna nello schermo
     entro il tempo massimo."""
@@ -348,14 +251,35 @@ class _Session:
 
 
 def _input(text):
-    """La riga dell'input di agy nello schermo ``text``: ``(indice, testo scritto)``, il testo
-    vuoto se non c'è. ``Problem`` se nessuna riga, o più d'una, comincia con l'indicatore del
-    prompt (``PROMPT``): uno stato ambiguo, in cui non si scrive e non si manda nulla."""
-    rows = [(n, match['typed'] or '') for n, raw in enumerate(text.splitlines())
-            if (match := PROMPT.fullmatch(raw.strip(FRAME)))]
+    """La riga dell'input di agy nello schermo ``text``: ``(indice, testo scritto, colonna)``,
+    il testo vuoto se non c'è, e la colonna subito dopo l'indicatore del prompt. ``Problem`` se
+    nessuna riga, o più d'una, è una riga di ``PROMPT``: uno stato ambiguo, in cui non si scrive
+    e non si manda nulla. Il testo resta intero: solo il bordo destro di un riquadro, se la riga
+    ha anche il sinistro, non ne fa parte."""
+    rows = [(n, match) for n, raw in enumerate(text.splitlines())
+            if (match := PROMPT.fullmatch(raw.rstrip()))]
     if len(rows) != 1:
         raise Problem(f"l'input di agy non si riconosce ({len(rows)} righe con il prompt)")
-    return rows[0]
+    row, match = rows[0]
+    typed, border = match['typed'] or '', match['border']
+    if border and re.search(rf'(?:^|[ \t]){re.escape(border)}\Z', typed):
+        typed = typed[:-1].rstrip()
+    return row, typed, match.end('head')
+
+
+def _only_typed(before, after, row, column, typed):
+    """Se la riga ``row`` dello schermo ``after`` è la stessa dello schermo ``before`` con
+    ``typed`` scritto su celle vuote dopo la colonna ``column`` (dopo l'indicatore del prompt),
+    e nient'altro di cambiato nella riga. Una bozza nascosta dopo il cursore, che ciò che si
+    scrive sposta o mostra, o qualunque altro cambiamento della riga, dà ``False``."""
+    old, new = (screen.splitlines()[row] if row < len(screen.splitlines()) else ''
+                for screen in (before, after))
+    width = max(len(old), len(new))
+    old, new = old.ljust(width), new.ljust(width)
+    start = new.find(typed, column)
+    end = start + len(typed)
+    return (start >= column and not old[column:end].strip()
+            and new == old[:start] + typed + old[end:])
 
 
 def _signal_group(pid, sig):
@@ -409,16 +333,22 @@ def read(command, timeout, settle, clock=time.time):
         screen = Screen()
         session = _Session(fd, screen, time.monotonic() + timeout, settle)
         session.quiet()
-        row, typed = _input(screen.text())
+        before = screen.text()
+        row, typed, column = _input(before)
         if typed:
             raise Problem("l'input di agy non è vuoto: non scrive nulla")
         session.send(b'/usage')
         session.quiet()
-        if _input(screen.text()) != (row, '/usage'):
+        after = screen.text()
+        if (_input(after)[:2] != (row, '/usage')
+                or not _only_typed(before, after, row, column, '/usage')):
             raise Problem("l'input di agy non mostra solo /usage: non lo manda")
         session.send(b'\r')
         session.quiet()
-        return parse(screen.text(), clock())
+        try:
+            return parse(screen.text(), clock())
+        except Unrecognized as exc:
+            raise Problem(str(exc)) from None
     finally:
         _stop(pid, fd)
 

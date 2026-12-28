@@ -35,15 +35,15 @@ outside a group, a percentage above 100 or below 0, a time to the reset that doe
 Never a partial value, never a guess (ADR 0010, D-C, «Pesi»): a refused screen counts as a
 missing reading.
 
-Nothing in devloop uses this module yet: the interactive reader of #1142 is to import it.
+The offline reader of #1142, ``ops/host/agy-usage.py``, imports it: it acquires the screen in a
+virtual terminal and records these readings for the quota groups of agy
+(``devloop.quota.AGY_GROUPS``, in the order of the screen).
 """
 import re
 
-from .quota import normalize_entry
+from .quota import AGY_GROUPS, normalize_entry
 from .unavailability import iso
 
-# I gruppi di quota di agy (ADR 0010, sezione 3.1), nell'ordine della schermata.
-AGY_GROUPS = ('agy-gemini', 'agy-claude-gpt')
 # I gruppi della schermata (ADR 0010, sezioni 2 e 3.1): il gruppo di quota di devloop e la riga
 # del titolo del gruppo, intera, tolta la cornice.
 GROUPS = ((AGY_GROUPS[0], re.compile(r'gemini(?:\s+models)?', re.I)),

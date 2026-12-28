@@ -13,7 +13,10 @@ Usage: ``fake_agy_usage.py MODE LOG``. The modes: ``valid``; ``used`` (the perce
 not left: a screen not recognised); ``negative`` (a percentage left below 0); ``no-group`` (no
 "Claude and GPT"); ``no-window`` (no five-hour limit of "Gemini"); ``slow`` (a spinner that
 never ends); ``exit`` (it quits at ``/usage``); ``draft`` (its input starts with a draft, shown);
-``hidden-draft`` (the same draft, shown only once a key is typed); ``stubborn-child`` (a valid
+``hidden-draft`` (the same draft, shown only once a key is typed); ``frame-draft`` (its input
+starts with the draft ``|||``, made of characters of a box frame, shown, with the cursor before
+it, so that what is typed goes before the draft); ``hidden-frame-draft`` (the same, the draft
+shown only once a key is typed); ``stubborn-child`` (a valid
 screen, and a child in its process group that ignores SIGHUP and SIGTERM and appends a byte to
 ``LOG.heartbeat`` every 0.1 seconds, its pid in ``LOG.child``).
 """
@@ -26,6 +29,7 @@ import tty
 MODE, LOG = sys.argv[1], sys.argv[2]
 ACCOUNT = 'someone@example.com'
 DRAFT = b'Explain this code '
+FRAME_DRAFT = b'|||'
 GEMINI = ['Gemini',
           '  Models: Neon, Carbon, Hydrogen, Orchestrator',
           '  Weekly limit    \x1b[32m72%\x1b[0m remaining   Resets in 3d 4h',
@@ -110,8 +114,11 @@ def main():
     at(1, '\x1b[1;35mAntigravity CLI\x1b[0m')
     at(2, f'Signed in as {ACCOUNT}')
     at(50, '~/project   gemini-4-neon   (95% context left)')
+    # The input: ``typed`` before the cursor, ``rest`` after it, sent together with Enter.
     typed = DRAFT if MODE in ('draft', 'hidden-draft') else b''
-    at(10, '> ' + (typed.decode() if MODE == 'draft' else ''))
+    rest = FRAME_DRAFT if MODE in ('frame-draft', 'hidden-frame-draft') else b''
+    shown = typed + rest if MODE in ('draft', 'frame-draft') else b''
+    at(10, '> ' + shown.decode())
     while True:
         data = os.read(0, 1024)
         if not data:
@@ -120,15 +127,15 @@ def main():
         for byte in data:
             char = bytes([byte])
             if char == b'\r':
-                if typed == b'/usage':
+                if typed + rest == b'/usage':
                     usage()
                 else:
                     log(b'\nPROMPT\n')
                     at(12, 'Thinking…')
-                typed = b''
+                typed = rest = b''
             else:
                 typed += char
-                at(10, '> ' + typed.decode('utf-8', 'replace'))
+                at(10, '> ' + (typed + rest).decode('utf-8', 'replace'))
 
 
 if __name__ == '__main__':

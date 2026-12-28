@@ -156,6 +156,41 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(screen.text(), 'two\nthre\ne')
 
 
+class InputTests(unittest.TestCase):
+    """The input row of agy: found by its structure, its text kept whole, and ``/usage`` sent
+    only when it is the one change of the row."""
+
+    BOX = '│ >' + ' ' * 40 + '│'
+
+    def test_the_text_of_the_input_is_kept_whole(self):
+        for line, typed in (('> ', ''), ('❯', ''), ('> |||', '|||'), ('> /usage|||', '/usage|||'),
+                            ('  > a | b', 'a | b'), (self.BOX, ''),
+                            ('│ > |||' + ' ' * 37 + '│', '|||'),
+                            ('│ > /usage│' + ' ' * 33 + '│', '/usage│'),
+                            ('│ > ' + ' ' * 39 + '│', '')):
+            with self.subTest(line=line):
+                self.assertEqual(reader._input(f'Antigravity CLI\n\n{line}\nfooter')[:2],
+                                 (2, typed))
+
+    def test_no_input_row_or_more_than_one_is_ambiguous(self):
+        for text in ('Antigravity CLI\n', '> \n> \n', '╭─> \n', '>a\n'):
+            with self.subTest(text=text), self.assertRaises(reader.Problem):
+                reader._input(text)
+
+    def test_usage_is_sent_only_when_it_is_the_one_change_of_the_row(self):
+        for before in ('> ', self.BOX):
+            row, typed, column = reader._input(f'top\n{before}\n')
+            self.assertEqual((row, typed), (1, ''))
+            after = before[:column] + ' /usage' + before[column + 7:]
+            self.assertTrue(reader._only_typed(f'top\n{before}\n', f'top\n{after}\n', row,
+                                               column, '/usage'), before)
+        moved = ('> /usage|||', '> /usage x', '│ > /usage' + ' ' * 34 + '│', '│ > /usage')
+        for after in moved:
+            with self.subTest(after=after):
+                self.assertFalse(reader._only_typed(f'top\n{self.BOX}\n', f'top\n{after}\n', 1,
+                                                    3, '/usage'))
+
+
 class ReaderCase(unittest.TestCase):
     """The reader against the simulated agy, in a virtual terminal."""
 
@@ -266,6 +301,16 @@ class ReaderTests(ReaderCase):
 
     def test_a_draft_shown_only_once_typed_sends_no_enter(self):
         code, _, err = self.finish(self.run_reader('hidden-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
+        self.assertEqual(self.typed(), b'/usage')
+
+    def test_a_draft_of_frame_characters_before_the_cursor_types_nothing(self):
+        code, _, err = self.finish(self.run_reader('frame-draft'))
+        self.assert_nothing_recorded(code, err, "l'input di agy non è vuoto")
+        self.assertEqual(self.typed(), b'')
+
+    def test_a_hidden_draft_of_frame_characters_after_the_cursor_sends_no_enter(self):
+        code, _, err = self.finish(self.run_reader('hidden-frame-draft'))
         self.assert_nothing_recorded(code, err, "l'input di agy non mostra solo /usage")
         self.assertEqual(self.typed(), b'/usage')
 
