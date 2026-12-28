@@ -877,7 +877,8 @@ escalation: the key of a `preflight_default` or `merged_issue` escalation only r
 A `ci_infrastructure` escalation (#879) that resumed the PR by itself, because the CI of the
 same head ran again, has its comment edited: its record gets `resumed`, the state of that CI
 (`pending`, `pass` or `fail`), which concludes it; one with `cause: ci_log_missing` (#1055)
-resumes it only when the CI is pending or passed, or failed with failed jobs other than its
+or `cause: ci_artifact_quota` (#1146: a failed job whose only failed step GitHub refused for the
+artifact storage quota, with the ids of the failed jobs of the head in `jobs`) resumes it only when the CI is pending or passed, or failed with failed jobs other than its
 `jobs`, as after a re-run. A record written after it that moves the PR
 on concludes it too: a dispatcher `supervision` record `applied`, `accepted`, `decided` or
 `granted` (a `/devloop retry` applied, for one), or a `review`, `fix` or `sync` record. A

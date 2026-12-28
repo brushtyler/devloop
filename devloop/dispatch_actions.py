@@ -29,7 +29,7 @@ from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
 from .choice import check as check_choice
 from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
-from .dispatch_supervision import CI_LOG_MISSING
+from .dispatch_supervision import CI_ARTIFACT_QUOTA, CI_LOG_MISSING
 from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format_conflicts,
                       _format_findings, _review_failure, _start_failure, _template,
                       _trusted_comments, _worktree_config_refused, _worktree_left, cited_runs,
@@ -40,7 +40,8 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
                       format_readiness_decisions, format_round_grants, format_supervisor_notes, owner_assessments, prompt_values)
 from .generated import generated_record, render_generated
 from .github import (FAILED_CONCLUSIONS, GitHubError, GitHubUncertain, LogUnreadable,
-                     infrastructure_reason, job_id)
+                     artifact_quota_hit, artifact_quota_refused, infrastructure_reason,
+                     job_id)
 from .grade import conflict_text, receipt_grade
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .journal import JournalError, pick_ci_log_wait
@@ -51,7 +52,7 @@ from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, extract_failed_step_log, failed_modules,
-                         failed_step_lines, select_modules, suite_summary)
+                         failed_step_lines, select_modules, step_log_lines, suite_summary)
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
@@ -110,7 +111,8 @@ TEXTS = Catalog(
                        '(run {runs}), without opening a round. If the new run fails too, the '
                        'failure counts as a round.'),
         'infra_text': ('The CI of `{head}` failed for the infrastructure, not for the code: every '
-                       'failed job never started or ran no step. No `ci` finding is opened and '
+                       'failed job never started, ran no step, or failed only because GitHub '
+                       'Actions refused to store its artifact. No `ci` finding is opened and '
                        'no review round is counted. When the CI of this same head runs again '
                        '(re-run from GitHub), the PR resumes by itself, without '
                        '`/devloop grant-round`.\n\nFailed jobs:\n\n{jobs}'),
@@ -118,6 +120,9 @@ TEXTS = Catalog(
         'infra_startup_failure': 'the workflow did not start (`startup_failure`)',
         'infra_no_steps': 'no step was run',
         'infra_no_runner': 'no runner was assigned',
+        'infra_artifact_quota': ('its steps ran, and its only failed step was refused by the '
+                                 'artifact service of GitHub Actions: the artifact storage quota '
+                                 'is hit (`Failed to CreateArtifact`)'),
         'infra_annotations': 'The annotations of the jobs:',
         'infra_no_annotations': ('The jobs have no annotations: the cause is not in the data '
                                  'GitHub gives devloop.'),
@@ -241,15 +246,20 @@ TEXTS = Catalog(
                        '(run {runs}), senza aprire un round. Se anche il rilancio fallisce, il '
                        'fallimento conta come round.'),
         'infra_text': ('La CI di `{head}` è fallita per l\'infrastruttura, non per il codice: '
-                       'ogni job fallito non è mai partito o non ha eseguito nessun passo. Non '
-                       'si apre un finding `ci` e non si conta un round di review. Quando la CI '
-                       'di questo stesso head torna a girare (rilancio da GitHub), la PR '
+                       'ogni job fallito non è mai partito, non ha eseguito nessun passo o è '
+                       'fallito solo perché GitHub Actions ha rifiutato di archiviarne '
+                       'l\'artefatto. Non si apre un finding `ci` e non si conta un round di '
+                       'review. Quando la CI di questo stesso head torna a girare (rilancio da GitHub), la PR '
                        'riprende da sola, senza `/devloop grant-round`.\n\nJob falliti:\n\n'
                        '{jobs}'),
         'infra_job': '- `{name}` ({conclusion}): {why}',
         'infra_startup_failure': 'il workflow non è partito (`startup_failure`)',
         'infra_no_steps': 'nessun passo eseguito',
         'infra_no_runner': 'nessun runner assegnato',
+        'infra_artifact_quota': ('i passi sono stati eseguiti, e il solo passo fallito è stato '
+                                 'rifiutato dal servizio artefatti di GitHub Actions: la quota '
+                                 'di archiviazione degli artefatti è esaurita (`Failed to '
+                                 'CreateArtifact`)'),
         'infra_annotations': 'Le annotazioni dei job:',
         'infra_no_annotations': ('I job non hanno annotazioni: la causa non è nei dati che '
                                  'GitHub dà a devloop.'),
@@ -1167,6 +1177,10 @@ class ActionsMixin:
         if self._rerun_unrelated(pr, paths):
             return
         jobs = self._ci_jobs(details)
+        # Nor is the artifact service refusing the upload once the steps ran (#1146).
+        infrastructure = self._ci_artifact_quota(details, jobs)
+        if infrastructure is not None:
+            return self._escalate_ci_infrastructure(pr, infrastructure, details)
         # No ci finding without the log of the failed step (#1055): it waits for it.
         if self._ci_log_wait(pr, details, jobs):
             return
@@ -1216,39 +1230,58 @@ class ActionsMixin:
                      + (', voiding its approval' if voided else ''))
         self._apply_round(pr, records, announce=True, reviews=earlier + records)
 
-    def _infrastructure_checks(self, details):
+    def _infrastructure_checks(self, details, jobs=None):
         """The failed checks of ``details`` (``check_details``) as ``{name, conclusion, why,
         job}`` when the CI failed for the infrastructure and not for the code (#879, the
         operator's decision on the issue); None otherwise. Every failed check must be a GitHub
         Actions job with conclusion ``startup_failure``, or one whose data, read with the API,
         establish that it had no runner or ran no step (``infrastructure_reason``): a
         ``cancelled`` job too, only so. A failed check that is not such a job, such as a commit
-        status, makes the failure one of the code, as before. Raises ``GitHubError`` when the
-        data of a job cannot be read."""
-        failed = [c for c in details if c.get('bucket') == 'fail']
+        status, makes the failure one of the code, as before. With ``jobs`` (``_ci_jobs`` of
+        ``details``, in their order) a job whose only failed step the artifact service refused
+        counts too (#1146). Raises ``GitHubError`` when the data of a job cannot be read."""
+        steps = ([job.get('failed_step') for job in jobs] if jobs is not None
+                 else [None] * len(details))
+        failed = [(c, s) for c, s in zip(details, steps) if c.get('bucket') == 'fail']
         if not failed:
             return None
         found = []
-        for check in failed:
+        for check, step in failed:
             number = job_id(check.get('link')) if check.get('run_id') is not None else None
             job = None
             if number is not None and check.get('conclusion') != 'startup_failure':
                 job = self.gh.job_details(number)
-            why = infrastructure_reason(check.get('conclusion'), job)
+            why = infrastructure_reason(check.get('conclusion'), job,
+                                        isinstance(step, dict)
+                                        and step.get('artifact_quota') is True)
             if why is None:
                 return None
             found.append({'name': check.get('name'), 'conclusion': check.get('conclusion'),
                           'why': why, 'job': number})
         return found
 
-    def _ci_infrastructure(self, details):
+    def _ci_artifact_quota(self, details, jobs):
+        """The failed checks of ``details`` as ``_ci_infrastructure`` gives them when the CI
+        failed for the infrastructure once the steps ran too (#1146): some failed job of
+        ``jobs`` (``_ci_jobs`` of ``details``) has a failed step that the artifact service
+        refused (``artifact_quota`` of ``_failed_step``, read on its whole log and not on the
+        lines shown), and every failed job is either such a job, with that step its only failed
+        one, or one of #879. None otherwise: a red test beside it, the phrase in another line or
+        step, or a log missing (``_ci_log_wait`` waits for it)."""
+        if not any(isinstance(job.get('failed_step'), dict)
+                   and job['failed_step'].get('artifact_quota') is True for job in jobs):
+            return None
+        return self._ci_infrastructure(details, jobs)
+
+    def _ci_infrastructure(self, details, jobs=None):
         """The failed checks of ``details`` when the CI failed for the infrastructure
-        (``_infrastructure_checks``, #879), as ``{name, conclusion, why, annotations}``; None
-        otherwise, and when the data of a job cannot be read: the failure is then one of the
-        code, as before. ``annotations``: the annotations of the job, ``{unreadable}`` with the
-        reason `gh` gives when they cannot be read, None for a check without a job."""
+        (``_infrastructure_checks``, #879, with ``jobs`` #1146 too), as ``{name, conclusion,
+        why, annotations}``; None otherwise, and when the data of a job cannot be read: the
+        failure is then one of the code, as before. ``annotations``: the annotations of the
+        job, ``{unreadable}`` with the reason `gh` gives when they cannot be read, None for a
+        check without a job."""
         try:
-            found = self._infrastructure_checks(details)
+            found = self._infrastructure_checks(details, jobs)
         except GitHubError as exc:
             self.log(f'  the jobs of the failed CI cannot be read: {exc}; the failure is not '
                      'one of the infrastructure')
@@ -1265,7 +1298,7 @@ class ActionsMixin:
                 entry['annotations'] = {'unreadable': self._public_reason(exc)}
         return found
 
-    def _escalate_ci_infrastructure(self, pr, jobs):
+    def _escalate_ci_infrastructure(self, pr, jobs, details=None):
         """Escalate ``pr``, whose head's CI failed for the infrastructure (``jobs``,
         ``_ci_infrastructure``, #879): no ci finding, no round. Class ``ci_infrastructure``,
         non-critical: to the supervisor when the delegation applies (``_supervised``), who may
@@ -1273,7 +1306,9 @@ class ActionsMixin:
         operator, who may retry it too. The escalation names the failed jobs and why, with the
         text of their annotations when they can be read; it records the head, and the label the
         PR resumes from (``_round_resume``) when its CI runs again (``_ci_resume``) or at a
-        retry."""
+        retry. When the artifact service refused one of them (#1146) its record has ``cause``
+        ``ci_artifact_quota`` and the failed jobs of the head (``details``): that failure, read
+        again, is still the same one, and the PR resumes only when the CI runs again."""
         lb = self.cfg.labels
         t = TEXTS.texts(self.cfg.language)
         listed = '\n'.join(t('infra_job', name=job['name'], conclusion=job['conclusion'],
@@ -1298,12 +1333,14 @@ class ActionsMixin:
             t('infra_annotations') + f'\n\n```text\n{block}\n```' if notes
             else t('infra_no_annotations'))
         resume = self._round_resume(pr)
+        cause = ({'cause': CI_ARTIFACT_QUOTA, 'jobs': failed_jobs(details or ())}
+                 if any(job['why'] == 'artifact_quota' for job in jobs) else {})
         route, why = self._supervised(pr.number, CI_INFRASTRUCTURE, 'review', pr)
         retry = None
         if route is not None:
-            route = dict(route, resume=resume)
+            route = dict(route, resume=resume, **cause)
         else:
-            retry = dict(self._retry_payload('review', pr), resume=resume)
+            retry = dict(self._retry_payload('review', pr), resume=resume, **cause)
         self.log(f'  CI of {pr.head_sha[:12]} failed for the infrastructure ('
                  + ', '.join(f'{job["name"]}: {job["why"]}' for job in jobs)
                  + '): no ci finding, no round')
@@ -1424,8 +1461,10 @@ class ActionsMixin:
         ``agent:needs-supervisor`` or, with ``operator``, in ``agent:needs-operator``, waits
         there only for a ``ci_infrastructure`` escalation (#879) of its head ``head`` that the
         dispatcher routed there, not yet concluded, and the CI of that head runs again:
-        ``state`` is ``pending`` or ``pass``, or ``fail`` no longer for the infrastructure;
-        ``comment`` is the comment of the escalation. None otherwise: another escalation, one
+        ``state`` is ``pending`` or ``pass``, or ``fail`` no longer for the infrastructure (for
+        a ``cause`` of the logs, ``ci_log_missing`` or ``ci_artifact_quota``, with other failed
+        jobs than those it records); ``comment`` is the comment of the escalation. None
+        otherwise: another escalation, one
         the supervisor handed to the operator, one that already resumed the PR (its record has
         ``resumed``: the label is no longer its own, but one put back since, by hand or by
         another escalation), one the PR moved on from (``_moved_since``: a ``/devloop retry``
@@ -1448,9 +1487,10 @@ class ActionsMixin:
         try:
             details = self.gh.check_details(head)
             state = summarize_checks(details)[0]
-            if record.get('cause') == CI_LOG_MISSING:
-                # The failure without the log (#1055) is still a failure of the code: the CI
-                # runs again only with other failed jobs, such as those of a re-run.
+            if record.get('cause') in (CI_LOG_MISSING, CI_ARTIFACT_QUOTA):
+                # The failure without the log (#1055) is still a failure of the code, and the
+                # one of the artifact quota (#1146) is read only from the logs: the CI runs
+                # again only with other failed jobs, such as those of a re-run.
                 if state == 'fail' and failed_jobs(details) == record.get('jobs'):
                     return None
                 return record, state, comment
@@ -1549,37 +1589,50 @@ class ActionsMixin:
             return log
         return redactor.redact_text(log)
 
+    def _step_record(self, log):
+        """The failed step whose log is ``log`` as ``_failed_step`` gives it: ``{lines}``, the
+        lines shown of it (``failed_step_lines``), and ``artifact_quota`` when its whole log,
+        not only those lines, is the refusal of the artifact service (#1146,
+        ``artifact_quota_hit``): an error of the step that the limits leave out still counts."""
+        log = self._redact_step_log(log)
+        step = {'lines': failed_step_lines(log)}
+        if step['lines'] and artifact_quota_hit(step_log_lines(log)):
+            step['artifact_quota'] = True
+        return step
+
     def _failed_step_rest(self, check, job):
         """Fallback for ``_failed_step`` (#1109): when ``job`` is a completed failed job, read
         its plain-text log via REST and extract the failed step using ``job_details``. Returns
-        ``(lines, error)``: ``lines`` is the list of lines extracted (possibly empty), ``error``
-        is the ``GitHubError`` if reading metadata or the REST log failed (None otherwise)."""
+        ``(step, error)``: ``step`` is the step extracted (``_step_record``, its lines possibly
+        empty), ``error`` is the ``GitHubError`` if reading metadata or the REST log failed
+        (None otherwise)."""
         try:
             details = self.gh.job_details(job)
         except GitHubError as exc:
             self.log(f'  the metadata of job {job} cannot be read for the REST log '
                      f'(job {check.get("name")}): {exc}')
-            return [], exc
+            return {'lines': []}, exc
         if (not isinstance(details, dict) or details.get('status') != 'completed'
                 or details.get('conclusion') not in FAILED_CONCLUSIONS):
-            return [], None
+            return {'lines': []}, None
         try:
             rest_log = self.gh.job_rest_log(job)
         except GitHubError as exc:
             self.log(f'  the REST log of job {job} cannot be read (job '
                      f'{check.get("name")}): {exc}')
-            return [], exc
-        step_log = extract_failed_step_log(rest_log, details)
-        lines = failed_step_lines(self._redact_step_log(step_log))
-        if lines:
+            return {'lines': []}, exc
+        step = self._step_record(extract_failed_step_log(rest_log, details))
+        if step['lines']:
             self.log(f'  the failed step of job {check.get("name")} (job {job}) was read via '
                      'the REST job log')
-        return lines, None
+        return step, None
 
     def _failed_step(self, check, job):
         """The failed step of the failed job ``job`` of ``check`` (#873), as ``{lines}``, its
-        last lines (``failed_step_lines``), or ``{unreadable}``, the reason `gh` gives without
-        the details of the host; the run.log has the whole reason. When the primary read
+        last lines (``failed_step_lines``), with ``artifact_quota`` when its whole log is the
+        refusal of the artifact service (#1146, ``_step_record``), or ``{unreadable}``, the
+        reason `gh` gives without the details of the host; the run.log has the whole reason.
+        When the primary read
         (``gh run view --job --log-failed``) fails or returns no lines for a completed failed
         job, falls back to the single-job REST log endpoint using ``job_details`` (#1109)."""
         primary_error = None
@@ -1589,14 +1642,13 @@ class ActionsMixin:
             self.log(f'  the failed log of run {check["run_id"]} cannot be read (job '
                      f'{check.get("name")}): {exc}')
             primary_error = exc
-            lines = []
         else:
-            lines = failed_step_lines(self._redact_step_log(log))
-        if lines:
-            return {'lines': lines}
-        rest_lines, rest_error = self._failed_step_rest(check, job)
-        if rest_lines:
-            return {'lines': rest_lines}
+            step = self._step_record(log)
+            if step['lines']:
+                return step
+        rest_step, rest_error = self._failed_step_rest(check, job)
+        if rest_step['lines']:
+            return rest_step
         if primary_error is not None and rest_error is not None:
             return {'unreadable': f'{self._public_reason(primary_error)}; '
                                   f'{self._public_reason(rest_error)}'}
@@ -1661,13 +1713,20 @@ class ActionsMixin:
         for check in failed:
             job = job_id(check.get('link'))
             try:
-                found = None if job is None else failed_modules(
-                    self.gh.failed_log(check['run_id'], max_lines=None, job_id=job))
+                log = (None if job is None
+                       else self.gh.failed_log(check['run_id'], max_lines=None, job_id=job))
             except LogUnreadable as exc:
                 # Why `gh` could not read it stays in the run.log (#545).
                 self.log(f'  CI rerun: the log of the failed job {check.get("name")} (run '
                          f'{check["run_id"]}) cannot be read: {exc}; CI round')
                 return False
+            # A re-run would meet the same quota of the artifacts (#1146): every line of the
+            # log, without the prefixes of `gh`.
+            if artifact_quota_refused(step_log_lines(log)):
+                self.log(f'  CI rerun: the failed job {check.get("name")} (run '
+                         f'{check["run_id"]}) hit the artifact storage quota; no re-run')
+                return False
+            found = None if job is None else failed_modules(log)
             if found is None:
                 self.log(f'  CI rerun: the log of the failed job {check.get("name")} (run '
                          f'{check["run_id"]}) does not tell which test modules failed; CI round')

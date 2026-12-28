@@ -68,6 +68,10 @@ _RED_RUN = ('failure', 'timed_out', 'startup_failure')
 # step had no log after the wait (#1055, ``_ci_log_wait``): a ``FIX_COMMAND`` with the log, of
 # the supervisor or of a trusted user, unblocks it too (``_log_fix``).
 CI_LOG_MISSING = 'ci_log_missing'
+# The cause of a CI failure whose failed jobs ran their steps and failed only because the
+# artifact service refused the upload, its storage quota hit (#1146, ``_ci_artifact_quota``):
+# the CI of the same head runs again only with other failed jobs, or with none.
+CI_ARTIFACT_QUOTA = 'ci_artifact_quota'
 
 
 # Hold and release a merge in ``auto`` mode (#172): the first line of a comment, after the
