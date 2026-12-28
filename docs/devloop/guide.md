@@ -19,7 +19,7 @@ plans the next steps and runs them. A crashed tick is resumed by the next one.
 |---|---|---|
 | Start | A trusted user adds `agent:ready` to an issue (or the [supervisor](#labels-from-the-supervisor), on an issue of a trusted user or of a devloop app; on an issue the supervisor opened, only with its reason in a comment and within 10 a day, [#943](#authorization-by-the-supervisor)) | `agent:working`; the implementer works in a fresh worktree |
 | Implement | Changes made and [local tests](reference.md#local-tests) pass | Dispatcher commits, pushes `agent/issue-<n>`, opens a PR labelled `agent:review`; the PR points out the [generated files](reference.md#generated-files-in-the-commits) of the commit, such as `__pycache__/`, without leaving them out; the local tests and the turns run with `PYTHONDONTWRITEBYTECODE=1`, so a tracked bytecode is not rewritten (#660) |
-| CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)), or every failed job never ran: then a `ci_infrastructure` escalation, without a round (see [CI failures of the infrastructure](#ci-failures-of-the-infrastructure)) |
+| CI | Checks pending | The review does not wait for them (#271); failing checks become a review round sent back as `agent:changes`, unless no failed test module is pertinent to the PR: then the failed jobs are re-run once, without a round (see [CI failures not pertinent to the PR](reference.md#ci-failures-not-pertinent-to-the-pr)), or every failed job never ran, or failed only because GitHub refused its artifact for the storage quota: then a `ci_infrastructure` escalation, without a round (see [CI failures of the infrastructure](#ci-failures-of-the-infrastructure)) |
 | Review | CI pending, passed or absent, not failed (absent CI with `local_tests` other than `full`: the full suite first runs locally, except within the [window of a new head](reference.md#ci-of-a-new-head) or with a [CI expected](reference.md#ci-of-a-new-head), see [Local tests](reference.md#local-tests)) | The dispatcher computes the PR's [review level](reference.md#review-level-and-policy-receipt); at level 1 a **different** agent posts a structured verdict (see [Structured review](protocol.md#structured-review)), at level 2 two [independent reviewers](reference.md#level-2-two-independent-reviewers) do, one per action, and their verdicts are applied together |
 | Fix | `agent:changes`, or a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) command on a PR in `agent:review` or `agent:changes` | The implementer fixes or disputes every open finding of the round, and applies the requests of the command, then back to `agent:review` |
 | Sync | A PR in `agent:review` or `agent:ready-to-merge` conflicts with `main` | The implementer resolves the conflicts of a merge of `origin/main`; the dispatcher pushes the merge commit, back to `agent:review` (see [Conflicts with `main`](protocol.md#conflicts-with-main)) |
@@ -2222,7 +2222,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `push_failed` | The push of the branch of an implementation, a fix or a sync that failed twice for a [transient error of GitHub](#transient-errors-of-the-push) (a 5xx answer, a connection lost): the commits of the turn are kept for a retry | No |
 | `merged_issue` | An open issue in `agent:ready` that a merged devloop PR already resolved ([Closing the issue](#closing-the-issue)) | No |
 | `prerequisite` | A failed readiness check whose gaps all name a missing prerequisite, or an implementer that stopped for one, without the number of its issue ([Missing prerequisites](#missing-prerequisites)): the supervisor adds the "blocked by" and answers `/devloop retry` | No |
-| `ci_infrastructure` | The CI of a PR's head failed for the infrastructure, not for the code: every failed job never started or ran no step ([CI failures of the infrastructure](#ci-failures-of-the-infrastructure)); no `ci` finding, no round, and the PR resumes by itself when the CI of the same head runs again | No |
+| `ci_infrastructure` | The CI of a PR's head failed for the infrastructure, not for the code: every failed job never started, ran no step, or failed only because GitHub refused its artifact for the storage quota ([CI failures of the infrastructure](#ci-failures-of-the-infrastructure)); no `ci` finding, no round, and the PR resumes by itself when the CI of the same head runs again | No |
 | `round_grantable` | The limit of review rounds, with `[delegations] rounds` on and every condition of [granting a round](#granting-a-review-round) verified: the supervisor may grant one more | No |
 | `round_limit` | The limit of review rounds, when the supervisor may not grant another one | Yes |
 | `operator_decision` | A readiness check with an `operator_decision` or `tool_unavailable` gap, or a split | Yes |
@@ -2497,6 +2497,26 @@ cancelled for a newer head is ignored as before, since the dispatcher reads the 
 current head. A failed check that is not such a job, such as a commit status, one job that ran
 a step, or a job whose data cannot be read make the failure one of the code, as before: a `ci`
 finding.
+
+A job whose steps ran fails for the infrastructure too when GitHub refused to store its
+artifact because the artifact storage quota of the account is hit (#1146): the tests may all
+have passed, and the upload after them failed with `Failed to CreateArtifact: Artifact storage
+quota has been hit`. The dispatcher reads it in the failed step it reads for the `ci` finding
+(`--log-failed`, or the REST log of the job), in all its lines and not only in those the finding
+shows: the job must have a single failed step in its data, and the error annotations of the
+runner in the whole log of that step (`##[error]`) must all be that refusal, so that an error of
+the step that the limits of the finding leave out still makes it a failure of the code. The same phrase in another line, such as the output of a test, in a step that
+did not fail, or in a step that also failed for its own command (`Process completed with exit
+code 1.`), and a red test in the same job or in another one, keep the failure one of the code:
+a `ci` finding. When the log of the failed step is missing the finding waits for it, as
+[below](#ci-failures-without-the-log-of-the-failed-step). The failure is of the infrastructure
+when every failed job is such a job or one of the jobs above. Such a refusal is no re-run
+either: a [re-run of the failures not pertinent to the
+PR](reference.md#ci-failures-not-pertinent-to-the-pr) is not made when the log of a failed job
+holds it, since it would meet the same quota. Its escalation records `cause:
+ci_artifact_quota` and the failed jobs of the head: the same failure, read again, does not
+resume the PR, which resumes by itself only when the CI of the same head runs again, with
+other failed jobs (a re-run) or none.
 
 Such a failure opens no `ci` finding and counts no review round, at the round limit too, where
 it does not become a `round_limit`. The PR gets an escalation of class `ci_infrastructure`,

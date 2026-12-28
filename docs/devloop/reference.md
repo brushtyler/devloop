@@ -1628,7 +1628,13 @@ re-runs nothing and resumes by itself when the CI of the same head runs again ([
 the infrastructure](guide.md#ci-failures-of-the-infrastructure)). To tell it the dispatcher reads
 each failed job (`GET /repos/<repo>/actions/jobs/<id>`) and its annotations
 (`GET /repos/<repo>/check-runs/<id>/annotations`), with the `actions: read` and `checks: read`
-its app already has; a job it cannot read leaves the failure to the rules above.
+its app already has; a job it cannot read leaves the failure to the rules above. A job whose
+steps ran counts too when its only failed step is the upload of an artifact that GitHub refused
+for the artifact storage quota (#1146): the dispatcher reads it in the failed step of [the CI
+finding](#the-ci-finding), in its whole log and not only in the lines the finding shows, after
+the re-run check, and no re-run is made when the
+log of a failed job holds that refusal (`Failed to CreateArtifact: Artifact storage quota has
+been hit`), since it would meet the same quota.
 
 A fix that makes no commit, when the only open blocking findings of the PR are `ci` findings and
 the CI of the head, read again once the fix is recorded, still fails (its checks, or with

@@ -280,9 +280,16 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
     ``_failure_blocks``), they come first, within ``FAILURE_SHARE`` of each limit, then
     ``FAILURES_GAP`` when lines are left out between them and the rest, then the last lines of
     the log within what is left, where the failure lines they reach count only once."""
-    lines = [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
-             for line in (log or '').splitlines()]
-    return _selected_lines(lines, max_lines, max_chars)
+    return _selected_lines(step_log_lines(log), max_lines, max_chars)
+
+
+def step_log_lines(log):
+    """Every line of ``log``, a failed log as ``failed_step_lines`` reads it, without the job,
+    step and timestamp `gh` puts before each line and the colour codes: what reads the whole
+    failed step, such as the classification of the artifact quota (#1146), and not the lines
+    shown of it."""
+    return [_ANSI.sub('', _GH_LOG_PREFIX.sub('', line, count=1)).rstrip()
+            for line in (log or '').splitlines()]
 
 
 def command_output_tail(output, max_lines=TEST_OUTPUT_LINES, max_chars=TEST_OUTPUT_CHARS,

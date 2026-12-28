@@ -61,6 +61,9 @@ system's `/tmp`, where the cache of the logs (`gh-cli-cache`) may belong to anot
 `CI.job_details` reads a GitHub Actions job (its runner and its steps) and
 `CI.check_annotations` the annotations of a check run, to tell a CI that never ran from a CI that
 failed (#879, [CI failures of the infrastructure](devloop/guide.md#ci-failures-of-the-infrastructure)).
+`infrastructure_reason` of `devloop/github.py` reads those data, and with the whole log of the
+failed step (`artifact_quota_hit`) also the refusal of the artifact service for the storage quota
+(#1146).
 
 `Tracker` also has `issue_dependencies` (#277): the native "blocked by" dependencies of an
 issue, with the state of each blocking issue, the reason of its closure (`stateReason`, #671),
