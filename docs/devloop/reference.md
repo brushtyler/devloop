@@ -2901,7 +2901,10 @@ alerts the supervisor before a group runs out:
   record sends a copy. Before the send an activation or a reopening is marked
   (`quota.Alerts.sending`, `tried` of the episode, cleared by `quota.Alerts.unsent` when the
   send fails), so that an episode whose notice may have gone ends with its resolution; when
-  the mark cannot be written the event is not sent, and tried again.
+  the mark cannot be written the event is not sent, and tried again. When the mark cannot be
+  cleared after a failed send, a line of the log says so: the event stays due all the same, its
+  next send clears or confirms the mark, and an episode that ends first is told with its
+  resolution.
 - **The queue goes on.** An alert stops nothing: the work that can still run runs, and a group
   without quota is skipped by its turns as before ([fallback models](#fallback-models)). A file
   that cannot be read counts as empty; one that cannot be written is a line of the log.

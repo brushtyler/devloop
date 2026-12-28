@@ -4832,7 +4832,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def _send_quota(self, event, notice, text, what):
         """Send the notice of ``event`` (``_notify_quota``), marked before it goes: whether it
         went (``notify.tell``). Not sent when the mark cannot be written; a failed send clears
-        the mark, and stays due."""
+        the mark, and stays due. When the mark cannot be cleared either, the log says so: the
+        event stays due all the same, and its next send clears or confirms the mark."""
         try:
             self.quota_alerts.sending(event)
         except OSError as exc:
@@ -4846,8 +4847,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return True
         try:
             self.quota_alerts.unsent(event)
-        except OSError:
-            pass  # the mark stays: at worst a resolution of an activation that did not go
+        except OSError as exc:
+            # The event stays due all the same; the mark stays until the next send of it
+            # clears or confirms it, and an episode that ends before then is resolved.
+            self.log(f'{what}: not delivered, its mark not cleared in the state_dir '
+                     f'({type(exc).__name__}): tried again at the next tick; if the episode '
+                     'ends first, its resolution is told although its activation may not '
+                     'have gone')
+            return False
         self.log(f'{what}: not delivered, tried again at the next tick')
         return False
 

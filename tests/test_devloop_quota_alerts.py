@@ -864,6 +864,27 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
                          ['activation', 'resolution'])
         self.assertEqual(self.quota_alerts.notices(), [])
 
+    def test_a_failed_activation_whose_mark_cannot_be_cleared_is_told_once_later(self):
+        # #1097, R3-1: the error of ``unsent`` is told in the log, and the event stays due.
+        d = self.make()
+        self.memory.record_group('claude', 'quota', NOW + 5 * HOUR)
+        Box.fail = True
+        with mock.patch.object(Alerts, 'unsent', side_effect=OSError('read-only')):
+            d._watch_quota()
+        Box.fail = False
+        self.assertEqual(Box.sent, [])
+        self.assertTrue([line for line in self.logs
+                         if 'its mark not cleared in the state_dir (OSError)' in line])
+        self.assertEqual([e['event'] for e in self.quota_alerts.notices()], ['activation'])
+        self.clock.now += 901
+        self.make()._watch_quota()  # a restart: the activation goes, once
+        self.clock.now += 901
+        self.make()._watch_quota()
+        (text,) = Box.sent
+        self.assertEqual(envelope_fields(text)['delivery'],
+                         f'quota_exhausted:-:claude.{NOW}@activation.0')
+        self.assertEqual(self.quota_alerts.notices(), [])
+
     def test_each_re_arm_has_a_delivery_of_its_own(self):
         d = self.make()
         self.memory.record_group('claude', 'quota', NOW + 30 * HOUR)
