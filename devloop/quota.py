@@ -25,6 +25,25 @@ counts from the latest ``read_at``, or without any reading from the first such t
 ``Alerts`` keeps them in ``<state_dir>/quota-alerts.json`` with the alerts pending and those
 already given, as ``testcost.History`` does for #761: each kind is alerted once per group in
 ``window_hours``, then due again while its cause lasts.
+
+The same alerts are told to the control plane in the mailbox (#1097), by the dispatcher and so
+also with the supervisor stopped: each ``<kind>:<group>`` that ``Alerts.check`` makes due opens
+an **episode** (its activation, or its reopening after a resolution), told again at each re-arm
+of #1093 while its cause lasts; once the cause is gone, a reading of the group taken after the
+episode began and not older than ``max_age_hours`` that shows it over (``restored``) ends it
+with one resolution. The mere end of a cause (a reading grown old, a window whose reset passed
+without a new reading, the memory of a group without quota expired) proves nothing, and the
+episode stays open; nor does a partial reading: a group without quota ends only when each window
+it was seen exhausted in states again an explicit status of available quota. ``Alerts.notices``
+gives the events not delivered yet, each with ``seq``, the number of its re-arm; an event stays
+there until ``Alerts.delivered`` records it, **after** its send: a stop before the record, or a
+failed send, leaves it due, and it is told again, never lost. The mailbox gives no receipt, so
+the delivery is at least once: a copy told again after a stop that came between the send and its
+record carries the same ``delivery`` line of the envelope (``<key>@<event>.<seq>``, distinct at
+each re-arm), and the reader keeps one. ``Alerts.sending`` marks an activation or a reopening
+before its send, so that an episode whose notice may have gone ends with its resolution, and
+``Alerts.unsent`` puts the mark back as it was before the send when the send failed or was held
+back: the mark of an earlier send that may have gone stays.
 """
 
 import fcntl
@@ -347,6 +366,11 @@ THRESHOLD_WINDOWS = {WEEK: ('seven_day', 'week_percent'), SHORT: ('five_hour', '
 READERS = frozenset({'claude', 'codex'})
 # The keys of ``[quota]`` (``Thresholds``).
 KEYS = ('week_percent', 'short_percent', 'window_hours', 'max_age_hours')
+# The events of an episode told in the mailbox (#1097): those of ``notify.EVENTS``, which this
+# module cannot import (``notify`` imports ``config``, which imports this module).
+ACTIVATION, REOPENING, RESOLUTION = 'activation', 'reopening', 'resolution'
+# How long a resolved ``<kind>:<group>`` is remembered, so that its next episode is a reopening.
+REMEMBER_SECONDS = 30 * 86400
 
 
 @dataclass(frozen=True)
@@ -429,8 +453,66 @@ def findings(readings, exhausted, expected, thresholds, now):
     return found
 
 
+def _window_names(value):
+    """The names of windows of a list kept in the state, those valid only."""
+    return [name for name in value if isinstance(name, str) and name] if isinstance(
+        value, list) else []
+
+
+def _available(win):
+    """Whether the window ``win`` of a reading states explicitly that its quota is available:
+    a ``status`` of its own, not one of ``EXHAUSTED_STATUSES``. A window missing, or with a use
+    or a reset alone, proves nothing."""
+    status = win.get('status') if isinstance(win, dict) else None
+    return isinstance(status, str) and bool(status) and status.lower() not in EXHAUSTED_STATUSES
+
+
+def restored(kind, reading, since, thresholds, now, windows=()):
+    """Whether ``reading`` (``Store.get`` of the group) ascertains the end of an episode of
+    ``kind`` begun at ``since`` (#1097): read after ``since`` and not older than
+    ``max_age_hours`` at ``now``, and showing the cause over: for a threshold, the use of its
+    window at most the threshold; for ``quota_exhausted``, no window exhausted and each window
+    the episode saw exhausted (``windows``; without any, those of ``THRESHOLD_WINDOWS``) in the
+    reading with an explicit status of available quota (``_available``): a partial reading
+    proves nothing; for ``quota_stale``, the reading itself."""
+    if not isinstance(reading, dict) or not isinstance(reading.get('windows'), dict):
+        return False
+    read = parse_iso(reading.get('read_at'))
+    if read is None or read <= since or now - read > thresholds.max_age_hours * 3600:
+        return False
+    if kind in THRESHOLD_WINDOWS:
+        name, key = THRESHOLD_WINDOWS[kind]
+        win = reading['windows'].get(name)
+        used = _finite_float(win.get('used_percent')) if isinstance(win, dict) else None
+        return used is not None and used <= getattr(thresholds, key)
+    if kind == EXHAUSTED:
+        names = list(windows) or sorted(name for name, _ in THRESHOLD_WINDOWS.values())
+        return not exhausted_windows(reading) and all(
+            _available(reading['windows'].get(name)) for name in names)
+    return kind == STALE
+
+
 def _empty_alerts():
-    return {'expected': {}, 'alerts': {}, 'pending': []}
+    return {'expected': {}, 'alerts': {}, 'pending': [], 'episodes': {}, 'resolutions': [],
+            'resolved': {}}
+
+
+def _valid_episode(entry):
+    return (isinstance(entry, dict) and _finite_float(entry.get('since')) is not None
+            and entry.get('event') in (ACTIVATION, REOPENING)
+            and isinstance(entry.get('due'), bool) and isinstance(entry.get('told'), bool)
+            and isinstance(entry.get('detail'), dict)
+            and isinstance(entry.get('tried', False), bool) and _valid_seq(entry.get('seq', 0)))
+
+
+def _valid_seq(seq):
+    return isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0
+
+
+def _valid_resolution(entry):
+    return (isinstance(entry, dict) and isinstance(entry.get('item'), str)
+            and _finite_float(entry.get('since')) is not None
+            and isinstance(entry.get('detail'), dict) and isinstance(entry.get('restored'), dict))
 
 
 def _valid_wait(entry):
@@ -452,8 +534,11 @@ class Alerts(_LockedState):
     """The alerts of the quota of a project (ADR 0010, section 4.5, #1093), in
     ``<state_dir>/quota-alerts.json`` under the exclusive ``flock`` of ``quota-alerts.lock``:
     ``{"version": 1, "expected": {group: {since, missed_at}}, "alerts": {key: {at, detail}},
-    "pending": [{key, at, due}]}``. A file that cannot be read, or whose content is invalid,
-    counts as empty.
+    "pending": [{key, at, due}],
+    "episodes": {key: {since, event, due, told, tried, seq, windows, detail}},
+    "resolutions": [{item, since, detail, restored}], "resolved": {key: at}}``, the last three
+    for the mailbox (#1097, ``notices``). A file that cannot be read, or whose content is
+    invalid, counts as empty.
 
     As ``testcost.History``, an alert goes through two states: ``check`` makes it **pending**,
     with a stable ``key``, and a pending ``<kind>:<group>`` is not due again; ``settle`` records
@@ -475,12 +560,21 @@ class Alerts(_LockedState):
         expected = data.get('expected') if isinstance(data.get('expected'), dict) else {}
         alerts = data.get('alerts') if isinstance(data.get('alerts'), dict) else {}
         pending = data.get('pending') if isinstance(data.get('pending'), list) else []
+        episodes = data.get('episodes') if isinstance(data.get('episodes'), dict) else {}
+        resolutions = (data.get('resolutions') if isinstance(data.get('resolutions'), list)
+                       else [])
+        resolved = data.get('resolved') if isinstance(data.get('resolved'), dict) else {}
         return {'expected': {group: {'since': wait['since'], 'missed_at': wait['missed_at']}
                              for group, wait in expected.items()
                              if isinstance(group, str) and group and _valid_wait(wait)},
                 'alerts': {key: entry for key, entry in alerts.items()
                            if isinstance(key, str) and _valid_alert(entry)},
-                'pending': [entry for entry in pending if _valid_pending(entry)]}
+                'pending': [entry for entry in pending if _valid_pending(entry)],
+                'episodes': {item: entry for item, entry in episodes.items()
+                             if isinstance(item, str) and _valid_episode(entry)},
+                'resolutions': [entry for entry in resolutions if _valid_resolution(entry)],
+                'resolved': {item: at for item, at in resolved.items()
+                             if isinstance(item, str) and _finite_float(at) is not None}}
 
     def _write(self, data):
         self._replace(dict(data, version=ALERT_VERSION))
@@ -503,8 +597,9 @@ class Alerts(_LockedState):
 
     def check(self, readings, exhausted, thresholds):
         """The ``{key: detail}`` of ``findings`` now whose ``<kind>:<group>`` was neither
-        alerted in ``window_hours`` nor pending, made one pending alert. ``OSError`` when the
-        file cannot be written."""
+        alerted in ``window_hours`` nor pending, made one pending alert; the episodes of the
+        mailbox advanced with them (``_episodes``). ``OSError`` when the file cannot be
+        written."""
         now = self.clock()
         window = thresholds.window_hours * 3600
         with self._locked() as data:
@@ -519,7 +614,131 @@ class Alerts(_LockedState):
             if due:
                 data['pending'].append({'key': f'quota:{uuid.uuid4().hex[:16]}', 'at': now,
                                         'due': due})
+            self._episodes(data, found, due, readings, thresholds, now)
         return due
+
+    @staticmethod
+    def _episodes(data, found, due, readings, thresholds, now):
+        """The episodes of the mailbox (#1097) at ``now``: an open one whose cause holds takes
+        its latest detail, and is due again when #1093 alerts it again (``due``, its re-arm, one
+        more ``seq`` when its event was delivered); one whose cause is gone ends once
+        ``restored`` ascertains it, with a resolution to tell when its activation was told or
+        may have been (``tried``: a stop after the send and before its record), silently
+        otherwise. A ``<kind>:<group>`` of ``due`` without an open episode opens one: a
+        reopening when it was resolved in ``REMEMBER_SECONDS`` or its resolution is still to
+        tell, an activation otherwise. An episode of ``quota_exhausted`` keeps the windows any
+        reading of its group showed exhausted while it was open (``windows``): its end needs
+        each of them available again (``restored``)."""
+        episodes, resolutions, resolved = data['episodes'], data['resolutions'], data['resolved']
+
+        def affected(item, episode):
+            kind, _, group = item.partition(':')
+            if kind == EXHAUSTED:
+                names = set(_window_names(episode.get('windows')))
+                names.update(name for name, _ in exhausted_windows(readings.get(group)))
+                episode['windows'] = sorted(names)
+        for item, episode in list(episodes.items()):
+            affected(item, episode)
+            if item in found:
+                episode['detail'] = found[item]
+                if item in due and not episode['due']:
+                    # A new event of the episode: a delivery of its own, distinct from the last.
+                    episode['due'] = True
+                    episode['seq'] = episode.get('seq', 0) + 1
+                continue
+            kind, _, group = item.partition(':')
+            reading = readings.get(group)
+            if not restored(kind, reading, episode['since'], thresholds, now,
+                            _window_names(episode.get('windows'))):
+                continue
+            del episodes[item]
+            if episode['told'] or episode.get('tried', False):
+                resolutions.append({'item': item, 'since': episode['since'],
+                                    'detail': episode['detail'],
+                                    'restored': {'read_at': reading['read_at'],
+                                                 'windows': _windows_view(reading)}})
+        for item, detail in due.items():
+            if item in episodes:
+                continue
+            again = item in resolved or any(r['item'] == item for r in resolutions)
+            episodes[item] = {'since': now, 'event': REOPENING if again else ACTIVATION,
+                              'due': True, 'told': False, 'tried': False, 'seq': 0,
+                              'detail': detail}
+            affected(item, episodes[item])
+        data['resolved'] = {item: at for item, at in resolved.items()
+                            if 0 <= now - at < REMEMBER_SECONDS}
+
+    def notices(self):
+        """The events of the episodes not delivered yet (#1097), oldest first: ``{item, event,
+        since, seq, detail}``, ``seq`` the number of the re-arm of the event (0 for a
+        resolution), and ``restored`` (the reading that ascertained it) for a resolution. An
+        event stays here until ``delivered`` records it."""
+        data = self._read()
+        events = [{'item': r['item'], 'event': RESOLUTION, 'since': r['since'], 'seq': 0,
+                   'detail': r['detail'], 'restored': r['restored']}
+                  for r in data['resolutions']]
+        events += [{'item': item, 'event': episode['event'], 'since': episode['since'],
+                    'seq': episode.get('seq', 0), 'detail': episode['detail']}
+                   for item, episode in data['episodes'].items() if episode['due']]
+        return sorted(events, key=lambda e: (e['since'], e['item'], e['event']))
+
+    @staticmethod
+    def _episode(data, event):
+        """The open episode of ``event`` (one of ``notices``), None when it is no longer open."""
+        episode = data['episodes'].get(event['item'])
+        return episode if episode is not None and episode['since'] == event['since'] else None
+
+    def sending(self, event):
+        """Mark ``event`` (one of ``notices``), before its send, as an activation or a
+        reopening whose notice may go: its episode then ends with a resolution also when the
+        dispatcher stops before ``delivered``. Returns whether the mark was already there: an
+        earlier send of the episode that may have gone (a stop after it and before its record),
+        for ``unsent``. Nothing for a resolution (False). ``OSError`` when the file cannot be
+        written: the caller does not send it, and tries again."""
+        return self._mark(event, True)
+
+    def unsent(self, event, earlier):
+        """Put back the mark of ``sending`` of ``event`` whose send failed or was held back as
+        it was before it (``earlier``, what ``sending`` returned): it stays due, tried again at
+        the next tick. An episode never told ends without a resolution; one whose earlier send
+        may have gone keeps its mark, and ends with its resolution also when the attempts after
+        it do not go (#1097, R4-1). ``OSError`` when the file cannot be written: the mark stays,
+        and at worst the episode ends with the resolution of an activation that did not go."""
+        self._mark(event, earlier)
+
+    def _mark(self, event, tried):
+        """Set ``tried`` on the open episode of ``event``: whether it was set before."""
+        if event['event'] == RESOLUTION:
+            return False
+        with self._locked() as data:
+            episode = self._episode(data, event)
+            if episode is None:
+                return False
+            before, episode['tried'] = episode.get('tried', False), tried
+            return before
+
+    def delivered(self, event):
+        """Record ``event`` (one of ``notices``) delivered, **after** its send: a resolution is
+        no longer to tell, and its ``item`` is remembered resolved; an activation or a
+        reopening is told, and no longer due unless a re-arm came after it (another ``seq``).
+        Until then the event stays due, with the same ``seq``: a stop before the record, or a
+        record that fails, tells it again, never loses it. ``OSError`` when the file cannot be
+        written."""
+        item, since = event['item'], event['since']
+        with self._locked() as data:
+            if event['event'] == RESOLUTION:
+                kept = [r for r in data['resolutions']
+                        if (r['item'], r['since']) != (item, since)]
+                if len(kept) != len(data['resolutions']):
+                    data['resolutions'] = kept
+                    data['resolved'][item] = self.clock()
+                return
+            episode = self._episode(data, event)
+            if episode is None:
+                return
+            episode['told'], episode['tried'] = True, False
+            if episode.get('seq', 0) == event['seq']:
+                episode['due'] = False
 
     def pending(self):
         """The alerts not published yet, oldest first: ``{key, at, due}``."""
