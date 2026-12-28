@@ -1348,9 +1348,12 @@ Q10-5, #1103):
 The grade, its source and its reasons are recorded in the `request` snapshot, the PR marker, the
 policy receipt's `reasons`, the authenticated `fix` and `sync` markers (so the grade acquired on
 a fix or conflict sync is recovered across restarts even without the optional ledger) and the
-ledger turns (`implement`, `review`, `fix`, `sync`). Selecting
-models and efforts per grade (Q10-6) and shifting grades by remaining quota (Q10-7) belong to
-later steps.
+ledger turns (`implement`, `review`, `fix`, `sync`). An agent may declare a scale,
+`[agents.<key>.grades.small]` and `[agents.<key>.grades.large]`, off by default: then the
+implementer works with the model and effort of the grade of the issue, the fixers and the
+reviewers with those of the grade of the PR, and the receipt binds them
+([Model and effort by grade](reference.md#model-and-effort-by-grade), Q10-6, #1104). Shifting
+grades by remaining quota (Q10-7) belongs to a later step.
 
 ### Readiness check before implementation
 

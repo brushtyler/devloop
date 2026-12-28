@@ -710,7 +710,7 @@ class RecordingSection55Tests(unittest.TestCase):
         d = Dispatcher(PCFG, gh, TreeWS(), impl_runner, ledger=led, log=lambda m: None)
         d._do_implement(7)
 
-        # Model and effort remain the configured implementer's (Q10-6 boundary).
+        # Without a scale the model and effort remain the configured implementer's (Q10-6).
         self.assertEqual(impl_runner.calls[0][0], IMPL)
         # Request snapshot and implement turn record grade, source and reasons.
         collected = ledger.collect(gh.issue_comments(7), signed=lambda login: True)

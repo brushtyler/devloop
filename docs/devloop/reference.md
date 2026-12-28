@@ -308,8 +308,9 @@ configuration stays.
 `[review_policy]` sets the
 [review level](#review-level-and-policy-receipt): `default_level` (1 or 2, default 1), the level
 `label` (default `reviews:2`), `sensitive_paths` and `sensitive_path_lists`; changing any of them,
-or the reviewers of the pool (their order, app, kind, model, effort, `review_args` or
-`fallback_models`), changes the policy version, so pending approvals need a new review.
+or the reviewers of the pool (their order, app, kind, model, effort, `review_args`,
+`fallback_models` or, when they have one, their [grade scale](#model-and-effort-by-grade)),
+changes the policy version, so pending approvals need a new review.
 `advisory_reviewer` (empty by default: off) names the agent of the
 [advisory review](guide.md#advisory-review-for-the-operator) of a PR in
 `agent:needs-operator` (#369); it may be the implementer, and an agent that is not configured,
@@ -3120,8 +3121,60 @@ Q10-5, #1103; `devloop/grade.py`):
 The grade, its source (`label`, `preflight`, `diff`, `default`; `quota` is reserved for Q10-7)
 and its reasons are recorded in the policy receipt's `reasons` (non-binding), in authenticated
 `fix` and `sync` markers, in ledger `request` and `turn` records, and in the PR marker
-([Work grade records](protocol.md#receipts)). Model and
-effort selection per grade (Q10-6) and quota-based grade shifting (Q10-7) are not part of Q10-5.
+([Work grade records](protocol.md#receipts)). The model and effort of each grade are those of
+the agent's scale ([Model and effort by grade](#model-and-effort-by-grade), Q10-6); quota-based
+grade shifting (Q10-7) is not part of either.
+
+### Model and effort by grade
+
+An agent may declare a **scale**: the model and effort it works with at the work grades `small`
+and `large` (ADR 0010, sections 5.1, 5.2, D-A, D-F, Q10-6, #1104; `AgentConfig.at_grade`). It is
+off by default, for every agent: without a scale, and at `normal`, the agent works with its
+configured profile (`model`, `effort`, `fallback_models`), as before. A table abilitates its
+grade, in `devloop/config.toml` or in the local overlay:
+
+```toml
+[agents.agy-reviewer.grades.small]
+model = "gemini-4-hydrogen"
+model_label = "Gemini 4 Hydrogen"
+effort = "high"
+provider = "google"
+# fallback_models = [...]   optional; without, the agent's, less the grade's model
+```
+
+- **Schema.** `model` and `model_label`, required; `effort`, for claude and codex the agent's when
+  omitted; and optionally `provider`, `quota_group` and `fallback_models`, with the schema of the
+  [fallback models](#fallback-models). For agy the model and the effort take the agent's two
+  forms (#763), and the level must be known. `normal` is the agent's own profile, never a table.
+- **Checks at startup.** Every model of the scale reasons at `high`, `xhigh` or `max`, as the
+  fallbacks: `small` changes the model, never lowers the effort below `high`; `large` may raise
+  it. With `review_policy.provider_quorum` or `fallback_provider_ban` every model of the scale
+  declares its `provider`; with `fallback_provider_ban` a model of a reviewer's scale counts as one
+  of its fallbacks, and a model of an implementer's scale as its model. An unknown grade, a
+  `normal` table, an unknown key, a grade model equal to the agent's own, a model listed twice in
+  a grade's chain or an effort below `high` stops devloop.
+- **Independence at startup (D-A).** When a reviewer of the pool, the findings-only reviewer or
+  an agent that may implement has a scale, no model a reviewer may review with, at any grade,
+  has the name of a model an agent that may implement may write with, at any grade: such a pair,
+  as `claude-implementer` with Sonnet at `small` and `claude-reviewer` with Sonnet, stops devloop
+  (`… is a model of 'claude-reviewer', which reviews, and of 'claude-implementer', which may
+  implement`). Pairs of configured models without a scale are checked per PR, as before.
+- **Who works at which grade (D-F (b)).** The implementer at the grade of the issue, the fixers
+  (fixes of a round and fixes a trusted user asks for) and the reviewers at the grade of the PR,
+  as [Work grade](#work-grade) computes them: its section 5.3 exceptions keep `small`, and so the
+  lighter model, away from every PR at review level 2, with security implications, on
+  operator-only paths or on the trust policy. Conflict syncs and the other turns keep the
+  configured profile. The model of a grade runs with its own chain of fallbacks.
+- **Independence and quorum at runtime (D-A).** The selection of the reviewers and every model a
+  review turn runs are checked (`choice.check`) with the profiles of the grade of the PR; the
+  authors of a PR include every model of the implementer in effect at every grade of its scale;
+  a grade model of a provider other than the reviewer's configured model is a fallback for the
+  rules of the fallbacks ([No fallback on the authors' provider](#no-fallback-on-the-authors-provider)).
+- **Traceability and approvals.** The profile of the grade is the one recorded in the turn, in the
+  PR marker, in the `fix` and review records and in the receipt's `profiles`: a rise of the grade
+  that changes a reviewer's model or effort voids its approvals. The scale of a reviewer of the
+  pool enters the policy version only when it has one: turning it on voids the approvals of the
+  open PRs, so it is turned on when no PR is close to the merge.
 
 ### Explicit operator merge reservations
 

@@ -49,7 +49,8 @@ default; the ``playwright.browsers`` of #1065, none by default; the ``visual_ref
 of #1062, none by default; the ``quota_group`` (empty by default, using the built-in table),
 ``quota_patterns`` (``RESOURCE_EXHAUSTED``, ``quota``, ``429``) and ``404`` in
 ``unavailable_patterns`` of #1090, ADR 0010; the ``quota`` of #1093, the thresholds of the
-code by default). A change of the
+code by default; the ``grades`` of the agents of #1104, no scale by default, and the ``grade``
+of a configuration derived from it, none for the configured one). A change of the
 project's own
 values updates it the same way, saying so: the restrictions, the
 test prefix and the documentation map of the SSDLC engine, removed with it (ADR 0007, R1, #538),
