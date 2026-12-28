@@ -27,7 +27,7 @@ from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merg
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
 from .grade import (GRADE_LABELS, conflict_text, grade_reason, issue_grade, label_grade,
-                    pr_grade, receipt_grade, recorded_grade)
+                    pr_grade, quota_reason, receipt_grade, recorded_grade, recorded_quota)
 from .hoststep import TEXTS as HOST_STEP_TEXTS
 from .hoststep import latest as latest_host_step
 from .operatorstep import CONFIRM_COMMAND as OPERATOR_STEP_DONE
@@ -52,6 +52,7 @@ from .choice import CANDIDATE, REVIEWERS, UNVERIFIABLE, ReviewContext
 from .choice import check as check_choice
 from .reviewerchoice import RECEIPT_FIELD, valid_set
 from .config import LEGACY_NEEDS_OPERATOR, quota_group_of, same_agent
+from .quota import low_week
 from .receipt import CONFLICT as RECEIPT_CONFLICT
 from .review import (DECISION, FINDING_COMMAND, current_round, last_round, open_findings,
                      owner_of, round_verdict, trust_policy_parts)
@@ -856,13 +857,35 @@ class MergeMixin:
         records = self._preflight_records(listed)
         return records[-1][1] if records else None
 
-    def _issue_grade(self, issue, readiness=None):
-        """Work grade of ``issue`` at takeover (ADR 0010, §5.2, §5.3, D-G)."""
+    def _issue_grade(self, issue, readiness=None, implementer=None):
+        """Work grade of ``issue`` at takeover (ADR 0010, §5.2, §5.3, §5.4, D-G, D-H), with the
+        shift of the quota of the group of the agent ``implementer`` (a key), if any."""
         preflight = readiness['record'] if readiness is not None else None
         return issue_grade(preflight=preflight, labels=issue.get('labels') or [],
                            labeled_events=issue.get('labeled') or (),
                            admitters=issue.get('admitters') or self.cfg.trusted_users,
-                           default_level=self.cfg.review_policy.default_level)
+                           default_level=self.cfg.review_policy.default_level,
+                           quota=self._quota_shifts([implementer] if implementer else ()))
+
+    def _quota_shifts(self, keys=None):
+        """The quota reasons of a first decision of a grade (ADR 0010, §5.4, D-D, D-H, Q10-7):
+        for the quota group of each agent of ``keys`` (every configured one with None) with a
+        ``small`` grade in its scale, its latest reading in ``self.quota_state`` when
+        ``quota.low_week`` finds its weekly window low; ``[]`` without the state of the
+        readings. Only agents with a scale: the others work at ``normal`` whatever the quota."""
+        if self.quota_state is None:
+            return []
+        agents = [self.cfg.agents[k] for k in (self.cfg.agents if keys is None else keys)
+                  if k in self.cfg.agents]
+        groups = sorted({quota_group_of(a) for a in agents
+                         if any(g == 'small' for g, _ in a.grades)} - {''})
+        now = self.clock()
+        shifts = []
+        for group in groups:
+            detail = low_week(self.quota_state.get(group), self.cfg.quota, now)
+            if detail is not None:
+                shifts.append(quota_reason(group, detail))
+        return shifts
 
     def _pr_admitters(self, pr):
         """Logins whose ``grade:*`` labels count on ``pr`` (ADR 0010, D-G): trusted users, and
@@ -898,9 +921,14 @@ class MergeMixin:
 
     def _pr_grade(self, pr, *, base, head, changes, level, reviews=None, issue_comments=None,
                   labels=None):
-        """Compute the work grade of ``pr`` at ``head`` (ADR 0010, §5.2, §5.3, D-F, D-G)."""
+        """Compute the work grade of ``pr`` at ``head`` (ADR 0010, §5.2, §5.3, §5.4, D-F, D-G,
+        D-H). The quota shifts only the first decision of the PR, made before any of its records
+        (normally at its first round), with the readings of now; every later head keeps the
+        groups it recorded (``recorded_quota``), and a record without them, such as one of
+        before Q10-7, shifts nothing."""
         all_reviews = pr.reviews if reviews is None else reviews
         records = all_reviews + pr.policy + pr.fixes + pr.syncs
+        quota = recorded_quota(records) if records else self._quota_shifts()
         present, events, admitters = self._pr_grade_labels(pr, labels)
         return pr_grade(changes=changes, numstat=self._diff_numstat(base, head), level=level,
                         merge_policy=self.cfg.merge,
@@ -908,7 +936,7 @@ class MergeMixin:
                         reviews=all_reviews,
                         preflight=self._issue_preflight(pr.issue, issue_comments),
                         labels=present, labeled_events=events, admitters=admitters,
-                        previous_grade=recorded_grade(records))
+                        previous_grade=recorded_grade(records), quota=quota)
 
     def _pr_grade_record(self, pr, *, issue_comments=None):
         """Grade record of ``pr`` for a fix or sync turn (ADR 0010, §5.5), computed from its
@@ -956,7 +984,9 @@ class MergeMixin:
                                       reviews=reviews, issue_comments=issue_comments)
             if decision.conflict:
                 return None
-            graded['grade'] = decision.grade
+            # The record, so each reviewer works at its own grade, the shift of the quota of its
+            # group included (ADR 0010, §5.4, Q10-7, ``AgentConfig.at_grade``).
+            graded['grade'] = decision.to_record()
             return grade_reason(decision)
         receipt = evaluate(policy, pr=pr.number, base=base, head=head, changes=changes,
                            labelers=self.gh.labelers(pr.number, policy.label),
@@ -1302,9 +1332,10 @@ class MergeMixin:
 
     @staticmethod
     def _receipt_grade(receipt):
-        """The work grade ``receipt`` records (ADR 0010, Q10-5), the one its reviewers review
-        at (Q10-6), or None for a receipt without one."""
-        return (receipt_grade(receipt) or {}).get('grade')
+        """The record of the work grade ``receipt`` records (ADR 0010, Q10-5), the one its
+        reviewers review at (Q10-6), each at its own grade when the quota of its group shifts it
+        (§5.4, Q10-7, ``grade.agent_grade``), or None for a receipt without one."""
+        return receipt_grade(receipt)
 
     def _fresh_receipt(self, pr, receipt):
         """``receipt`` with the reviewers a new round chooses (``_select`` with ``fresh``):

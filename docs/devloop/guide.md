@@ -1352,8 +1352,17 @@ ledger turns (`implement`, `review`, `fix`, `sync`). An agent may declare a scal
 `[agents.<key>.grades.small]` and `[agents.<key>.grades.large]`, off by default: then the
 implementer works with the model and effort of the grade of the issue, the fixers and the
 reviewers with those of the grade of the PR, and the receipt binds them
-([Model and effort by grade](reference.md#model-and-effort-by-grade), Q10-6, #1104). Shifting
-grades by remaining quota (Q10-7) belongs to a later step.
+([Model and effort by grade](reference.md#model-and-effort-by-grade), Q10-6, #1104).
+
+The quota left shifts the grade, only downwards and only for an agent with a `small` grade in
+its scale (ADR 0010, section 5.4, D-D, D-H, Q10-7, #1105): when the weekly window of its quota
+group has less than `shift_percent` of `[quota]` (default 30%) left, with the reset more than 24
+hours away, on a reading not older than `max_age_hours`, that agent does a `normal` work at
+`small`, and its turn records the grade `small` with the source `quota`. A missing or old
+reading, a `large` work, a section 5.3 exception or an agent without scale keep the ordinary
+grade. On a PR the decision is taken once, at its first round, and kept for every later head
+unless the diff makes it `large`, so a new reading never changes a reviewer's profile nor voids
+its approval ([The quota left shifts the grade](reference.md#the-quota-left-shifts-the-grade)).
 
 ### Readiness check before implementation
 

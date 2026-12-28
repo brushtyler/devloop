@@ -38,12 +38,25 @@ applied) and stays acquired when the diff shrinks, persisted through the PR's po
 and authenticated ``fix``/``sync`` records (independently of the optional ledger).
 The model and effort of each grade come from the agent's scale (``[agents.<key>.grades.*]``,
 ``config.AgentConfig.at_grade``, Q10-6): the implementer works at the grade of the issue, the
-fixers and the reviewers at the grade of the PR. Quota-based grade shifting (Q10-7) belongs to a
-later step.
+fixers and the reviewers at the grade of the PR.
+
+The quota left shifts the grade (ADR 0010, section 5.4, D-D, D-H, Q10-7): at the first decision
+of a work (the takeover of an issue; the first grade of a PR, normally its first round), each
+quota group of an agent with a ``small`` grade in its scale whose weekly window has less than
+``shift_percent`` left, with its reset more than 24 hours away (``quota.low_week``), is recorded
+as a ``{kind: 'quota', group, ...}`` reason, but only when the work is ``normal`` and none of the
+exceptions of section 5.3 holds. The grade of the work does not change: each agent of a recorded
+group with a ``small`` grade works it at ``small`` (``agent_grade``), and its turn records the
+grade ``small`` with the source ``quota`` (``agent_record``). A reading absent or too old, a
+``large`` work, an agent without scale or of another group keep the ordinary grade. On a PR the
+groups recorded at its first decision stay for every later head (``recorded_quota``): a new
+reading neither adds nor removes one; a rise of the grade (``large``) or an exception at a head
+leaves them unused there.
 """
 
 from dataclasses import dataclass
 
+from .config import quota_group_of
 from .i18n import ENGLISH, Catalog
 from .planning import label_names
 from .policy import link_target, receipt_of
@@ -57,8 +70,8 @@ GRADES = (SMALL, NORMAL, LARGE)
 RANK = {SMALL: 0, NORMAL: 1, LARGE: 2}
 DEFAULT_GRADE = NORMAL
 
-# Sources of a grade decision (ADR 0010, section 5.5).
-# ``SOURCE_QUOTA`` is reserved for Q10-7 (section 5.4).
+# Sources of a grade decision (ADR 0010, section 5.5). ``SOURCE_QUOTA``: the grade an agent
+# works at when the quota of its group shifted a ``normal`` work (section 5.4, Q10-7).
 SOURCE_LABEL = 'label'
 SOURCE_PREFLIGHT = 'preflight'
 SOURCE_DIFF = 'diff'
@@ -85,6 +98,9 @@ EXC_REVIEW_LEVEL = 'review_level'
 EXC_SECURITY = 'security'
 EXC_OPERATOR_ONLY = 'operator_only'
 EXC_TRUST_POLICY = 'trust_policy'
+
+# The kind of the reason that records the shift of the quota of a group (section 5.4, Q10-7).
+KIND_QUOTA = 'quota'
 
 MAX_LISTED_PATHS = 50
 MAX_REASON_CHARS = 300
@@ -137,6 +153,91 @@ def max_grade(grades):
     for g in grades:
         best = higher(best, g)
     return best
+
+
+def quota_reason(group, detail):
+    """The reason that records the shift of the quota of ``group`` (ADR 0010, section 5.4):
+    ``detail`` is ``quota.low_week`` of its reading."""
+    return {'kind': KIND_QUOTA, 'group': group, **detail}
+
+
+def quota_reasons(record):
+    """The quota reasons (``quota_reason``) of the grade record ``record``, in order."""
+    if not isinstance(record, dict):
+        return []
+    return [r for r in record.get('reasons') or ()
+            if isinstance(r, dict) and r.get('kind') == KIND_QUOTA
+            and isinstance(r.get('group'), str) and r['group']]
+
+
+def with_quota(grade, exceptions, reasons, quota):
+    """``reasons`` with the quota reasons ``quota`` when they shift the work (ADR 0010, section
+    5.4, D-H): only a ``normal`` work without exceptions of section 5.3; ``large`` never goes
+    down, and an exception keeps every agent at least at ``normal``."""
+    if grade != NORMAL or exceptions or not quota:
+        return reasons
+    groups = set()
+    for reason in quota:
+        if reason['group'] not in groups:
+            groups.add(reason['group'])
+            reasons.append(dict(reason))
+    return reasons
+
+
+def _scaled_small(agent):
+    return any(grade == SMALL for grade, _ in getattr(agent, 'grades', ()) or ())
+
+
+def agent_grade(grade, agent):
+    """The grade ``agent`` (a configured ``AgentConfig``) works at on a work of grade ``grade``:
+    a grade name, returned as it is, or a grade record (``GradeDecision.to_record``). A
+    ``normal`` record with a quota reason of the quota group of ``agent`` gives ``small`` when
+    its scale has that grade (ADR 0010, section 5.4, D-H); everything else, the grade of the
+    record."""
+    if not isinstance(grade, dict):
+        return grade
+    name = grade.get('grade')
+    if name != NORMAL or not _scaled_small(agent):
+        return name
+    group = quota_group_of(agent)
+    if group and any(r['group'] == group for r in quota_reasons(grade)):
+        return SMALL
+    return name
+
+
+def agent_record(record, agent):
+    """The grade record of the turn of ``agent`` on a work whose grade record is ``record``
+    (ADR 0010, section 5.5): ``record`` itself, unless the quota shifts the work for ``agent``
+    (``agent_grade``): then ``small`` with the source ``quota``, the reasons of the work and the
+    quota reason of its group only."""
+    if (not isinstance(record, dict) or record.get('grade') != NORMAL
+            or agent_grade(record, agent) != SMALL):
+        return record
+    group = quota_group_of(agent)
+    return {'grade': SMALL, 'source': SOURCE_QUOTA,
+            'reasons': [dict(r) for r in record.get('reasons') or ()
+                        if isinstance(r, dict)
+                        and (r.get('kind') != KIND_QUOTA or r.get('group') == group)]}
+
+
+def recorded_quota(records):
+    """The quota reasons recorded on a PR among ``records`` (its policy receipts and its
+    ``fix``/``sync`` records), one per group, the first found: those of the first decision of
+    its grade, which later heads keep (ADR 0010, section 5.4)."""
+    found, groups = [], set()
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        rec = receipt_of(record)
+        entries = [receipt_grade(rec) if rec is not None else None, record.get('grade')]
+        for entry in entries:
+            if not valid_record(entry):
+                continue
+            for reason in quota_reasons(entry):
+                if reason['group'] not in groups:
+                    groups.add(reason['group'])
+                    found.append(dict(reason))
+    return found
 
 
 def _latest_labelers(events):
@@ -281,8 +382,10 @@ def trust_policy_review_round(reviews):
     return min(rounds) if rounds else None
 
 
-def issue_grade(*, preflight=None, labels=(), labeled_events=(), admitters=(), default_level=1):
-    """Compute the grade of an issue at takeover (ADR 0010, sections 5.2, 5.3, 5.5, D-G).
+def issue_grade(*, preflight=None, labels=(), labeled_events=(), admitters=(), default_level=1,
+                quota=()):
+    """Compute the grade of an issue at takeover (ADR 0010, sections 5.2, 5.3, 5.4, 5.5, D-G,
+    D-H).
 
     Precedence:
     1. Incompatible admitted ``grade:*`` labels -> ``conflict`` (escalated as ``configuration``).
@@ -291,6 +394,9 @@ def issue_grade(*, preflight=None, labels=(), labeled_events=(), admitters=(), d
     4. Section 5.3 exceptions available on the issue (``default_level >= 2``, ``preflight``
        ``security: true``, ``preflight`` ``trust_policy != 'none'``) enforce minimum ``normal``,
        overriding both preflight and label.
+    5. ``quota``: the quota reasons of the groups whose weekly quota is low (``quota_reason``),
+       recorded only on a ``normal`` issue without exceptions (``with_quota``); the implementer
+       of such a group with a scale works it at ``small`` (``agent_grade``).
     """
     lbl_grade, lbl_name, lbl_by, conflict = label_grade(labels, labeled_events, admitters)
     if conflict:
@@ -324,14 +430,15 @@ def issue_grade(*, preflight=None, labels=(), labeled_events=(), admitters=(), d
                         'trust_policy': preflight['trust_policy']})
 
     effective = higher(base_grade, NORMAL) if exceptions else base_grade
+    reasons = with_quota(effective, exceptions, reasons, quota)
     return GradeDecision(grade=effective, source=source, reasons=tuple(reasons),
                          exceptions=tuple(dict.fromkeys(exceptions)))
 
 
 def pr_grade(*, changes, numstat=None, level=1, merge_policy=None, extra_trust_paths=(),
              reviews=(), preflight=None, labels=(), labeled_events=(), admitters=(),
-             previous_grade=None):
-    """Compute the grade of a PR head (ADR 0010, sections 5.2, 5.3, 5.5, D-F, D-G).
+             previous_grade=None, quota=()):
+    """Compute the grade of a PR head (ADR 0010, sections 5.2, 5.3, 5.4, 5.5, D-F, D-G, D-H).
 
     Precedence:
     1. Incompatible admitted ``grade:*`` labels -> ``conflict`` (escalated as ``configuration``).
@@ -340,6 +447,10 @@ def pr_grade(*, changes, numstat=None, level=1, merge_policy=None, extra_trust_p
     4. Section 5.3 exceptions enforce minimum ``normal``, overriding diff and label.
     5. Monotonicity: ``previous_grade`` (the highest grade already recorded on the PR) is a
        floor — the grade of a PR may rise between heads and never goes down.
+    6. ``quota``: the quota reasons of the first decision of the PR (``recorded_quota``, or the
+       readings of now at the first one), recorded only when the grade is ``normal`` and no
+       exception holds (``with_quota``): the agents of those groups with a scale review and fix
+       it at ``small`` (``agent_grade``). A ``large`` grade or an exception leaves them out.
     """
     lbl_grade, lbl_name, lbl_by, conflict = label_grade(labels, labeled_events, admitters)
     if conflict:
@@ -395,6 +506,7 @@ def pr_grade(*, changes, numstat=None, level=1, merge_policy=None, extra_trust_p
     if valid_grade(previous_grade) and RANK[previous_grade] > RANK[effective]:
         effective = previous_grade
         reasons.append({'kind': 'previous', 'grade': previous_grade})
+    reasons = with_quota(effective, exceptions, reasons, quota)
 
     return GradeDecision(grade=effective, source=source, reasons=tuple(reasons),
                          exceptions=tuple(dict.fromkeys(exceptions)))
@@ -449,6 +561,9 @@ TEXTS = Catalog(
         'reason_diff_unknown': '{files} files',
         'reason_default': 'default `{grade}`',
         'reason_previous': 'previous grade `{grade}` kept',
+        'reason_quota': ('quota of `{group}`: {left}% of the weekly window left, below '
+                         '{threshold}%, reset at {resets_at} (read at {read_at}): `small` for its '
+                         'agents with a scale'),
         'exc_review_level': 'minimum `normal`: review level {level}',
         'exc_security_preflight': 'minimum `normal`: security declared by preflight',
         'exc_security_review': 'minimum `normal`: security finding in round {round}',
@@ -474,6 +589,9 @@ TEXTS = Catalog(
         'reason_diff_unknown': '{files} file',
         'reason_default': 'default `{grade}`',
         'reason_previous': 'grado precedente `{grade}` mantenuto',
+        'reason_quota': ('quota di `{group}`: {left}% rimasto della finestra settimanale, sotto il '
+                         '{threshold}%, ricarica alle {resets_at} (letta alle {read_at}): `small` '
+                         'per i suoi agent con la scala'),
         'exc_review_level': 'minimo `normal`: livello di review {level}',
         'exc_security_preflight': 'minimo `normal`: sicurezza dichiarata dal preflight',
         'exc_security_review': 'minimo `normal`: finding di sicurezza nel round {round}',
@@ -496,6 +614,11 @@ def _listed_paths(t, reason):
     more = (reason.get('count') or len(paths)) - len(paths)
     return ', '.join(f'`{p}`' for p in paths[:5]), (t('more', n=more + max(0, len(paths) - 5))
                                                     if more + max(0, len(paths) - 5) > 0 else '')
+
+
+def _number(value):
+    """A percentage of a record as text, without useless decimals."""
+    return f'{value:g}' if isinstance(value, (int, float)) and not isinstance(value, bool) else '?'
 
 
 def _format_reasons(t, reasons):
@@ -522,6 +645,11 @@ def _format_reasons(t, reasons):
             parts.append(t('reason_default', grade=r.get('grade')))
         elif kind == 'previous':
             parts.append(t('reason_previous', grade=r.get('grade')))
+        elif kind == KIND_QUOTA:
+            parts.append(t('reason_quota', group=r.get('group'),
+                           left=_number(r.get('left_percent')),
+                           threshold=_number(r.get('threshold')), resets_at=r.get('resets_at'),
+                           read_at=r.get('read_at')))
         elif kind == 'exception':
             rule = r.get('rule')
             if rule == EXC_REVIEW_LEVEL:

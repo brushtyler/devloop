@@ -839,7 +839,14 @@ class AgentConfig:
         """The agent as it works at the work grade ``grade`` (ADR 0010, sections 5.1, 5.2, D-F):
         with the model, label, effort, provider, quota group and fallback models of that grade of
         its scale; the agent itself at ``normal``, at a grade its scale does not declare and
-        without a scale. Same key, CLI, arguments and commands: only the model changes."""
+        without a scale. Same key, CLI, arguments and commands: only the model changes.
+
+        ``grade`` may also be the grade record of the work (``grade.GradeDecision.to_record``):
+        then the grade the agent works at is ``grade.agent_grade``, which applies the shift of the
+        quota recorded in it (ADR 0010, section 5.4, Q10-7)."""
+        if isinstance(grade, dict):
+            from .grade import agent_grade  # grade imports this module through planning
+            grade = agent_grade(grade, self)
         scale = dict(self.grades)
         profile = scale.get(grade)
         if profile is None:
@@ -2205,7 +2212,8 @@ def _positive_numbers(table, name, keys):
 
 def parse_quota(table):
     """``[quota]`` (ADR 0010, section 4.5, #1093), facts of the project, each optional: the
-    thresholds of the alerts of the quota (``quota.Thresholds``), each a number above 0, the two
+    thresholds of the alerts of the quota and of the shift of the work grade (``shift_percent``,
+    ADR 0010, section 5.4, Q10-7) (``quota.Thresholds``), each a number above 0, the three
     percentages at most 100, and ``agy_reader`` (#1142), true or false, off by default. Anything
     else stops devloop."""
     switches = {}
@@ -2216,7 +2224,7 @@ def parse_quota(table):
         if not isinstance(value, bool):
             raise ConfigError(f'quota.{key}: expected true or false')
     values = _positive_numbers(table, 'quota', QUOTA_KEYS)
-    for key in ('week_percent', 'short_percent'):
+    for key in ('week_percent', 'short_percent', 'shift_percent'):
         if values.get(key, 0) > 100:
             raise ConfigError(f'quota.{key}: expected a percentage above 0 and at most 100')
     return QuotaThresholds(**values, **switches)
