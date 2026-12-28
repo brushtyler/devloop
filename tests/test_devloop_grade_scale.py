@@ -10,20 +10,25 @@ independence and quorum apply to the grade models at startup and at runtime (D-A
 """
 
 import dataclasses
+import tempfile
 import unittest
 
-from devloop import config, grade, markdown, policy
+from devloop import config, grade, markdown, policy, unavailability
 from devloop.choice import CANDIDATE, REVIEWERS, ReviewContext, banned_fallback, check
 from devloop.config import ConfigError, GradeModel
 from devloop.dispatcher import Dispatcher
 from helpers import devloop_project
-from helpers.devloop_fakes import SHA1
+from helpers.devloop_fakes import SHA1, FakeGH
 from test_devloop import CFG, IMPL, REV, FakeRunner, FakeWS, finding, fixed, implemented, pr, \
     raw_review
+from test_devloop_findings_reviewer import FINDINGS, KEY as FINDINGS_KEY, OPUS, SONNET, \
+    change as findings_change, dispatcher as findings_dispatcher, findings_data, level, \
+    parse as parse_roles
 from test_devloop_grade import GradeGH
+from test_devloop_implementer_app import RoleIdentities
 from test_devloop_ledger import TreeWS
 from test_devloop_preflight import PCFG, checked
-from test_devloop_reviewer_provider import declared, quorum_data
+from test_devloop_reviewer_provider import NOW, OFF, change, declared, quorum_data
 
 SMALL_DIFF = [{'path': 'x.py', 'links': [], 'added': 3, 'deleted': 0}]
 NORMAL_DIFF = [{'path': 'x.py', 'links': [], 'added': 120, 'deleted': 10}]
@@ -58,6 +63,17 @@ def lite(agent, suffix, effort='high', **over):
     """A ``GradeModel`` of ``agent``'s kind: its model with ``suffix``."""
     return GradeModel(model=f'{agent.model}-{suffix}', model_label=f'{agent.model_label} {suffix}',
                       effort=effort, **over)
+
+
+def graded(receipt, name):
+    """``receipt`` with the work grade ``name`` in its reasons, as ``_receipt`` records it (ADR
+    0010, Q10-5); ``name`` None: a receipt without a grade, as one written before Q10-5."""
+    reasons = [r for r in receipt.get('reasons') or ()
+               if not (isinstance(r, dict) and r.get('kind') == 'grade')]
+    if name is not None:
+        reasons.append({'kind': 'grade', 'grade': name, 'source': grade.SOURCE_DIFF,
+                        'reasons': []})
+    return dict(receipt, reasons=reasons)
 
 
 class ModelRunner(FakeRunner):
@@ -463,6 +479,238 @@ class RuntimeIndependenceTests(unittest.TestCase):
                                    [author])
         self.assertTrue(banned('small'))
         self.assertFalse(banned('large'))
+
+
+class OmittedValuesTests(unittest.TestCase):
+    """#1150: how ``provider`` and ``quota_group`` omitted in a table of the scale resolve, and
+    the approved boundaries of independence (D-A) and of the fallbacks (P5-6) at startup, with
+    the profiles of a grade and the ordinary ones apart."""
+
+    def test_an_omitted_provider_and_quota_group_are_never_the_agent_s(self):
+        data = devloop_project.by_role()
+        agy = dict(data['agents']['agy-reviewer'], quota_group='agy-account-b', grades={
+            'small': {'model': HAIKU, 'model_label': 'Claude Haiku on agy', 'effort': 'high'},
+            'large': {'model': 'gemini-4-carbon', 'model_label': 'Gemini 4 Carbon',
+                      'effort': 'xhigh'}})
+        codex = dict(data['agents']['codex-reviewer'],
+                     grades={'small': {'model': 'o9-mystery', 'model_label': 'Mystery'}})
+        cfg = config.parse_config(dict(data, agents=dict(
+            data['agents'], **{'agy-reviewer': agy, 'codex-reviewer': codex})))
+        agent = cfg.agent('agy-reviewer')
+        self.assertEqual((config.provider_of(agent), config.quota_group_of(agent)),
+                         ('google', 'agy-account-b'))
+        small, large = agent.at_grade('small'), agent.at_grade('large')
+        # Omitted: empty in the profile of the grade, never the agent's declared values.
+        self.assertEqual([(m.provider, m.quota_group) for m in (small, large)], [('', '')] * 2)
+        # Read from the grade's model: the prefix of its name and the default groups of agy.
+        self.assertEqual((config.provider_of(small), config.quota_group_of(small)),
+                         ('anthropic', 'agy-claude-gpt'))
+        self.assertEqual((config.provider_of(large), config.quota_group_of(large)),
+                         ('google', 'agy-gemini'))
+        # The fallbacks a grade takes from the agent keep their own, as in the agent's chain.
+        self.assertEqual([(m.model, config.provider_of(m), config.quota_group_of(m))
+                          for m in large.chain()[1:]],
+                         [('gemini-4-hydrogen-high', 'google', 'agy-gemini')])
+        # The profile records the grade's provider as declared, none, and the rules read it from
+        # the prefix of the model, as of the agent's.
+        profile = policy.agent_profile(small, None, 'review')
+        self.assertNotIn('provider', profile)
+        self.assertEqual(config.provider_of(profile), 'anthropic')
+        # A model of no known prefix: provider unknown, the default group of its CLI (codex);
+        # for the rules of the fallbacks it takes the place of the configured model.
+        mystery = cfg.agent('codex-reviewer').at_grade('small')
+        self.assertEqual((mystery.effort, config.provider_of(mystery),
+                          config.quota_group_of(mystery)),
+                         (cfg.agent('codex-reviewer').effort, '', 'codex'))
+        self.assertTrue(config.stands_in(mystery, cfg.agents))
+        self.assertTrue(config.stands_in(small, cfg.agents))
+        self.assertFalse(config.stands_in(large, cfg.agents))
+
+    def test_independence_at_startup_with_grade_and_ordinary_profiles(self):
+        """D-A (c): a name shared by a model of a grade and any model of the other side stops
+        devloop; one shared only by ordinary profiles, the agent's fallbacks a grade inherits
+        included, is checked per PR, as before."""
+        data = devloop_project.by_role()
+        haiku = {'model': HAIKU, 'model_label': 'Claude Haiku 5.5', 'effort': 'high'}
+        sonnet = {'model': 'claude-sonnet-5-5', 'model_label': 'Claude Sonnet 5.5',
+                  'effort': 'high'}
+        fable = {'model': FABLE, 'model_label': 'Claude Fable 5.2', 'effort': 'xhigh'}
+
+        def implementer_with(**table):
+            return dict(data, agents=dict(data['agents'], **{'claude-implementer': dict(
+                data['agents']['claude-implementer'], **table)}))
+        # A reviewer's grade model that is an ordinary fallback of the implementer.
+        refused(self, scaled(implementer_with(fallback_models=[haiku]), 'claude-reviewer',
+                             large=dict(haiku, effort='xhigh')),
+                'agents.claude-reviewer.grades.large.model', f"'{HAIKU}'", 'D-A')
+        # The implementer's ordinary fallback is the reviewer's ordinary model: with a scale on
+        # the implementer it still keeps its place, and devloop starts.
+        ordinary = scaled(implementer_with(fallback_models=[sonnet]), 'claude-implementer',
+                          large=fable)
+        cfg = config.parse_config(ordinary)
+        self.assertIn('claude-sonnet-5-5', [m.model for m in
+                                            cfg.agent('claude-implementer').at_grade('large')
+                                            .chain()])
+        # The same model as a fallback of the grade's own is a model of the scale.
+        refused(self, scaled(data, 'claude-implementer',
+                             large=dict(fable, fallback_models=[sonnet])),
+                'agents.claude-implementer.grades.large.model', "'claude-sonnet-5-5'",
+                'claude-reviewer', 'D-A')
+        # agy: the name counts, whatever the level of the id.
+        refused(self, scaled(data, 'agy-reviewer', large={
+            'model': 'claude-opus-5-5', 'model_label': 'Opus on agy', 'effort': 'max'}),
+                'agents.agy-reviewer.grades.large.model', "'claude-opus-5-5'",
+                'claude-implementer', 'D-A')
+
+    def test_the_ban_at_startup_with_grade_and_ordinary_profiles(self):
+        """P5-6 with the scales (ADR 0010, section 1): a grade model of a reviewer of its own
+        model's provider is the reviewer itself, never a fallback; a grade model of an agent
+        that may implement counts as its model."""
+        def banned(agents):
+            data = quorum_data(agents, quorum=False)
+            data['review_policy'] = dict(data['review_policy'], fallback_provider_ban=True)
+            return data
+        # claude-reviewer at large with Fable, of anthropic as Sonnet and as the implementer.
+        fable = {'model': FABLE, 'model_label': 'Claude Fable 5.2', 'effort': 'xhigh',
+                 'provider': 'anthropic'}
+        self.assertTrue(config.parse_config(banned({'claude-reviewer': dict(declared(
+            'claude', app='claude', model='claude-sonnet-5-5', model_label='Claude Sonnet 5.5'),
+            grades={'large': fable})})))
+        # agy-reviewer falls back on GPT, of openai: no agent that may implement is of openai,
+        # until agy-implementer works with GPT at small.
+        reviewer = declared('agy', app='agy')
+        reviewer['fallback_models'] = reviewer['fallback_models'] + [
+            {'model': 'gpt-6-mini-high', 'model_label': 'GPT 6 mini', 'provider': 'openai'}]
+        implementer = declared('agy', app='implementer')
+        agents = {'agy-reviewer': reviewer, 'agy-implementer': implementer}
+        self.assertTrue(config.parse_config(banned(agents)))
+        gpt = {'model': 'gpt-6-high', 'model_label': 'GPT 6', 'provider': 'openai'}
+        refused(self, banned(dict(agents, **{'agy-implementer': dict(implementer,
+                                                                     grades={'small': gpt})})),
+                'agents.agy-reviewer.fallback_models[1].provider', "'openai'",
+                "'agy-implementer'", 'fallback_provider_ban')
+
+
+class GradeRuntimePathTests(unittest.TestCase):
+    """#1150: the paths of a round at a grade other than ``normal`` (ADR 0010, Q10-6): the
+    recomputed receipt of a new round, the availability of a reviewer, the findings-only
+    reviewer, and a receipt without a grade, which keeps the configured profiles."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.memory = unavailability.Memory(tmp.name, clock=lambda: NOW)
+        # agy-reviewer reviews at small with GPT: another quota group than its Gemini chain,
+        # and independent of claude-implementer, by kind, model and provider.
+        self.gpt = GradeModel(model='gpt-6-high', model_label='GPT 6 on agy', effort='high',
+                              provider='openai')
+        self.cfg = with_scale(OFF, 'agy-reviewer', small=self.gpt)
+
+    def make(self, cfg=None):
+        gh = FakeGH()
+        self.logs = []
+        return Dispatcher(cfg or self.cfg, gh, FakeWS(), FakeRunner(), log=self.logs.append,
+                          identities=RoleIdentities(gh), memory=self.memory)
+
+    def test_the_availability_of_a_reviewer_at_the_grade(self):
+        self.memory.record_group('agy-gemini', 'quota', NOW + 3600)
+        d = self.make()
+        # Without a grade (a receipt without one), at normal and at a grade without a table:
+        # the configured chain, every model of agy-gemini.
+        for name in (None, 'normal', 'large'):
+            with self.subTest(grade=name):
+                self.assertTrue(d._unavailable_reviewer('agy-reviewer', grade=name))
+        # At small its turn would run GPT, of agy-claude-gpt.
+        self.assertFalse(d._unavailable_reviewer('agy-reviewer', grade='small'))
+        made = change(self.cfg, reviewer='agy-reviewer')
+        self.assertEqual(d._select(made, 1, fresh=True), (['codex-reviewer'], ''))
+        self.assertEqual(d._select(made, 1, fresh=True, grade='small'), (['agy-reviewer'], ''))
+        # The other way round: only the group of the grade is exhausted.
+        self.memory.forget_group('agy-gemini')
+        self.memory.record_group('agy-claude-gpt', 'quota', NOW + 3600)
+        self.assertFalse(d._unavailable_reviewer('agy-reviewer'))
+        self.assertTrue(d._unavailable_reviewer('agy-reviewer', grade='small'))
+        self.assertEqual(d._select(made, 1, fresh=True, grade='small'),
+                         (['codex-reviewer'], ''))
+
+    def test_the_receipt_of_a_new_round_at_the_grade(self):
+        self.memory.record_group('agy-gemini', 'quota', NOW + 3600)
+        d = self.make()
+        made = change(self.cfg, reviewer='agy-reviewer')
+        base = dict(d._receipt(made), level=1)
+        # The round before was codex's; the new round at small chooses agy again, with the
+        # profile of the grade, and keeps the grade of the receipt.
+        before = graded(dict(base, reviewers=['codex-reviewer'],
+                             profiles=[d._profile('codex-reviewer', 'review', grade='small')]),
+                        'small')
+        fresh = d._fresh_receipt(made, before)
+        self.assertEqual(fresh['reviewers'], ['agy-reviewer'])
+        self.assertEqual(fresh['profiles'], [d._profile('agy-reviewer', 'review', grade='small')])
+        # The model by its name, the level apart (#763).
+        self.assertEqual((fresh['profiles'][0]['model'], fresh['profiles'][0]['effort']),
+                         ('gpt-6', 'high'))
+        self.assertEqual(grade.receipt_grade(fresh)['grade'], 'small')
+        # A receipt without a grade: the configured profiles, and still no grade.
+        before = graded(dict(base, reviewers=['agy-reviewer'],
+                             profiles=[d._profile('agy-reviewer', 'review')]), None)
+        fresh = d._fresh_receipt(made, before)
+        self.assertEqual(fresh['reviewers'], ['codex-reviewer'])
+        self.assertEqual(fresh['profiles'], [d._profile('codex-reviewer', 'review')])
+        self.assertIsNone(grade.receipt_grade(fresh))
+        self.assertIsNone(d._receipt_grade(fresh))
+        # The same reviewers: the receipt of before, whatever the grade.
+        same = graded(dict(base, reviewers=['agy-reviewer'],
+                           profiles=[d._profile('agy-reviewer', 'review', grade='small')]),
+                      'small')
+        self.assertIs(d._fresh_receipt(made, same), same)
+
+    def test_the_findings_only_reviewer_at_the_grade_of_the_receipt(self):
+        # At large it would review with the implementer's very model: not another model.
+        clash = GradeModel(model=OPUS, model_label='Opus', effort='max')
+        cfg = with_scale(FINDINGS, FINDINGS_KEY, large=clash)
+        d = findings_dispatcher(cfg, FakeGH(), FakeWS(), FakeRunner(), lambda _: None)
+        for name, expected in ((None, [FINDINGS_KEY]), ('small', [FINDINGS_KEY]),
+                               ('normal', [FINDINGS_KEY]), ('large', [])):
+            with self.subTest(grade=name):
+                self.assertEqual(d._findings_reviewers(findings_change(cfg),
+                                                       graded(level(2), name)), expected)
+        # The other way round: configured with the implementer's model, independent at large.
+        cfg = with_scale(parse_roles(findings_data(agents={FINDINGS_KEY: dict(SONNET,
+                                                                             model=OPUS)})),
+                         FINDINGS_KEY, large=GradeModel(model=FABLE, model_label='Fable',
+                                                        effort='xhigh'))
+        d = findings_dispatcher(cfg, FakeGH(), FakeWS(), FakeRunner(), lambda _: None)
+        for name, expected in ((None, []), ('normal', []), ('large', [FINDINGS_KEY])):
+            with self.subTest(grade=name, configured=OPUS):
+                self.assertEqual(d._findings_reviewers(findings_change(cfg),
+                                                       graded(level(2), name)), expected)
+
+    def test_the_profile_chosen_the_turn_and_the_approval_agree(self):
+        """A level 1 round at small, end to end: the reviewer chosen with the profile of the
+        grade, its turn on that model, its record and the promoted receipt with that profile."""
+        agent = CFG.agent(REV)
+        small = lite(agent, 'lite')
+        cfg = with_scale(CFG, REV, small=small)
+        gh = GradeGH()
+        ws = FakeWS(head=SHA1)
+        ws.diff = SMALL_DIFF
+        runner = ModelRunner(raw_review('approve'))
+        gh.labels[100] = {'agent:review'}
+        d = Dispatcher(cfg, gh, ws, runner, log=lambda m: None)
+        d._do_review(pr(head=SHA1))
+        (used,) = runner.agents
+        self.assertEqual((used.model, used.grade), (small.model, 'small'))
+        expected = d._profile(REV, 'review', grade='small')
+        (review,) = [m for _, b in gh.comments if (m := markdown.read_marker(b, 'review'))]
+        self.assertEqual({k: review['profile'].get(k) for k in expected}, expected)
+        self.assertEqual(review['receipt']['profiles'], [expected])
+        self.assertEqual(grade.receipt_grade(review['receipt'])['grade'], 'small')
+        # The approval holds for the receipt computed now, and the PR is promoted with it.
+        self.assertEqual(policy.differences(review['receipt'], d._receipt(pr(head=SHA1))), [])
+        self.assertEqual(gh.labels[100], {'agent:ready-to-merge'})
+        (promoted,) = [m for _, b in gh.comments if (m := markdown.read_marker(b, 'policy'))]
+        self.assertEqual((promoted['event'], promoted['receipt']['profiles']),
+                         ('promoted', [expected]))
 
 
 if __name__ == '__main__':

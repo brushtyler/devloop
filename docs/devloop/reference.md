@@ -3146,6 +3146,17 @@ provider = "google"
   omitted; and optionally `provider`, `quota_group` and `fallback_models`, with the schema of the
   [fallback models](#fallback-models). For agy the model and the effort take the agent's two
   forms (#763), and the level must be known. `normal` is the agent's own profile, never a table.
+- **Omitted values.** A grade inherits from the agent only `effort` (claude and codex) and
+  `fallback_models` (the agent's, less the grade's model, each with its own `provider` and
+  `quota_group`). An omitted `provider` and `quota_group` are never the agent's, as for a
+  fallback model: the provider is the one the prefix of the grade's model names
+  (`claude-`, `gpt-`, `gemini-`), unknown otherwise (and so, for the rules of the fallbacks,
+  another provider than the configured model's), and the quota group the default one of the
+  CLI and of the grade's model (the quota groups of [Fallback models](#fallback-models)), a group
+  of its own otherwise. So a grade of agy with a Claude model, without `provider`, is of
+  `anthropic` and in `agy-claude-gpt`, even when the agent declares `google` or another group;
+  a key on another account declares its `quota_group` in each grade too. The rules of the
+  reviewers and the memory of the unavailable groups read these values, at the grade.
 - **Checks at startup.** Every model of the scale reasons at `high`, `xhigh` or `max`, as the
   fallbacks: `small` changes the model, never lowers the effort below `high`; `large` may raise
   it, also keeping the agent's own model (claude and codex: the same `model` with a higher
