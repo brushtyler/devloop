@@ -734,6 +734,7 @@ class ActionsMixin:
             if lease == pending.commit:
                 self.log(f'  {pending.branch} is already at {pending.commit[:12]}: the PR '
                          'opens without a new push')
+                self._confirm_pushed(pending)
                 return self._after_push(pending)
             pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
                                 auth=auth, commit=pending.commit, lease=lease,
@@ -741,11 +742,17 @@ class ActionsMixin:
                                                or self._push_protected(pending)))
             if not pushed:
                 return None
-            # What a retry finds on the branch after this push is its own (``_lease``).
-            pending.data['pushed'] = True
-            if not self.pending_pushes.put(pending):
-                self.log(f'  the push of {pending.commit[:12]} done is not written in state_dir')
+            self._confirm_pushed(pending)
             return self._after_push(pending)
+
+    def _confirm_pushed(self, pending):
+        """Keep with ``pending`` that its commit reached the branch (``data['pushed']``,
+        #1160), before what follows the push, whether this push sent it or a read found it
+        there: from then on a retry that finds the branch elsewhere, even back at the commit
+        read when the publication began, stops (``_lease``)."""
+        pending.data['pushed'] = True
+        if not self.pending_pushes.put(pending):
+            self.log(f'  the push of {pending.commit[:12]} done is not written in state_dir')
 
     def _lease(self, pending, auth):
         """The commit the branch of ``pending``, an implementation, is at on the remote

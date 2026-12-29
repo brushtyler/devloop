@@ -558,6 +558,34 @@ class PublicationTests(Restart, Case):
         self.assertIn('is at ffffffffffff, and was absent when the publication',
                       self.gh.threads[7][-1]['body'])
 
+    def test_a_branch_put_back_after_a_push_confirmed_by_the_retry_stops_the_next(self):
+        # #1160, R3-1: the push of the step reaches the branch, its answer and the read after
+        # it fail; the first retry finds the commit kept on the branch, and the PR gets an
+        # error of GitHub; someone puts the branch back at the commit read at the start: the
+        # second retry does not overwrite it, since the first confirmed the push.
+        d = self.start()
+        self.ws.remote['agent/issue-7'] = 'd' * 40  # an earlier attempt
+        self.lost_then_unread(d)
+        self.assertEqual(self.tick(d), [('implement', 7)])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'push_failed')
+        self.assertEqual(self.ws.remote['agent/issue-7'], SHA2)
+        kept = self.kept().get(7)
+        self.assertEqual((kept.data.get('pushed'), kept.data['lease']), (None, 'd' * 40))
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: HTTP 502'))
+        self.retry()
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.kept().get(7).data.get('pushed'), True)
+        self.ws.remote['agent/issue-7'] = 'd' * 40
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'd' * 40)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        self.assertIn('is at dddddddddddd since the push of the commit kept',
+                      self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
     def test_a_push_of_unknown_outcome_that_reached_the_branch_opens_the_pr(self):
         d = self.start()
         d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))

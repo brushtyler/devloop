@@ -2370,10 +2370,11 @@ remote when its publication begins, before any check and any push, and keeps tha
 the record: an earlier attempt, or none, which its push replaces, as the step does, under a
 lease (`--force-with-lease`) of that commit. The retry reads the branch again: at the commit
 kept, a push had reached it, even one whose answer was lost and could not be read back, and the
-PR opens without a new push; at the commit read when the publication began, the push is made
+PR opens without a new push, with the push kept as confirmed before it opens; at the commit read when the publication began, the push is made
 again under the same lease; at any other commit, or gone, someone changed it meanwhile, and the
 retry stops in the same way, without overwriting it, as it does when the branch is no longer at
-the commit kept after a push confirmed. A branch that moves between the read and the push is not
+the commit kept after a push confirmed, even back at the commit read when the publication
+began. A branch that moves between the read and the push is not
 overwritten either, and the retry stops. A record kept before this read takes the commit the
 retry reads as the earlier attempt. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
 then. A refusal of the push that is not transient (a rule of the branch) keeps nothing, as
