@@ -2121,7 +2121,8 @@ accept, applies nothing, as before (#899). The commands of a PR, with the form d
 - of the supervisor: `/devloop fix <request>`, `/devloop finding <round/reviewer/ID> withdrawn
   <reason>`, its `/devloop rereview <reason>` and the other commands of an escalation; it
   confirms no actions of the operator, and neither vetoes nor reconciles;
-- of both, only with `[merge] mode = "auto"`: `/devloop hold <reason>` and `/devloop release`.
+- of both, only with `[merge] mode = "auto"`: `/devloop hold <reason>`, `/devloop hold-merge
+  <reason>` and `/devloop release`.
 
 For example `/devloop operator-step done: the workflow is not needed` or `/devloop rereview
 decided`, with text on the same line, `/devloop fix: rename x`, `/devloop hold` without a
@@ -2154,6 +2155,7 @@ Only in `"auto"`. A PR comment whose first line, after the attribution header if
 
 ```text
 /devloop hold <reason>
+/devloop hold-merge <reason>
 /devloop release
 ```
 
@@ -2161,9 +2163,34 @@ holds or releases the merge. `hold` adds `agent:merge-hold`: the PR stays ready 
 merged. `release` removes the label, and the PR is merged once the directives hold; removing the
 label by hand does the same. A hold needs a reason.
 
+There are two holds, with the same label and the same block of the merge:
+
+- **`/devloop hold`** holds the merge and the work of the PR (#877, below): for a PR that waits
+  for a prerequisite, such as another PR that must reach `main` first, and that should spend
+  nothing meanwhile.
+- **`/devloop hold-merge`** holds only the merge (#1165): the reviews, the fixes, a `/devloop
+  fix` included, the CI and its rounds go on as without a hold. It is for a PR whose merge
+  waits for something outside devloop while its work may still change, such as the evidence of
+  a visual comparison that must be made, or attested again, on the head the fixes produce.
+
+The merge stays held in the same way by both, for as long as the label stays: devloop merges
+neither by itself nor with a [`/devloop merge`](#delegated-merge) of the supervisor, also after
+new commits, new reviews, a CI that runs again and a restart of the dispatcher, since the label
+is on GitHub and every check of the merge reads it again, up to the last moment. Every check of
+the current head stays as it is: after the release the PR is merged only once its current head
+meets every directive. Who may apply each hold, and who may release it, is the same: the
+identities below. The latest command applied sets the hold: a `hold` after a `hold-merge`
+stops the work too, a `hold-merge` after a `hold` lets it go on, and one `release` removes the
+label whichever hold set it. The dispatcher records which hold is in force in its `hold` record
+(`scope` `merge` for a `hold-merge`), so it is known again after a restart; an
+`agent:merge-hold` without such a record, added by hand or after a release, is a `hold`, while
+one removed and added again by hand keeps the hold of the latest record. The
+notice of a `hold-merge` is "Merge held, the work goes on" ("Merge trattenuto, il lavoro
+prosegue" in Italian).
+
 A hold stops the rounds of the PR too (#877): while `agent:merge-hold` is set, in any
-[merge mode](#merge-modes) and also added by hand, devloop starts no new review and no new fix
-of the PR, a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) included, so a PR held until another one
+[merge mode](#merge-modes) and also added by hand, unless its latest record is a
+`hold-merge`, devloop starts no new review and no new fix of the PR, a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) included, so a PR held until another one
 reaches `main` spends neither quota nor rounds meanwhile. A review or a fix already running when
 the hold arrives ends, and its outcome is recorded: its verdict, its fix, its labels. The rest
 goes on as usual: a hold or release command, the closures of findings, a sync with `main`, a
@@ -2181,8 +2208,9 @@ added after the other checks stops the merge (#519,
 The commands count only from the identity of `[roles].supervisor` (the GitHub App of that agent,
 or with `[roles.supervisor]` as a table the role app of
 [The supervisor app](reference.md#the-supervisor-app)) and from `trusted_users`. The dispatcher applies a command with a dispatcher comment that carries
-a `hold` marker (event, author, reason, head, and in `comment` the id of the comment it applied;
-the text, "Merge held" or "Merge released", is in the project's
+a `hold` marker (event, author, reason, head, `scope` `merge` for a `hold-merge`, and in
+`comment` the id of the comment it applied; the text, "Merge held", "Merge held, the work goes
+on" or "Merge released", is in the project's
 [language](reference.md#language-of-the-texts), #634),
 and that record spends the command it applied and every command written before it: a command
 written after it, even one that arrived while the record was being written, still waits to be
@@ -2930,8 +2958,8 @@ read), the command is refused, the answer says why, and the PR stays with the op
   point 1b). The whole PR is refused, the lines it adds to `docs/adr/README.md` included, even
   when every block carries a valid link; without a new file, the added lines of an existing ADR
   or of that README follow the rule above;
-- no `/devloop hold` of the supervisor or of a trusted user was written after the command: a
-  trusted user cancels a command still waiting this way;
+- no `/devloop hold` or `/devloop hold-merge` (#1165) of the supervisor or of a trusted user
+  was written after the command: a trusted user cancels a command still waiting this way;
 - the daily cap of the delegated merges is not reached.
 
 So two cases stay the operator's whatever the PR touches (ADR 0013, point 1b): a PR that
@@ -4580,7 +4608,7 @@ those of the registry; only the records the dispatcher signed count:
 
 | Measure | Key | In the list while | Why, since when, until when |
 |---|---|---|---|
-| A PR held with `/devloop hold`: its merge, its new reviews and its fixes (#877) | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
+| A PR held with `/devloop hold`: its merge, its new reviews and its fixes (#877); with `/devloop hold-merge`, its merge only (#1165) | `merge-hold:<PR>` | the open PR has `agent:merge-hold`: `/devloop release` or removing the label takes it out | the latest `hold` record of the PR, when it is a hold; a label added by hand has none |
 | A temporary capacity limit | `capacity:<key>` | a tick plans with it: the latest grant of the key, until its end, with its delegation on and within the caps, the rules of the tick | the `supervision` record of the grant on `[report] issue`, its end included |
 | A review round granted with `/devloop grant-round` | `grant-round:<PR>.<n>` | the PR is open, also once the round is used: closing the PR takes it out | the `supervision` record of the grant |
 | An extension of the cap of the delegated merges granted with `/devloop merge-budget` (#941) | `merge-budget:<comment>`, the id of the comment of the command | the cap of a tick counts it: from its command until its expiry, or only on its UTC day for one recorded before #941, the rules of the tick | the `supervision` record of the grant on `[report] issue`: the merges it adds per day and its expiry |

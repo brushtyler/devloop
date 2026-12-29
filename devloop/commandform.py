@@ -96,14 +96,17 @@ def forms(supervisor=False, merge_auto=False):
     """The commands of a PR of a trusted user in person, or with ``supervisor`` of the
     supervisor's identity: ``{name: (form, accepts)}``, ``name`` as written after
     ``/devloop``, ``form`` the form accepted and ``accepts`` whether a comment is that command
-    in that form. The hold and the release only with ``merge_auto``, the merge mode ``auto`` of
-    the configuration: in any other mode devloop ignores them whatever their form. The
+    in that form. The holds (``hold``, and ``hold-merge`` of #1165) and the release only with
+    ``merge_auto``, the merge mode ``auto`` of the configuration: in any other mode devloop
+    ignores them whatever their form. The
     supervisor's ``/devloop finding`` only withdraws (#820); the veto, the reconciliation and
     the confirmation of the actions of the operator are a trusted user's only."""
     found = {name: _escalation(name) for name in COMMANDS}
     found['fix'] = ('/devloop fix <request>', _fix)
     if merge_auto:
         found['hold'] = ('/devloop hold <reason>', lambda body: _merge('hold', body))
+        found['hold-merge'] = ('/devloop hold-merge <reason>',
+                               lambda body: _merge('hold-merge', body))
         found['release'] = ('/devloop release', lambda body: _merge('release', body))
     if not supervisor:
         # A trusted user's rereview is the request of a new review (#491), in its exact form;

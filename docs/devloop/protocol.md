@@ -670,7 +670,9 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   with the same identity checks as the snapshot):
   - the PR is open and in `agent:ready-to-merge`, without `agent:needs-operator`,
     `agent:needs-supervisor` or `agent:merge-hold`, and no hold or release command waits to be
-    applied;
+    applied. `agent:merge-hold` holds the merge whichever command set it: a `/devloop hold`, or
+    a `/devloop hold-merge` (#1165), whose `hold` record, with `scope` `merge`, lets the
+    reviews and the fixes of the PR go on ([Holding a merge](guide.md#holding-a-merge));
   - the head is the approved commit (at level 0, the promoted one), unchanged since the
     snapshot;
   - GitHub reports `mergeable` `MERGEABLE` and `mergeStateStatus` `CLEAN`;
