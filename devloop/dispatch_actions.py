@@ -1476,19 +1476,10 @@ class ActionsMixin:
         another escalation), one the PR moved on from (``_moved_since``: a ``/devloop retry``
         applied, for one, which already gave the PR back its label), a head moved since, a CI
         that is still the failure of the escalation, or checks that cannot be read."""
-        if operator:
-            position, anchor = self._operator_anchor(comments)
-            record = anchor['record'] if anchor['kind'] == 'notice' else {}
-        else:
-            escalations = self._dispatcher_records(comments, 'notice', 'escalation')
-            position, record = escalations[-1] if escalations else (-1, {})
-        key = record.get('key')
-        if (record.get('event') != 'escalation' or record.get('class') != CI_INFRASTRUCTURE
-                or record.get('to') != ('operator' if operator else 'supervisor')
-                or 'resumed' in record
-                or not isinstance(key, dict) or key.get('head') != head
-                or self._moved_since(comments, position)):
+        found = self._ci_escalation(head, comments, operator)
+        if found is None:
             return None
+        position, record = found
         comment = comments[position]
         try:
             details = self.gh.check_details(head)
@@ -1506,6 +1497,38 @@ class ActionsMixin:
             self.log(f'  the CI of {head[:12]} cannot be read: {exc}')
             return None
         return (record, state, comment) if state in ('pending', 'pass') else None
+
+    def _ci_escalation(self, head, comments, operator):
+        """``(position, record)`` of the ``ci_infrastructure`` escalation (#879) of the head
+        ``head`` that the PR of ``comments`` still waits on, in ``agent:needs-supervisor`` or,
+        with ``operator``, in ``agent:needs-operator``: the latest one the dispatcher routed
+        there, not resumed nor moved on from (``_moved_since``). None otherwise. Only a read of
+        ``comments``: nothing of GitHub is read again."""
+        if operator:
+            position, anchor = self._operator_anchor(comments)
+            record = anchor['record'] if anchor['kind'] == 'notice' else {}
+        else:
+            escalations = self._dispatcher_records(comments, 'notice', 'escalation')
+            position, record = escalations[-1] if escalations else (-1, {})
+        key = record.get('key')
+        if (record.get('event') != 'escalation' or record.get('class') != CI_INFRASTRUCTURE
+                or record.get('to') != ('operator' if operator else 'supervisor')
+                or 'resumed' in record
+                or not isinstance(key, dict) or key.get('head') != head
+                or self._moved_since(comments, position)):
+            return None
+        return position, record
+
+    def _ci_block(self, head, comments, operator):
+        """The cause of the ``ci_infrastructure`` escalation of ``head`` the PR still waits on
+        (#1156, ``_ci_escalation``), for the saturation of the queue
+        (``queuenotice.saturation``): its ``cause`` (``ci_artifact_quota``, ``ci_log_missing``),
+        ``ci_infrastructure`` for one of #879 without a cause; '' without one."""
+        found = self._ci_escalation(head, comments, operator)
+        if found is None:
+            return ''
+        cause = found[1].get('cause')
+        return cause if cause in (CI_ARTIFACT_QUOTA, CI_LOG_MISSING) else CI_INFRASTRUCTURE
 
     def _moved_since(self, comments, position):
         """Whether the item of ``comments`` moved on after the comment at ``position``, as

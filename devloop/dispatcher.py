@@ -2063,20 +2063,23 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except Exception as exc:  # a notice never stops the tick
             self.log(f'  queue notices: {method} failed ({type(exc).__name__}: {exc})')
 
-    def _queue_notices(self, snap, active):
+    def _queue_notices(self, snap, active, cfg=None):
         """At each tick (#1051): the stopped queue, with the ``snap`` of the plan and whether an
         action runs or starts (``active``), and the end of the cap of the authorizations of the
         supervisor, with those of today in the journal (None without it); and the blocked backlog
         (#1127), with the issues escalated to the operator or to the supervisor and whether the
-        operator paused devloop or the host is in maintenance."""
+        operator paused devloop or the host is in maintenance; and the saturation of the queue
+        (#1156), with the same pause or maintenance. ``cfg``: the configuration of the plan, with
+        the temporary capacity limits of the supervisor (#412); ``self.cfg`` without it."""
         if self.queue_notices is None:
             return
-        self._queue_notice('queue', snap, self.cfg, active)
+        cfg = cfg or self.cfg
+        self._queue_notice('queue', snap, cfg, active)
         rest = self.rest
         intentional = rest is not None and (rest.paused() is not None
                                              or rest.maintenance() is not None)
-        self._queue_notice('blocked', snap, self.cfg, active, self._escalated_issues,
-                           intentional)
+        self._queue_notice('blocked', snap, cfg, active, self._escalated_issues, intentional)
+        self._queue_notice('saturated', snap, cfg, intentional)
         journal = getattr(self.ledger, 'journal', None)
         try:
             count = len(journal.authorizations()) if journal is not None else None
@@ -2848,6 +2851,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                 # supervisor: a command written there almost in its form is answered all the
                 # same (#899), from the comments read here, and nothing else of it is applied.
                 held[number].malformed_commands = self._malformed_commands(comments)
+                # The CI cause it still waits on (#1156), for the saturation of the queue: from
+                # the comments read here, without other reads.
+                held[number].ci_block = self._ci_block(heads[number], comments, operator)
             elif not is_pr and malformed is not None:
                 # So is one written on an issue waiting for the supervisor or the operator
                 # (#968), such as a ``/devloop decide:``, with the commands of an issue.
@@ -2862,12 +2868,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                          anchor={'kind': 'notice', 'record': pending['escalation']},
                          trace_only=not pending['resume'])
                     if pending else self._supervisor_view(number, comments, operator))
-            if (view is None and is_pr and number in heads
-                    and self._ci_resumable(heads[number], comments, operator) is not None):
+            resumed = (self._ci_resumable(heads[number], comments, operator)
+                       if view is None and is_pr and number in heads else None)
+            if resumed is not None:
                 # Without a command, a ci_infrastructure escalation whose CI runs again (#879):
-                # the PR resumes by itself (``_ci_resume``).
+                # the PR resumes by itself (``_ci_resume``), and waits no longer on the cause
+                # of its escalation (#1156).
                 view = {'command': CI_RESUME, 'reason': '', 'by': 'devloop', 'comment': None,
                         'step': 'review', 'anchor': {'kind': 'notice', 'record': {}}}
+                held[number].ci_block, held[number].ci_resumed = '', resumed[1]
             if view is not None:
                 found.append(dict(view, number=number, pr=is_pr))
         # A command whose escalation to the operator lost its labels by hand (#915).
@@ -3245,7 +3254,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             actions = self.rest.apply(actions, snap)
         prs = {pr.number: pr for pr in snap.prs}
         if not dry_run:
-            self._queue_notices(snap, bool(actions))
+            self._queue_notices(snap, bool(actions), cfg)
         self.log(f'{"[dry-run] " if dry_run else ""}{pr_counts_line(snap, cfg)}')
         if dry_run:
             for line in queue_lines(snap):
@@ -3340,7 +3349,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if pending and self._restart_wait_over(running):
             return []
         started = admit(actions, issue_of, running, workers.free())
-        self._queue_notices(snap, bool(running) or bool(started))
+        self._queue_notices(snap, bool(running) or bool(started), cfg)
         self.log(f'{pr_counts_line(snap, cfg)}; running: '
                  + (', '.join(f'{a.kind} #{a.number}' for a, _ in running) or 'none'))
         for action in started:

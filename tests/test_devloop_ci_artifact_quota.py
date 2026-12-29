@@ -11,14 +11,16 @@ the output of a test or in another step, stays a ci finding; a log missing waits
 (#1055).
 """
 
+import dataclasses
 import unittest
 
+from devloop import queuenotice
 from devloop.dispatch_actions import CI_ARTIFACT_QUOTA, TEXTS
 from devloop.github import (ARTIFACT_QUOTA, artifact_quota_hit, artifact_quota_refused,
                             infrastructure_reason)
 from devloop.localtests import failed_step_lines, step_log_lines
 from devloop.supervision import CI_INFRASTRUCTURE
-from test_devloop import SHA1, pr, raw_review
+from test_devloop import SHA1, pr, raw_review, ready
 from test_devloop_ci_infrastructure import RUN, InfraGH, check, ran
 from test_devloop_ci_rerun import suite_log
 from test_devloop_supervision import AUTO, REVIEW, SUPER, Case, Identities, StepRunner, SupWS
@@ -150,6 +152,36 @@ class QuotaTests(Case):
         self.assertEqual(self.tick(d), [('review', 100)])
         (review,) = self.reviews()
         self.assertEqual(review['round'], 1)  # the round count did not change
+
+    def test_the_snapshot_reads_the_cause_the_pr_waits_on(self):
+        """#1156: the cause of the escalation of the head, read from the thread the snapshot
+        reads already, for the saturation of the queue; gone once the PR resumes."""
+        d = self.make()
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [''])
+        self.tick(d)
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [CI_ARTIFACT_QUOTA])
+        self.gh.details = [check(2, name=VISUAL, conclusion='success', bucket='pass')]
+        self.tick(d)  # the CI of the same head runs again: it resumes
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [''])
+
+    def test_a_ci_that_runs_again_no_longer_saturates_the_queue(self):
+        """#1156: the snapshot that plans the ci-resume of a PR whose CI runs again no longer
+        counts it on the cause of its escalation, nor among the PRs that do not move on."""
+        d = self.make()
+        self.tick(d)
+        cfg = dataclasses.replace(self.cfg, max_open_prs=1)
+        snap = d.snapshot()
+        snap.ready_issues = [ready(8)]
+        self.assertEqual(list(queuenotice.saturation(snap, cfg)), ['ci-artifact-quota'])
+        self.gh.details = [check(2, name=VISUAL, conclusion='in_progress', bucket='pending')]
+        snap = d.snapshot()
+        (pr,) = snap.prs
+        self.assertEqual((pr.ci_block, pr.ci_resumed), ('', 'pending'))
+        self.assertIn(('ci-resume', 100),
+                      [(item['command'], item['number']) for item in snap.supervised])
+        snap.ready_issues = [ready(8)]
+        self.assertFalse(queuenotice.stuck(pr, cfg))
+        self.assertEqual(queuenotice.saturation(snap, cfg), {})
 
     def test_a_concurrent_red_test_is_a_ci_finding(self):
         d = self.make()

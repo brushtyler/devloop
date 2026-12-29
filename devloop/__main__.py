@@ -1419,6 +1419,10 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
                             out=lambda line: log(f'news: {line}'), err=log)
     stream = events.Stream(state)
     producer = events.Producer(watcher, stream, log=log)
+    if getattr(dispatcher, 'queue_notices', None) is not None:
+        # The saturation of the queue (#1156): its episodes in the stream too, for the
+        # supervisor, who does not read the mailbox of the operator.
+        dispatcher.queue_notices.publish = producer.publish
     issue = cfg.run.alert_issue
     # #684: the issue of the alerts for the sentinel of the roles at rest, which reads the
     # stream but not the overlay.

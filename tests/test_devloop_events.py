@@ -3,8 +3,10 @@
 import contextlib
 import os
 import re
+import shlex
 import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -17,7 +19,8 @@ from devloop.watch import ERROR_LINE, NOTHING_NEW, Watcher
 
 from test_devloop_watch import TRUST, FakeGitHub
 
-LINE = re.compile(r'(\d+) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (.*)')
+OPS = Path(__file__).resolve().parents[1] / 'ops'
+LINE =re.compile(r'(\d+) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (.*)')
 NOW = datetime(2026, 11, 26, 10, 30, 5, tzinfo=timezone.utc)
 
 
@@ -176,6 +179,37 @@ class ProducerTests(StreamCase):
     def producer(self, watcher, **kwargs):
         self.logs = []
         return events.Producer(watcher, self.stream(), log=self.logs.append, **kwargs)
+
+    def test_the_dispatcher_publishes_its_lines_beside_the_reads(self):
+        """#1156: the urgent saturation of the queue goes to the stream from a tick, while the
+        producer's thread writes its reads: one writer at a time, the numbers in order, and the
+        wake-up of the supervisor wakes on it; the loop itself is not woken by it."""
+        producer = self.producer(FailingWatcher([]))
+        line = ('queue-saturated:-:max-parked-prs.1796810400 (activation) urgent since '
+                '2026-12-09T10:00:00Z: 1 items impeded by max-parked-prs (verified): #7; next: '
+                'merge or close the parked PRs (the operator)')
+
+        def reads():
+            for i in range(200):
+                producer.stream.append([f'PR #{i} CI pass'])
+        thread = threading.Thread(target=reads)
+        thread.start()
+        for _ in range(200):
+            self.assertTrue(producer.publish([line]))
+        thread.join()
+        numbers = [int(n) for n, _, _ in self.lines()]
+        self.assertEqual(numbers, list(range(1, 401)))
+        self.assertIn(f'news: {line}', self.logs)
+        self.assertFalse(producer._news.is_set())
+        woken = subprocess.run(
+            ['bash', '-c', f'. {shlex.quote(str(OPS / "lib.sh"))}; '
+             'ops_role_event supervisor "$1"', '-', f'10:00 {line}'],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(woken.returncode, 0, woken.stderr)
+        # A stream that cannot be written: False, logged, the tick goes on.
+        with mock.patch.object(producer.stream, '_append', side_effect=OSError('full')):
+            self.assertFalse(producer.publish([line]))
+        self.assertTrue(any('could not be written' in log for log in self.logs), self.logs)
 
     def test_the_events_of_the_watcher_go_to_the_stream_before_its_state(self):
         gh = FakeGitHub()
