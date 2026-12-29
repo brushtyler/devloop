@@ -625,10 +625,24 @@ capacity:
   itself (`strict` or `auto` for its level) is not parked, nor is one whose merge mode cannot
   be computed in that tick.
 
+The PRs in **full hold** (#1166), those with `agent:merge-hold` ([Holding a
+merge](#holding-a-merge)), are counted apart and take the slots of neither limit: devloop starts
+no review, fix nor merge of them, so independent work goes on while they wait. A held PR that is
+also parked (`agent:needs-operator`, or ready with a merge that is the operator's) stays parked
+and counts against `max_parked_prs`, as before. When a hold ends the PR counts in progress again:
+
+- a `/devloop release` still to apply takes back its slot of `max_open_prs` in the same plan that
+  applies it, so that no new issue starts in that slot meanwhile;
+- a label removed by hand counts from the next snapshot, which no longer sees it;
+- when the PRs back in progress fill `max_open_prs`, or go past it, the work already started
+  (their reviews and fixes, the implementations running) ends as usual, and no new issue starts
+  until the count is back under the limit.
+
 A new issue starts only while both limits leave room: fewer PRs in progress than `max_open_prs`,
 and fewer parked PRs than `max_parked_prs`, since many open PRs make conflicts more likely.
-`devloop status` and every tick log show the two counters, as `open PRs: <n>/<max_open_prs> in
-progress (max_open_prs), <n>/<max_parked_prs> parked (max_parked_prs)`, with the
+`devloop status` and every tick log show the counters, as `open PRs: <n>/<max_open_prs> in
+progress (max_open_prs), <n>/<max_parked_prs> parked (max_parked_prs), <n> in full hold
+(agent:merge-hold)`, with the
 [temporary capacity limits](#temporary-capacity-limits) in force when there are any. Issues with a
 `blocked_labels` label are skipped.
 
@@ -2169,8 +2183,10 @@ the hold arrives ends, and its outcome is recorded: its verdict, its fix, its la
 goes on as usual: a hold or release command, the closures of findings, a sync with `main`, a
 failed CI, a recorded verdict applied, the escalations. After `release`, or once the label is
 removed, the review or the fix starts again from where the PR stood: a `/devloop fix` written
-meanwhile runs then. The notice of the hold says what it stops, and the temporary measures
-(`devloop status`, the summary of `[report] issue`, [Temporary measures](#temporary-measures))
+meanwhile runs then. While held, the PR takes no slot of `max_open_prs` nor of
+`max_parked_prs`, unless it is also parked; once released it takes back its slot of
+`max_open_prs` and admits no work in excess ([Open PR limits](#open-pr-limits), #1166). The
+notice of the hold says what it stops, and the temporary measures (`devloop status`, the summary of `[report] issue`, [Temporary measures](#temporary-measures))
 show the held PR with its reason.
 
 An `agent:merge-hold` added by hand counts up to
@@ -3743,7 +3759,7 @@ in the log of the loop alone, and without `[notify]` too.
 | **The stopped queue** (`queue-stopped`) | ready issues that nothing blocks (admitted; without `blocked_labels`, `agent:needs-operator`, `agent:needs-supervisor` or `agent:working`, an open prerequisite, a dependency cycle or a merged PR) and no turn nor PR in progress (no action planned or running, no issue being worked on, no open PR) | **2 hours**, `queue_stopped_minutes` (default `120`) | not known: the notice names the ready issues and asks to find the cause (`devloop status`, the log of the loop) |
 | **The cap of the authorizations of the supervisor** (`authorization-cap`) | an issue the supervisor opened and authorized refused because its authorizations of the UTC day reached `[delegations] max_authorizations_per_day` ([above](#authorization-by-the-supervisor)) | **once per UTC day** and project, `authorization_cap_notices_per_day` (default `1`), however many issues are refused | yes, at midnight UTC; before it, `agent:ready` of a trusted user on the refused issue, or the operator raises the cap |
 | **The blocked backlog** (`queue-blocked`, #1127) | no turn in progress (no action planned or running, no issue being worked on but the implementations that wait, no PR but those on hold) and no ready issue that may start, while admitted work waits blocked: ready issues held by a label, an open prerequisite, a dependency cycle or a merged PR; implementations in `agent:working` that wait for their prerequisites or for the base branch, or that a label holds; issues in `agent:needs-operator` or `agent:needs-supervisor`; PRs in `agent:needs-operator`, `agent:needs-supervisor` or `agent:merge-hold`, or ready for a merge devloop does not do. Not an empty queue, not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes` (the default accepted on #1127); **at most once per UTC day for the same block** | not known: the notice names the blocked work, each item with its reason, for the supervisor to split out the independent work or unblock it |
-| **The saturation of the queue** (`queue-saturated`, #1156), **urgent** | admitted work that would start or move on without a common block is impeded by it: ready issues that `max_parked_prs` does not let start (a `priority:high` issue, which starts past it, is not impeded), or that `max_open_prs` does not let start while PRs that do not move on (in `agent:needs-supervisor` or `agent:merge-hold`, or waiting on a CI cause) hold its slots; and PRs that wait on the same CI cause of their `ci_infrastructure` escalation, such as the artifact quota of #1146, or whose CI only waits in the queue of GitHub Actions, no check of it running. A PR whose CI runs, or whose escalation resumes because its CI runs again, is neither impeded nor movement; a single PR that waits, alone, is its own escalation, but a block begun with more lasts while one stays. Not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes`; **at most once per UTC day for the same cause** | not known: the notice gives the start, the work impeded, the cause (verified, or to verify), the first next authorized action and who takes it, and when it ends |
+| **The saturation of the queue** (`queue-saturated`, #1156), **urgent** | admitted work that would start or move on without a common block is impeded by it: ready issues that `max_parked_prs` does not let start (a `priority:high` issue, which starts past it, is not impeded), or that `max_open_prs` does not let start while PRs that do not move on (in `agent:needs-supervisor`, or waiting on a CI cause) hold its slots (a PR in full hold, `agent:merge-hold`, holds none, #1166); and PRs that wait on the same CI cause of their `ci_infrastructure` escalation, such as the artifact quota of #1146, or whose CI only waits in the queue of GitHub Actions, no check of it running. A PR whose CI runs, or whose escalation resumes because its CI runs again, is neither impeded nor movement; a single PR that waits, alone, is its own escalation, but a block begun with more lasts while one stays. Not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes`; **at most once per UTC day for the same cause** | not known: the notice gives the start, the work impeded, the cause (verified, or to verify), the first next authorized action and who takes it, and when it ends |
 
 - **Episodes.** A condition is told once per episode: the activation, then nothing while the
   state does not change (its age alone never repeats the notice), then the **resolution**, a

@@ -621,7 +621,7 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
     of #1012 (``commands``, ``label_transition``) and of #1090 (``unavailable_quota_groups``),
     each ``null`` or empty without it."""
     unreadable = set(unreadable)
-    working, held = pr_counts(snap, planned)
+    working, parked_prs, held = pr_counts(snap, planned)
     return {
         'schema_version': SCHEMA_VERSION,
         'generated_at': _iso(now),
@@ -637,7 +637,9 @@ def build(cfg, snap, reviews, planned, actions, activity_part, escalations, diag
                   in enumerate(sorted(snap.ready_issues, key=start_order), 1)],
         'escalations': sorted(escalations, key=lambda e: (e['item'], e['number'])),
         'capacity': {'open_prs': working, 'max_open_prs': planned.max_open_prs,
-                     'parked_prs': held, 'max_parked_prs': planned.max_parked_prs},
+                     'parked_prs': parked_prs, 'max_parked_prs': planned.max_parked_prs,
+                     # #1166, added to v1: the PRs in full hold, against neither limit.
+                     'held_prs': held},
         'next': [{'kind': a.kind, 'number': a.number, 'reason': _text(a.reason)}
                  for a in actions if a.number not in unreadable],
         'diagnostics': list(diagnostics),

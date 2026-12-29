@@ -147,7 +147,8 @@ class SchemaTests(StatusCase):
             self.assertEqual(data[key], [], key)
         self.assertEqual(data['capacity'], {'open_prs': 0, 'max_open_prs': CFG.max_open_prs,
                                             'parked_prs': 0,
-                                            'max_parked_prs': CFG.max_parked_prs})
+                                            'max_parked_prs': CFG.max_parked_prs,
+                                            'held_prs': 0})
         # #998: nothing to show is null and empty lists, never a missing key.
         self.assertEqual(data['pin'], {'behind': None, 'failed': None, 'held': []})
         self.assertEqual(data['unavailable_models'], [])
@@ -369,11 +370,27 @@ class BuildTests(unittest.TestCase):
                                           {'number': 9, 'state': 'working'}])
         self.assertEqual(data['capacity']['open_prs'], 1)
         self.assertEqual(data['capacity']['parked_prs'], 1)
+        self.assertEqual(data['capacity']['held_prs'], 0)
         self.assertEqual(data['next'], [{'kind': 'review', 'number': 100, 'reason': None}])
         self.assertEqual((data['escalations'][0]['class'], data['escalations'][0]['critical'],
                           data['escalations'][0]['technical'], data['escalations'][0]['head'],
                           data['escalations'][0]['resume']),
                          ('round_limit', True, False, 'd' * 40, 'agent:changes'))
+
+    def test_the_prs_in_full_hold_are_counted_apart(self):
+        # #1166: a PR in agent:merge-hold takes neither limit; one also waiting for the
+        # operator stays parked.
+        held = PullRequest(100, 7, 'agent/issue-7', SHA1, 'Held', '',
+                           {'agent:review', 'agent:merge-hold'}, META)
+        parked = PullRequest(101, 8, 'agent/issue-8', 'd' * 40, 'Other', '',
+                             {OPERATOR, 'agent:merge-hold'}, META)
+        snap = SimpleNamespace(prs=[held, parked], working_issues=[], ready_issues=[])
+        data = statusjson.build(CFG, snap, {}, CFG, [], {'actions': [], 'restart': None}, [], [],
+                                NOW)
+        self.assertEqual(data['capacity'], {'open_prs': 0, 'max_open_prs': CFG.max_open_prs,
+                                            'parked_prs': 1,
+                                            'max_parked_prs': CFG.max_parked_prs,
+                                            'held_prs': 1})
 
 
 class CliTests(StatusCase):
@@ -649,7 +666,7 @@ def v1_reader(test, data):
                           ({'code', 'message'}, data['diagnostics'])):
         for entry in entries:
             test.assertLessEqual(keys, set(entry))
-    test.assertLessEqual({'open_prs', 'max_open_prs', 'parked_prs', 'max_parked_prs'},
+    test.assertLessEqual({'open_prs', 'max_open_prs', 'parked_prs', 'max_parked_prs', 'held_prs'},
                          set(data['capacity']))
 
 
