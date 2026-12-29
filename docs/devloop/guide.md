@@ -3856,7 +3856,11 @@ in the log of the loop alone, and without `[notify]` too.
   a journal that cannot be read), the hot change of the key in the overlay reserved to the
   operator ([Changes while the loop runs](#changes-while-the-loop-runs)), to the least value
   that lets the work start, with the previous value back at a time fixed in advance, since the
-  overlay has no expiry of its own. The action also says whether the raise alone ends the
+  overlay has no expiry of its own. A grant of the same key still in force prevails over the
+  overlay whatever its value, so the notice names it with its end: the command replaces it,
+  while the change of the overlay applies only at the end of the grant, or once the operator
+  turns `[delegations] capacity` off, which revokes the grants of every key. The action also
+  says whether the raise alone ends the
   block: not while the slots of `max_open_prs` are full too, for `max_parked_prs`, nor while
   another cause saturates the queue (a CI cause names no raise). It is only a text: the
   grant follows the conditions of the delegation, verified when the command is answered, and

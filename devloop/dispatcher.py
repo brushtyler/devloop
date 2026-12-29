@@ -2093,7 +2093,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         (#1127), with the issues escalated to the operator or to the supervisor and whether the
         operator paused devloop or the host is in maintenance; and the saturation of the queue
         (#1156), with the same pause or maintenance and, with ``[delegations] capacity`` on, the
-        grants of the day in the journal (#1180). ``cfg``: the configuration of the plan, with
+        grants of the day in the journal and those in force (``_capacity``), which prevail over
+        the overlay (#1180). ``cfg``: the configuration of the plan, with
         the temporary capacity limits of the supervisor (#412); ``self.cfg`` without it."""
         if self.queue_notices is None:
             return
@@ -2110,7 +2111,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                       else None)
         except JournalError:
             grants = None
-        self._queue_notice('saturated', snap, cfg, intentional, grants)
+        # The grants in force (``_capacity``), which prevail over the overlay (#1180).
+        self._queue_notice('saturated', snap, cfg, intentional, grants,
+                           getattr(self, '_capacity_seen', {}))
         try:
             count = len(journal.authorizations()) if journal is not None else None
         except JournalError:

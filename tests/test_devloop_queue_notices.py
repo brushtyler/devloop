@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+import test_devloop_capacity as capacity_tests
 import test_devloop_prerequisites as prerequisites
 import test_devloop_supervisor_authorization as auth_tests
 from devloop import __main__ as main
@@ -987,11 +988,12 @@ class CapacityRemedyTests(Base):
         self.notifier.sent.clear()
         self.notices = self.fresh()
 
-    def told(self, snap, grants=0, cfg=None):
-        """The notices of ``snap`` past the threshold, with ``grants`` of the day."""
+    def told(self, snap, grants=0, cfg=None, limits=None):
+        """The notices of ``snap`` past the threshold, with ``grants`` of the day and
+        ``limits``, the grants in force."""
         for after in (0, 2 * HOUR):
             self.clock.now += after
-            self.notices.saturated(snap, cfg or self.cfg, False, grants)
+            self.notices.saturated(snap, cfg or self.cfg, False, grants, limits)
         return {key.split(':')[2].split('.')[0]: notice
                 for _, key, _, notice in self.notifier.sent}
 
@@ -1058,6 +1060,49 @@ class CapacityRemedyTests(Base):
                       'of the delegation, 3)', notice.action)
         self.assertIn('`max_parked_prs` in the overlay', notice.action)
         self.assertEqual(notice.actor, 'the operator')
+        self.assertNotIn('grant in force', notice.action)
+
+    def test_a_grant_in_force_at_the_delegated_cap(self):
+        # The plan runs with the grant (6 in place of the configured 3): it prevails over the
+        # overlay, so raising the key there changes nothing until the grant ends or is revoked.
+        granted = dataclasses.replace(self.cfg, max_parked_prs=6)
+        limits = {'max_parked_prs': {'value': 6, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        snap = Snapshot(prs=parked_prs(6), ready_issues=[planned_ready(7)], working_issues=[])
+        notice = self.told(snap, 1, granted, limits)['max-parked-prs']
+        for part in ('not usable (the least value that lets the work start, 7, is over the cap '
+                     'of the delegation, 6)', '`max_parked_prs` in the overlay',
+                     '(7 at least)', 'the previous value back at that time',
+                     'the grant in force (`max_parked_prs` = 6 until 2026-11-20T09:30:00Z) '
+                     'prevails over the overlay, whatever its value: the change applies only at '
+                     'the end of the grant, or once the operator turns `[delegations] capacity` '
+                     'off, which revokes the grants of every key'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+        # A grant of the other key does not hold this one.
+        self.again()
+        other = {'max_open_prs': {'value': 4, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        notice = self.told(snap, 1, granted, other)['max-parked-prs']
+        self.assertNotIn('grant in force', notice.action)
+
+    def test_a_grant_in_force_below_the_delegated_cap(self):
+        # A later command of the same key replaces the grant in force.
+        granted = dataclasses.replace(self.cfg, max_parked_prs=4)
+        limits = {'max_parked_prs': {'value': 4, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        snap = Snapshot(prs=parked_prs(4), ready_issues=[planned_ready(7)], working_issues=[])
+        notice = self.told(snap, 1, granted, limits)['max-parked-prs']
+        for part in ('`/devloop capacity max_parked_prs <value> <duration> <reason>`',
+                     'the value from 5 to 6', '(1/3 today), replacing the grant in force '
+                     '(`max_parked_prs` = 4 until 2026-11-20T09:30:00Z)'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertNotIn('prevails over the overlay', notice.action)
+        # In Italian.
+        self.again()
+        notice = self.told(snap, 1, dataclasses.replace(granted, language='italiano'),
+                           limits)['max-parked-prs']
+        self.assertIn('(1/3 oggi), che sostituisce la concessione in vigore (`max_parked_prs` = '
+                      '4 fino a 2026-11-20T09:30:00Z)', notice.action)
 
     def test_the_open_limit_is_kept_apart_from_the_parked_one(self):
         snap = Snapshot(prs=stuck_prs(3), ready_issues=[planned_ready(7)], working_issues=[])
@@ -1486,6 +1531,38 @@ class DocsTests(unittest.TestCase):
                     '`queue-blocked:-:<episode>`', '`queue-saturated:-:<cause>.<since>`'):
             with self.subTest(key=key):
                 self.assertIn(key, reference)
+
+
+class GrantInForceTests(capacity_tests.CapacityCase):
+    """#1180: a grant of ``/devloop capacity`` in force prevails over the overlay, so the
+    notice of its saturation does not offer the change of the overlay as if it applied now."""
+
+    def test_the_grant_at_the_cap_prevails_over_the_overlay(self):
+        cfg = dataclasses.replace(capacity_tests.ON, language='English')
+        d = self.make(cfg)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        recorder = Recorder()
+        d.queue_notices = QueueNotices(folder.name, recorder, log=self.logs.append,
+                                       clock=lambda: self.now)
+        self.command('/devloop capacity max_parked_prs 6 24h ' + capacity_tests.REASON)
+        snap = Snapshot(prs=parked_prs(6), ready_issues=[planned_ready(7)], working_issues=[])
+        for after in (0, 2 * HOUR):
+            self.now += after
+            planned = d._capacity()
+            self.assertEqual(planned.max_parked_prs, 6)
+            d._queue_notices(snap, False, planned)
+        ((_, _, _, notice),) = recorder.sent
+        self.assertIn('`max_parked_prs` in the overlay', notice.action)
+        self.assertIn('the grant in force (`max_parked_prs` = 6 until 2026-11-20T09:30:00Z) '
+                      'prevails over the overlay', notice.action)
+        # What the notice says: the overlay raised alone leaves the grant in force.
+        d.cfg = dataclasses.replace(cfg, max_parked_prs=7)
+        self.assertEqual(d._capacity().max_parked_prs, 6)
+        self.assertEqual(plan(snap, d._capacity()), [])
+        # Once the operator turns the delegation off, the overlay applies.
+        d.cfg = dataclasses.replace(d.cfg, delegations=config.DelegationPolicy())
+        self.assertEqual(d._capacity().max_parked_prs, 7)
 
 
 if __name__ == '__main__':

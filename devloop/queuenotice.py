@@ -227,14 +227,19 @@ TEXTS = Catalog(
                              '(the cap of the delegation), the duration up to {hours}h from '
                              'when it is written, with the analysis of the causes in the '
                              'reason, within the daily cap of the grants ({grants}/{daily} '
-                             'today); at its end the next tick plans with the configured value '
-                             'again; {effect}'),
+                             'today){replaces}; at its end the next tick plans with the '
+                             'configured value again; {effect}'),
         'remedy_operator': ('or, the delegation `capacity` not usable ({why}), a temporary raise '
                             'of {slots} reserved to the operator: `{setting}` in the overlay, '
                             'read again before each tick without a restart, to the least value '
                             'that lets the work start ({low} at least) and for a time fixed in '
                             'advance, then the previous value back at that time (the overlay '
-                            'has no expiry of its own); {effect}'),
+                            'has no expiry of its own){prevails}; {effect}'),
+        'replaces_grant': ', replacing the grant in force (`{setting}` = {value} until {until})',
+        'prevails_grant': ('; the grant in force (`{setting}` = {value} until {until}) prevails '
+                           'over the overlay, whatever its value: the change applies only at '
+                           'the end of the grant, or once the operator turns `[delegations] '
+                           'capacity` off, which revokes the grants of every key'),
         'remedy_actor': '{actor}; for the raise: {who}',
         'who_delegated': 'the supervisor or a trusted user',
         'who_operator': 'the operator',
@@ -372,15 +377,21 @@ TEXTS = Catalog(
                              '{cap} (il '
                              'tetto della delega), la durata fino a {hours}h da quando è '
                              'scritto, con l\'analisi delle cause nel motivo, entro il tetto '
-                             'giornaliero delle concessioni ({grants}/{daily} oggi); alla sua '
-                             'fine il tick successivo pianifica di nuovo con il valore '
-                             'configurato; {effect}'),
+                             'giornaliero delle concessioni ({grants}/{daily} oggi)'
+                             '{replaces}; alla sua fine il tick successivo pianifica di nuovo '
+                             'con il valore configurato; {effect}'),
         'remedy_operator': ('oppure, con la delega `capacity` non utilizzabile ({why}), un '
                             'aumento temporaneo {slots} riservato all\'operatore: `{setting}` '
                             'nell\'overlay, riletto prima di ogni tick senza riavvio, al valore '
                             'minimo che fa partire il lavoro (almeno {low}) e per un tempo '
                             'fissato prima, poi il valore precedente rimesso a quell\'ora '
-                            '(l\'overlay non ha una scadenza propria); {effect}'),
+                            '(l\'overlay non ha una scadenza propria){prevails}; {effect}'),
+        'replaces_grant': (', che sostituisce la concessione in vigore (`{setting}` = {value} '
+                           'fino a {until})'),
+        'prevails_grant': ('; la concessione in vigore (`{setting}` = {value} fino a {until}) '
+                           'prevale sull\'overlay, qualunque sia il suo valore: il cambio vale '
+                           'solo alla fine della concessione, o dopo che l\'operatore spegne '
+                           '`[delegations] capacity`, che revoca le concessioni di ogni chiave'),
         'remedy_actor': '{actor}; per l\'aumento: {who}',
         'who_delegated': 'il supervisore o un utente fidato',
         'who_operator': 'l\'operatore',
@@ -661,7 +672,7 @@ def saturation(snapshot, cfg, kept=()):
             if found['issues'] or len(found['prs']) >= 2 or cause in kept and found['prs']}
 
 
-def capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t):
+def capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t, limits=None):
     """``(remedy, who)``, the temporary raise of the limit of ``cause`` (``CAPACITY_KEYS``) that
     saturates the queue (#1180), in the texts ``t``, for ``found``, its block of ``saturation``
     among ``blocks``, those of the tick, and who may take it. With ``[delegations] capacity``
@@ -670,10 +681,17 @@ def capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t):
     None not known, below ``max_grants_per_day``), ``/devloop capacity`` as
     ``_capacity_command`` takes it, to the supervisor or a trusted user; otherwise, with why, the
     hot change of the overlay reserved to the operator (#278), with its value back at a time
-    fixed in advance. Either says whether the raise alone ends the block: not while the slots
-    of ``max_open_prs`` are full too, for ``max_parked_prs``, nor while another cause saturates
-    the queue. Only a text: nothing is granted nor changed."""
+    fixed in advance. ``limits``: the grants in force (``Dispatcher._capacity``, ``{key: {value,
+    until, ...}}``), which prevail over the overlay whatever its value: with one for the key the
+    command replaces it, and the change of the overlay applies only at its end or once the
+    operator turns the delegation off, which revokes it. Either says whether the raise alone
+    ends the block: not while the slots of ``max_open_prs`` are full too, for
+    ``max_parked_prs``, nor while another cause saturates the queue. Only a text: nothing is
+    granted nor changed."""
     key = CAPACITY_KEYS[cause]
+    grant = (limits or {}).get(key)
+    held = ({} if grant is None else
+            {'setting': key, 'value': grant['value'], 'until': grant['until']})
     rules = cfg.delegations
     cap = rules.capacity_cap(key)
     low = max(found['held'], found['limit']) + 1
@@ -692,11 +710,12 @@ def capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t):
            if grants >= rules.max_grants_per_day else '')
     slots = t('slots_' + cause)
     if why:
-        return (t('remedy_operator', why=why, slots=slots, setting=key, low=low, effect=effect),
+        return (t('remedy_operator', why=why, slots=slots, setting=key, low=low, effect=effect,
+                  prevails=t('prevails_grant', **held) if held else ''),
                 t('who_operator'))
     return (t('remedy_delegated', slots=slots, setting=key, issue=cfg.report.issue, low=low, cap=cap,
               hours=rules.capacity_max_hours, grants=grants, daily=rules.max_grants_per_day,
-              effect=effect),
+              effect=effect, replaces=t('replaces_grant', **held) if held else ''),
             t('who_delegated'))
 
 
@@ -868,12 +887,12 @@ class QueueNotices:
                    minutes=cfg.notify.queue_stopped_minutes))]
 
     # The saturation of the queue -------------------------------------------------------------
-    def saturated(self, snapshot, cfg, intentional=False, grants=None):
+    def saturated(self, snapshot, cfg, intentional=False, grants=None, limits=None):
         """At each tick (#1156), with its ``snapshot`` and whether the operator paused devloop or
         the host is in maintenance (``intentional``), and ``grants``, the grants of the
-        delegations of the UTC day in the journal (None: not known), for the temporary raise of a
-        limit its notice names (``capacity_remedy``, #1180): for each common block of
-        ``saturation``,
+        delegations of the UTC day in the journal (None: not known), and ``limits``, the grants
+        in force, which prevail over the overlay, for the temporary raise of a limit its notice
+        names (``capacity_remedy``, #1180): for each common block of ``saturation``,
         its own episode, identified by the project and the cause, after
         ``queue_stopped_minutes``; one urgent notice per episode, at most once per UTC day for
         the same cause, in the mailbox and in the stream of the events (``publish``), and its
@@ -917,7 +936,8 @@ class QueueNotices:
                         continue
                     if now - since < threshold:
                         continue
-                    remedy = (capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t)
+                    remedy = (capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t,
+                                              limits)
                               if cause in CAPACITY_KEYS else None)
                     out += self._saturated_opened(st, sub, cause, found, since, now, t, cfg,
                                                   remedy)
