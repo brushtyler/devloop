@@ -213,7 +213,6 @@ echo "$2:x:1000:"''')
         return [c for c in self.mutating_calls() if c.startswith('tmux new-session')]
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class StartRoleTests(StartRoleCase):
     """ops/host/start-role.sh (#531): the session of a role in tmux, as the role's user, with the
     CLI and the model of its table of ``[roles]`` (for host, the operator's choice) and its

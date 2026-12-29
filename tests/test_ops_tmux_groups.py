@@ -18,11 +18,10 @@ import unittest
 from pathlib import Path
 
 import test_ops_start_role
-from helpers.ops import BASH, FAKE_SUPERVISOR
+from helpers.ops import FAKE_SUPERVISOR
 from test_ops_start_role import StartRoleCase
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class TmuxGroupsTests(StartRoleCase):
     """ops/host/start-role.sh supervisor with a tmux server of the role user already running
     (#1169): its process has the groups ``Groups:`` of /proc/<pid>/status under ``host_root``,
