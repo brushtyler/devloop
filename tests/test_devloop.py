@@ -17,7 +17,8 @@ from devloop import (agents, apps, config, grade, integrity, markdown, policy, r
                      workspace)
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, untrusted_change
-from devloop.github import GitHub, GitHubError, author_login, normalize_checks, summarize_checks
+from devloop.github import (GitHub, GitHubError, GitHubNotFound, author_login, normalize_checks,
+                            summarize_checks)
 from devloop.planning import Action, PullRequest, Snapshot, plan
 from devloop.workspace import Workspace, WorkspaceError
 
@@ -30,6 +31,7 @@ if _TESTS_DIR not in sys.path:
 
 from helpers import devloop_project
 from helpers.devloop_fakes import META, SHA1, FakeGH, FakeIdentities, SnapshotGH
+from helpers.github_graphql import query_of
 
 # The tests describe one action at a time (the default); parallel actions (#176) have their own
 # tests in test_devloop_parallel.py. The configuration is this repository's (ADR 0006, R3).
@@ -1954,11 +1956,12 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertIn('started_at', jq[jq.index('--jq') + 1])
 
     def test_open_prs_carry_their_merge_state(self):
-        gh = self.make([('pr list', (0, '[]', ''))])
+        gh = self.make([])
         gh.open_prs()
-        fields = self.calls[-1][0][self.calls[-1][0].index('--json') + 1].split(',')
-        self.assertIn('mergeable', fields)
-        self.assertIn('mergeStateStatus', fields)
+        argv = self.calls[-1][0]
+        self.assertEqual(argv[1:3], ['api', 'graphql'])  # #1159
+        self.assertIn('isCrossRepository mergeable mergeStateStatus}', query_of(argv))
+        self.assertIn('Accept: application/vnd.github.merge-info-preview+json', argv)
 
     def test_merge_state(self):
         from devloop.github import merge_state
@@ -2054,16 +2057,82 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertIn('event=APPROVE', argv)
         self.assertEqual(self.calls[0][1], 'ok')
 
+    def test_the_reads_that_were_porcelain_keep_their_fields(self):
+        """#1159: `gh issue view`, `gh issue list` and `gh pr list --search` are `gh api
+        graphql` queries, read page by page, whose answers carry their headers; the callers get
+        the fields as the porcelain `--json` gave them."""
+        def page(comments, more):
+            return json.dumps({'data': {'repository': {'issueOrPullRequest': {
+                'number': 7, 'title': 't', 'body': 'b', 'state': 'OPEN',
+                'labels': {'nodes': [{'id': 'L', 'name': 'agent:ready', 'description': '',
+                                      'color': 'fff'}]},
+                'comments': {'pageInfo': {'hasNextPage': more, 'endCursor': 'C1'},
+                             'nodes': comments}}}}})
+        first = {'id': 'IC_1', 'author': {'login': 'x-agent'}, 'body': 'one',
+                 'url': 'https://github.com/o/r/issues/7#issuecomment-1'}
+        second = dict(first, id='IC_2', author={'login': 'brushtyler'}, body='two')
+        answers = [page([first], True), page([second], False)]
+        gh = self.make([])
+        gh._run = lambda argv, **kw: (self.calls.append((argv, None)) or SimpleNamespace(
+            returncode=0, stdout=answers.pop(0), stderr=''))
+        issue = gh.issue(7)
+        self.assertEqual(issue, {'number': 7, 'title': 't', 'body': 'b', 'state': 'OPEN',
+                                 'labels': [{'id': 'L', 'name': 'agent:ready',
+                                             'description': '', 'color': 'fff'}],
+                                 'comments': [first, second]})
+        (one, _), (two, _) = self.calls
+        self.assertIn('issueOrPullRequest(number:$number)', query_of(one))
+        self.assertIn('number=7', one)
+        self.assertNotIn('after=C1', one)
+        self.assertIn('after=C1', two)
+        # The issues with a label, the label as a variable; the search in the repository.
+        gh = self.make([])
+        gh.issues_with_label('agent:ready')
+        argv = self.calls[-1][0]
+        self.assertIn('issues(states:[OPEN],labels:[$label],', query_of(argv))
+        self.assertIn('label=agent:ready', argv)
+        self.assertIn('first=100', argv)
+        gh.search_prs('created:2026-12-01..2026-12-07')
+        argv = self.calls[-1][0]
+        self.assertIn('search(query:$q,type:ISSUE,', query_of(argv))
+        self.assertIn('q=created:2026-12-01..2026-12-07 repo:o/r is:pr', argv)
+        self.assertNotIn('owner=o', argv)
+        for read in (gh.open_issues, gh.open_prs, lambda: gh.merged_prs('b'),
+                     lambda: gh.branch_prs('b'), lambda: gh.pr_state(3), lambda: gh.issue(3)):
+            read()
+        queries = [query_of(argv) for argv, _ in self.calls if argv[1:3] == ['api', 'graphql']]
+        self.assertEqual(len(queries), 8)
+        for query in queries:
+            with self.subTest(query=query[:60]):
+                self.assertEqual(query.count('{'), query.count('}'))
+                self.assertEqual(query.count('('), query.count(')'))
+        # An issue or a PR that does not exist is still explicit.
+        gh = self.make([('graphql', (1, '', 'gh: Could not resolve to an issue or pull request '
+                                            'with the number of 9.'))])
+        with self.assertRaises(GitHubNotFound):
+            gh.issue(9)
+        gh = self.make([('graphql', (1, '', 'gh: Could not resolve to a PullRequest with the '
+                                            'number of 9.'))])
+        with self.assertRaises(GitHubNotFound):
+            gh.pr_state(9)
+
     def test_app_logins_are_read_in_rest_form(self):
         # `gh pr list` says app/<slug>, `gh pr view` a bare <slug>: neither can be trusted as is.
         self.assertEqual(author_login({'login': 'app/x-agent', 'is_bot': True}), 'x-agent[bot]')
         self.assertEqual(author_login({'login': 'app/x-agent'}), 'app/x-agent')
         self.assertEqual(author_login({'login': 'brushtyler'}), 'brushtyler')
-        gh = self.make([('pr list', (0, '[{"number":1,"author":{"login":"app/x-agent",'
-                                        '"is_bot":true}}]', '')),
+        # #1159: `gh api graphql` says <slug> for a Bot, as `gh pr list` read it.
+        gh = self.make([('pullRequests(', (0, json.dumps({'data': {'repository': {'pullRequests': {
+                            'pageInfo': {'hasNextPage': False},
+                            'nodes': [{'number': 1, 'author': {'__typename': 'Bot',
+                                                               'login': 'x-agent'}},
+                                      {'number': 2, 'author': {'__typename': 'User',
+                                                               'login': 'brushtyler'}},
+                                      {'number': 3, 'author': None}]}}}}), '')),
                         ('issues/1/comments', (0, '{"author":{"login":"x-agent[bot]"},'
                                                   '"body":"b"}\n', ''))])
-        self.assertEqual(gh.open_prs()[0]['author'], {'login': 'x-agent[bot]'})
+        self.assertEqual([p['author'] for p in gh.open_prs()],
+                         [{'login': 'x-agent[bot]'}, {'login': 'brushtyler'}, {'login': None}])
         self.assertEqual(gh.pr_comments(1), [{'author': {'login': 'x-agent[bot]'}, 'body': 'b'}])
         self.assertIn('repos/o/r/issues/1/comments', ' '.join(self.calls[-1][0]))
 

@@ -31,6 +31,9 @@ PRIMARY_GRAPHQL = 'GraphQL: API rate limit already exceeded for installation ID 
 SECONDARY = ('gh: You have exceeded a secondary rate limit. Please wait a few minutes before '
              'you try again. (HTTP 403)')
 PERMISSION = 'gh: Resource not accessible by integration (HTTP 403)'
+# The answer of `gh api graphql` to ``open_prs`` with no open PR (#1159).
+NO_PRS = ('{"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": false}, '
+          '"nodes": []}}}}')
 COMMENTS = ('{"id": 1, "author": {"login": "brushtyler"}, "body": "ok", '
             '"created_at": "2026-12-14T14:00:00Z", "updated_at": "2026-12-14T14:00:00Z", '
             '"url": "https://github.com/o/r/issues/7#issuecomment-1"}\n')
@@ -245,8 +248,8 @@ class ClientTests(Case):
         second = COMMENTS.replace('"id": 1', '"id": 2')
 
         def answer(argv):
-            if argv[1] != 'api':
-                return 0, '[]', ''  # gh pr list: no --include, no headers
+            if argv[1:3] == ['api', 'graphql']:
+                return 0, page + NO_PRS, ''
             if state['limited']:
                 return 1, page + COMMENTS + '\n' + included(
                     '403 Forbidden', [('Content-Type', 'application/json; charset=utf-8'),
@@ -270,8 +273,48 @@ class ClientTests(Case):
         self.wall.t += 1
         state['limited'] = False
         self.assertEqual([c['id'] for c in gh.pr_comments(7)], [1, 2])
+        # The reads that were porcelain ask for the headers too (#1159).
         self.assertEqual(gh.open_prs(), [])
-        self.assertNotIn('--include', self.calls[-1])
+        self.assertEqual(self.calls[-1][1:3], ['api', 'graphql'])
+        self.assertEqual(self.calls[-1][-1], '--include')
+
+    def test_the_retry_after_of_a_read_that_was_porcelain_is_waited(self):
+        """`gh pr list` cannot print the headers of its answers: ``open_prs``, which the round
+        of the run loop and of `devloop watch` starts with, reads with `gh api graphql
+        --include`. A secondary limit with ``Retry-After: 900`` holds every call for 900 s,
+        not for the 60 of devloop, and the read is sent again only at its end."""
+        state = {'limited': True}
+
+        def answer(argv):
+            if state['limited']:
+                return 1, included('403 Forbidden', [('Retry-After', '900'),
+                                                     ('X-Ratelimit-Remaining', '4000')],
+                                   '{"message": "You have exceeded a secondary rate limit."}'), \
+                    SECONDARY
+            return 0, included('200 OK', [('X-Ratelimit-Remaining', '3999')]) + NO_PRS, ''
+        gh = self.client(answer)
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.open_prs()
+        self.assertEqual((raised.exception.kind, raised.exception.left), ('secondary', 900))
+        self.assertEqual(self.calls[0][1:3], ['api', 'graphql'])
+        self.assertEqual(self.calls[0][-1], '--include')
+        hold = self.limits.held('dl-dispatcher')
+        self.assertEqual((hold.until, hold.declared), (T0 + 900, True))
+        self.assertIn('declared by GitHub', self.logged[0])
+        # Past the 60 s of the first pause of devloop, and up to the end GitHub declared, no
+        # call is sent: neither the read again nor the other reads of a round.
+        for elapsed in (60, 61, 300, 899):
+            self.wall.t = T0 + elapsed
+            for call in (gh.open_prs, gh.open_issues, lambda: gh.issue(5),
+                         lambda: gh.pr_state(5)):
+                with self.assertRaises(GitHubRateLimited):
+                    call()
+        self.assertEqual(len(self.calls), 1)
+        self.wall.t = T0 + 900
+        state['limited'] = False
+        self.assertEqual(gh.open_prs(), [])
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn('calls resumed', self.logged[-1])
 
     def test_a_read_repeated_after_a_transient_error_asks_the_wait_again(self):
         """A wait opened by another client while this one pauses after a 503 stops the

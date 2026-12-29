@@ -6018,11 +6018,15 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   Comments and reviews have persistent ids: each one still there at the next read is reported.
   The state is saved before the lines are delivered, so an interruption in between (the watcher
   killed, an `--exec` command that fails) loses those lines rather than repeating them.
-- **`gh` compatibility.** Checks, labels, comments and PR creation go through the REST API
-  (`gh api`), so devloop does not depend on newer porcelain flags such as `gh pr checks --json`.
-  The porcelain reads (`gh issue list/view`, `gh pr list/view`) ask only for long-standing
-  `--json` fields, all known to `gh` 2.46; an issue's state and close reason are read with REST,
-  since `gh issue view --json stateReason` is newer than that (#211).
+- **`gh` compatibility.** Every read and write goes through `gh api`, REST or GraphQL, so
+  devloop does not depend on newer porcelain flags such as `gh pr checks --json`, nor on the
+  `--json` fields a `gh` knows (#211: `gh issue view --json stateReason` is newer than `gh`
+  2.46). The reads that were porcelain commands (`gh issue list/view`, `gh pr list/view`,
+  `gh label list`) are GraphQL or REST queries that give their callers the same fields, and the
+  merge and the labels are written with REST (#1159): only `gh api` prints the headers of the
+  answers, where GitHub declares the wait of a [limit of its
+  API](reference.md#the-limit-of-the-github-api). The logs of GitHub Actions alone are read
+  with `gh run view`.
   For commit statuses the aggregate state counts, including contexts beyond the first page.
   Of the check runs with the same name and app (a re-run of the workflows starts a new suite,
   and the old run stays on the commit) only the most recent counts: the greatest `started_at`

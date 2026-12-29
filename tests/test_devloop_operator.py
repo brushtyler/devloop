@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import quote
 
 import devloop.__main__ as cli
 from devloop import markdown, review
@@ -135,13 +136,45 @@ class SetupTests(unittest.TestCase):
 
         def fake_run(argv, **kw):
             calls.append(argv)
-            return SimpleNamespace(returncode=0, stdout='[{"name": "x"}]', stderr='')
+            return SimpleNamespace(returncode=0, stdout='"x"\n"agent: y"\n', stderr='')
         gh = GitHub('o/r', run=fake_run)
         gh.rename_label(OLD, OPERATOR, 'b60205', 'd')
-        self.assertEqual(calls[0], ['gh', 'label', 'edit', OLD, '-R', 'o/r', '--name', OPERATOR,
-                                    '--color', 'b60205', '--description', 'd'])
-        self.assertEqual(gh.repo_labels(), ['x'])
-        self.assertEqual(calls[1][:5], ['gh', 'label', 'list', '-R', 'o/r'])
+        # #1159: with REST, `gh label edit` as before; the name in the path, encoded.
+        self.assertEqual(calls[0], ['gh', 'api', '-X', 'PATCH',
+                                    f'repos/o/r/labels/{quote(OLD, safe="")}',
+                                    '-f', f'new_name={OPERATOR}', '-f', 'color=b60205',
+                                    '-f', 'description=d'])
+        self.assertEqual(gh.repo_labels(), ['x', 'agent: y'])
+        self.assertEqual(calls[1], ['gh', 'api', '--paginate', 'repos/o/r/labels?per_page=100',
+                                    '--jq', '.[].name'])
+
+    def test_the_adapter_creates_a_label_or_updates_the_one_that_exists(self):
+        # `gh label create --force` (#1159: with REST): a 422 already_exists updates it.
+        calls, answers = [], []
+
+        def fake_run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(**answers.pop(0)) if answers else SimpleNamespace(
+                returncode=0, stdout='{}', stderr='')
+        gh = GitHub('o/r', run=fake_run)
+        gh.ensure_label(OPERATOR, 'b60205', 'd')
+        self.assertEqual(calls, [['gh', 'api', '-X', 'POST', 'repos/o/r/labels',
+                                  '-f', f'name={OPERATOR}', '-f', 'color=b60205',
+                                  '-f', 'description=d']])
+        answers.append({'returncode': 1, 'stderr': 'gh: Validation Failed (HTTP 422)',
+                        'stdout': '{"errors":[{"resource":"Label","code":"already_exists",'
+                                  '"field":"name"}]}'})
+        gh.ensure_label(OPERATOR, 'b60205', 'd')
+        self.assertEqual(calls[-1], ['gh', 'api', '-X', 'PATCH',
+                                     f'repos/o/r/labels/{quote(OPERATOR, safe="")}',
+                                     '-f', 'color=b60205', '-f', 'description=d'])
+        self.assertEqual(len(calls), 3)
+        # Any other refusal fails, and nothing is updated.
+        answers.append({'returncode': 1, 'stderr': 'gh: Validation Failed (HTTP 422)',
+                        'stdout': '{"errors":[{"code":"invalid","field":"color"}]}'})
+        with self.assertRaises(GitHubError):
+            gh.ensure_label(OPERATOR, 'zz', 'd')
+        self.assertEqual(len(calls), 4)
 
 
 class CommandTests(unittest.TestCase):

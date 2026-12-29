@@ -148,7 +148,7 @@ under coreutils `timeout`, #397); it wraps the `comment`,
 `edit_comment`, `submit_review` and `create_pr` of the clients of `Identities.github` and is
 itself a `Backend`. Without it the dispatcher still handles an
 uncertain outcome as a failed write. The other writes and the reads report every failure as a
-`GitHubError`, as before. A read alone (`_read_only`: a porcelain `list` or `view`, a `gh api`
+`GitHubError`, as before. A read alone (`_read_only`: a `gh run view` of the logs, a `gh api`
 GET, a GraphQL query; never a call with `write`, nor a mutation without it) that fails for a
 transient error of the server (`_transient`: a 5xx answer, a connection refused or lost) is
 first made again after each pause of `GitHub.READ_RETRY_PAUSES` that the time left allows

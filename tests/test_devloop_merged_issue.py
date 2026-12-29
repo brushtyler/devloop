@@ -9,6 +9,7 @@ from devloop import markdown
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHub, GitHubError
 from devloop.planning import Action, Snapshot, plan
+from helpers.github_graphql import graphql_out, query_of
 from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, implemented
 from test_devloop_merge import AUTO, STRICT, Identities, MergeGH
 from test_devloop_supervision import AUTO as SUP_AUTO
@@ -111,19 +112,29 @@ class CloseAfterMergeTests(unittest.TestCase):
     def test_close_and_merged_prs_through_simulated_gh(self):
         calls = []
 
+        merged = {'number': 9, 'title': 't', 'body': '', 'labels': [],
+                  'headRefName': 'agent/issue-7', 'headRefOid': SHA1, 'author': {'login': 'app/x-agent', 'is_bot': True},
+                  'isCrossRepository': False, 'mergeCommit': {'oid': SHA1}}
+
         def fake_run(argv, **kw):
             calls.append(argv)
-            return SimpleNamespace(returncode=0, stdout='[]', stderr='')
+            out = (graphql_out(argv, prs=[merged]) if argv[1:3] == ['api', 'graphql']
+                   else '[]')
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
 
         gh = GitHub('o/r', run=fake_run)
         gh.close_issue(7)
         self.assertEqual(calls[0], ['gh', 'api', '-X', 'PATCH', 'repos/o/r/issues/7',
                                     '-f', 'state=closed', '-f', 'state_reason=completed'])
-        self.assertEqual(gh.merged_prs('agent/issue-7'), [])
+        # #1159: with `gh api graphql`, the fields and the author as `gh pr list` gave them.
+        self.assertEqual(gh.merged_prs('agent/issue-7'),
+                         [dict(merged, author={'login': 'x-agent[bot]'})])
         argv = calls[1]
-        self.assertEqual(argv[:9], ['gh', 'pr', 'list', '-R', 'o/r', '--state', 'merged',
-                                    '--head', 'agent/issue-7'])
-        self.assertIn('mergeCommit', argv[argv.index('--json') + 1].split(','))
+        self.assertEqual(argv[1:3], ['api', 'graphql'])
+        self.assertIn('head=agent/issue-7', argv)
+        query = query_of(argv)
+        self.assertIn('pullRequests(states:[MERGED],headRefName:$head,', query)
+        self.assertIn('mergeCommit{oid}', query)
 
 
 def ready_issue(number, merged=()):

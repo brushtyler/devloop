@@ -27,6 +27,7 @@ from devloop.redact import RedactingClient
 from devloop.planning import Snapshot
 from helpers.devloop_fakes import FIRST_COMMENT_ID, SHA1, ActingAs, FakeGH, FakeIdentities
 from helpers.devloop_project import data as load_data
+from helpers.github_graphql import graphql_out
 
 REPO = 'brushtyler/ssdlc'
 START = 1_800_000_000.0
@@ -239,8 +240,9 @@ class GhServer:
                                        stderr='gh: Validation Failed (HTTP 422)')
             return SimpleNamespace(returncode=0, stdout=json.dumps(created), stderr='')
         self.reads += 1
-        if args[:2] == ['pr', 'list']:
-            return SimpleNamespace(returncode=0, stdout=json.dumps(self.prs), stderr='')
+        if args[:2] == ['api', 'graphql']:  # the PRs of a branch (#1159: no more `gh pr list`)
+            return SimpleNamespace(returncode=0, stdout=graphql_out(args, prs=self.prs),
+                                   stderr='')
         if args[:2] == ['api', '--paginate'] and args[2].split('?')[0].endswith('/reviews'):
             lines = '\n'.join(json.dumps(r) for r in self.reviews)
             return SimpleNamespace(returncode=0, stdout=lines, stderr='')

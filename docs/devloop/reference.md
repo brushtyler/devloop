@@ -3800,8 +3800,12 @@ the wait:
   them, the latest reset of the resources that `GET /rate_limit` reports exhausted (that read
   counts in no limit). Each `gh api` of a client with the wait runs with `--include`: devloop
   reads the headers of the answer that refused the call, and takes them out of the output
-  before its callers parse it. The other commands of `gh` (`gh pr list`, `gh issue view`, …)
-  cannot print them: for those, a secondary limit has no declared wait;
+  before its callers parse it. The porcelain commands of `gh` (`gh pr list`, `gh issue view`,
+  …) cannot print them, so devloop no longer uses them: the reads that were porcelain (the open
+  PRs and issues every round starts with, an issue with its comments, a PR, the labels) are
+  GraphQL or REST queries of `gh api` with the same fields, and the merge and the labels are
+  written with REST. Only the logs of GitHub Actions are read with `gh run view`, whose refusal
+  carries no headers: for it alone a secondary limit has no declared wait;
 - without one, pauses of 60, 300 and then 1800 seconds, the 1800 again at each further refusal,
   until a call succeeds.
 

@@ -1,9 +1,11 @@
 """Thin wrapper over the `gh` CLI. All GitHub state devloop relies on goes through here.
 
-Checks, labels, comments and pull request creation use the REST API through `gh api`, which
-behaves the same across `gh` versions. Porcelain commands are used only for reads whose `--json`
-fields are long-standing (`issue list/view`, `pr list/view`); a field newer `gh` added (such as
-an issue's ``stateReason``) is read with REST instead.
+Every call goes to GitHub through `gh api`, REST or GraphQL, which behaves the same across `gh`
+versions and, alone among the commands of `gh`, prints the headers of the answers, where GitHub
+declares the wait of a limit of its API (#1159): the reads that were porcelain commands (`issue
+list/view`, `pr list/view`, `label list`) are GraphQL or REST queries that give the same fields,
+and the merge and the labels are written with REST. Only the logs of GitHub Actions are read
+with `gh run view`, which downloads and cuts them.
 
 ``GitHub`` is the concrete adapter of the ports of ``devloop.ports`` (``Tracker``,
 ``CodeReview`` and ``CI``); the dispatcher depends on the ports, not on this class.
@@ -61,6 +63,88 @@ _ISSUE_DEPENDENCIES = (
     'pageInfo{hasPreviousPage startCursor} nodes{__typename '
     '... on BlockedByAddedEvent{createdAt actor{__typename login} '
     'blockingIssue{number repository{nameWithOwner}}}}}}}}')
+# The reads that were porcelain commands of `gh` (`gh issue list/view`, `gh pr list/view`),
+# made with `gh api graphql` (#1159): only `gh api` prints the headers of the answers, where
+# GitHub declares the wait of a limit. ``_porcelain`` gives their nodes the form the porcelain
+# ``--json`` gave them: an author as ``_porcelain_author``, the labels as a list.
+_AUTHOR = 'author{__typename login ... on User{id name}}'
+_LABELS = 'labels(first:100){nodes{id name description color}}'
+_PAGE = 'pageInfo{hasNextPage endCursor}'
+_PR = f'number title body {_LABELS} headRefName headRefOid {_AUTHOR} isCrossRepository'
+# The fields of a comment of `gh issue view --json comments`; its author a bare login, as there.
+_ISSUE_COMMENT = ('id author{login} authorAssociation body createdAt includesCreatedEdit '
+                  'isMinimized minimizedReason url viewerDidAuthor')
+# GraphQL gives ``mergeStateStatus`` with this preview, as `gh` asks for it.
+_MERGE_INFO = ('-H', 'Accept: application/vnd.github.merge-info-preview+json')
+
+
+def _pr_list_query(states, fields, head=False):
+    """The query of the PRs of the repository in ``states`` (GraphQL, comma separated), newest
+    first as `gh pr list` lists them, with ``_PR`` and ``fields``; only those whose head is
+    ``$head`` with ``head``."""
+    branch = ',$head:String!' if head else ''
+    return ('query($owner:String!,$name:String!,$first:Int!,$after:String' + branch + '){'
+            'repository(owner:$owner,name:$name){'
+            f'pullRequests(states:[{states}],{"headRefName:$head," if head else ""}'
+            'first:$first,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){'
+            f'{_PAGE} nodes{{{_PR} {fields}}}}}}}}}')
+
+
+def _issue_list_query(label=False):
+    """The query of the open issues, newest first as `gh issue list` lists them, with
+    ``$label`` only with ``label``."""
+    labels = ',$label:String!' if label else ''
+    return ('query($owner:String!,$name:String!,$first:Int!,$after:String' + labels + '){'
+            'repository(owner:$owner,name:$name){'
+            f'issues(states:[OPEN],{"labels:[$label]," if label else ""}'
+            'first:$first,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){'
+            f'{_PAGE} nodes{{number title {_AUTHOR} {_LABELS}}}}}}}}}')
+
+
+# An issue or a PR, as `gh issue view` reads either, with its comments one page at a time.
+_COMMENTS = f'comments(first:100,after:$after){{{_PAGE} nodes{{{_ISSUE_COMMENT}}}}}'
+_ISSUE_VIEW = ('query($owner:String!,$name:String!,$number:Int!,$after:String){'
+               'repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){'
+               + ''.join(f'... on {kind}{{number title body state {_LABELS} {_COMMENTS}}} '
+                         for kind in ('Issue', 'PullRequest')) + '}}}')
+
+
+def _pr_view_query(fields):
+    """The query of a PR, as `gh pr view` reads it, with ``fields``."""
+    return ('query($owner:String!,$name:String!,$number:Int!){'
+            f'repository(owner:$owner,name:$name){{pullRequest(number:$number){{{fields}}}}}}}')
+
+
+# The PRs a search finds, as `gh pr list --search` does.
+_PR_SEARCH = ('query($q:String!,$first:Int!,$after:String){'
+              'search(query:$q,type:ISSUE,first:$first,after:$after){'
+              f'{_PAGE} nodes{{... on PullRequest{{number body {_AUTHOR} createdAt mergedAt}}}}'
+              '}}')
+
+
+def _porcelain_author(actor):
+    """A GraphQL ``actor`` as `gh`'s porcelain ``--json`` reports an author (#1159): a user with
+    its ``id`` and ``name``, any other actor (an app) as ``app/<slug>`` with ``is_bot``, which
+    ``author_login`` reads as ``<slug>[bot]``; None for an author that no longer exists."""
+    if not isinstance(actor, dict):
+        return None
+    if actor.get('__typename') == 'User':
+        return {'id': actor.get('id'), 'is_bot': False, 'login': actor.get('login'),
+                'name': actor.get('name')}
+    return {'is_bot': True, 'login': f'app/{actor.get("login")}'}
+
+
+def _porcelain(node):
+    """A node of the GraphQL reads that replace the porcelain ones (#1159) in the form of their
+    ``--json``: its ``author`` as ``_porcelain_author``, its ``labels`` as a list."""
+    out = dict(node)
+    if 'author' in out:
+        out['author'] = _porcelain_author(out['author'])
+    if 'labels' in out:
+        out['labels'] = [label for label in ((out['labels'] or {}).get('nodes') or ()) if label]
+    return out
+
+
 FAILED_CONCLUSIONS = frozenset({'failure', 'timed_out', 'cancelled', 'action_required',
                                 'startup_failure', 'stale'})
 _FAILED_CONCLUSIONS = FAILED_CONCLUSIONS
@@ -70,7 +154,8 @@ _FAILED_STATUSES = {'failure', 'error'}
 ARTIFACT_QUOTA = 'Failed to CreateArtifact: Artifact storage quota has been hit'
 _ERROR_ANNOTATION = '##[error]'
 # What `gh` reports for an issue or PR that does not exist (deleted, transferred): GraphQL for
-# `gh pr view` and `gh issue view`, the HTTP status for `gh api`.
+# the queries of a PR and of an issue (``pullRequest``, ``issueOrPullRequest``), as for `gh pr
+# view` and `gh issue view` before them (#1159), the HTTP status for a REST call.
 _NOT_FOUND = re.compile(r'Could not resolve to an? (?:PullRequest|issue)\b|\(HTTP (?:404|410)\)')
 # A failed write whose outcome is unknown (#364): GitHub answered 5xx, or the connection failed
 # without proof that the request was never sent. An answer 4xx, and a failure before the
@@ -548,7 +633,8 @@ class GitHub:
         """One run of the `gh` of ``_gh``, its result whatever its exit code. With ``limit``
         (#1159) a `gh api` runs with ``--include``: its stdout loses the headers of the
         answers (``split_headers``), and ``headers`` holds those of the last one, where GitHub
-        declares the wait of a limit; the other commands of `gh` cannot print them ('')."""
+        declares the wait of a limit. Every read and write of the client is a `gh api`, but
+        for the logs of `gh run view`, which cannot print them ('')."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -636,21 +722,70 @@ class GitHub:
     def _json_lines(self, *args):
         return [json.loads(line) for line in self._gh(*args).stdout.splitlines() if line.strip()]
 
+    def _graphql(self, query, variables=(), repo=True, headers=()):
+        """The ``data`` of the GraphQL ``query`` read with `gh api graphql` (#1159), with the
+        ``variables`` (``(name, value)``: an int as a number, anything else as a string),
+        ``$owner`` and ``$name`` of the repository with ``repo``, and the extra ``headers`` of
+        `gh api` (``-H``)."""
+        args = ['api', 'graphql', '-f', f'query={query}']
+        if repo:
+            owner, name = self.repo.split('/', 1)
+            variables = (('owner', owner), ('name', name), *variables)
+        for key, value in variables:
+            args += ['-F' if isinstance(value, int) else '-f', f'{key}={value}']
+        args += headers
+        return (self._json(*args) or {}).get('data') or {}
+
+    def _graphql_nodes(self, query, path, limit, variables=(), repo=True, headers=()):
+        """The nodes of the connection at ``path`` (its keys from ``data``) of the GraphQL
+        ``query``, read a page of at most 100 at a time from ``$after`` (``$first``), up to
+        ``limit``, as the porcelain read it replaces gave them (``_porcelain``, #1159)."""
+        nodes, after = [], None
+        for _ in range(_HISTORY_PAGES):
+            page = (*variables, ('first', min(100, limit - len(nodes))),
+                    *((('after', after),) if after else ()))
+            connection = self._graphql(query, page, repo=repo, headers=headers)
+            for key in path:
+                connection = (connection or {}).get(key)
+            connection = connection or {}
+            nodes.extend(_porcelain(node) for node in connection.get('nodes') or () if node)
+            info = connection.get('pageInfo') or {}
+            after = info.get('endCursor')
+            if len(nodes) >= limit or info.get('hasNextPage') is not True or not after:
+                break
+        return nodes[:limit]
+
     # Reads ---------------------------------------------------------------
     def issues_with_label(self, label):
-        return self._json('issue', 'list', '-R', self.repo, '--state', 'open', '--label', label,
-                          '--limit', '200', '--json', 'number,title,labels,author')
+        """The open issues with ``label``, newest first, up to 200, as ``gh issue list``
+        reported them: ``{number, title, labels, author}``. Read with `gh api graphql`, as every
+        read that was a porcelain command (#1159), whose answers carry their headers."""
+        return self._graphql_nodes(_issue_list_query(label=True), ('repository', 'issues'),
+                                   200, (('label', label),))
 
     def issue(self, number):
-        return self._json('issue', 'view', str(number), '-R', self.repo,
-                          '--json', 'number,title,body,labels,comments,state')
+        """Issue or PR ``number`` as ``gh issue view`` reported it: ``{number, title, body,
+        labels, comments, state}``, every comment as there, its author a bare login. Raises
+        ``GitHubNotFound`` when it does not exist."""
+        issue, comments, after = None, [], None
+        for _ in range(_HISTORY_PAGES):
+            page = (('number', int(number)), *((('after', after),) if after else ()))
+            read = (self._graphql(_ISSUE_VIEW, page).get('repository') or {}).get(
+                'issueOrPullRequest') or {}
+            issue = issue or read
+            listed = read.get('comments') or {}
+            comments.extend(c for c in listed.get('nodes') or () if c)
+            info = listed.get('pageInfo') or {}
+            after = info.get('endCursor')
+            if info.get('hasNextPage') is not True or not after:
+                break
+        return dict(_porcelain(issue), comments=comments)
 
     def open_issues(self, limit=300):
         """Every open issue (pull requests excluded), up to ``limit``, as ``gh issue list``
-        reports it: ``{number, title, author, labels}``, with the author as ``author_login``
+        reported it: ``{number, title, author, labels}``, with the author as ``author_login``
         reads it."""
-        return self._json('issue', 'list', '-R', self.repo, '--state', 'open', '--limit',
-                          str(limit), '--json', 'number,title,author,labels')
+        return self._graphql_nodes(_issue_list_query(), ('repository', 'issues'), limit)
 
     def open_issue_numbers(self):
         """The numbers of every open issue, pull requests excluded, read with REST page by page
@@ -733,8 +868,8 @@ class GitHub:
     def search_prs(self, query):
         """The PRs, in any state, that the GitHub search ``query`` finds (#256), as ``{number,
         body, author, createdAt, mergedAt}``, with the author as ``author_login`` reads it."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'all', '--search', query,
-                         '--limit', '500', '--json', 'number,body,author,createdAt,mergedAt')
+        prs = self._graphql_nodes(_PR_SEARCH, ('search',), 500,
+                                  (('q', f'{query} repo:{self.repo} is:pr'),), repo=False)
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def edit_issue_body(self, number, body):
@@ -944,18 +1079,18 @@ class GitHub:
         return logins[-1] if logins else None
 
     def open_prs(self):
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'open', '--limit', '200',
-                         '--json', 'number,title,body,labels,headRefName,headRefOid,author,'
-                                   'isCrossRepository,mergeable,mergeStateStatus')
+        """The open PRs, newest first, up to 200: ``{number, title, body, labels, headRefName,
+        headRefOid, author, isCrossRepository, mergeable, mergeStateStatus}``, the author in REST
+        form. Read with `gh api graphql` (#1159), as `gh pr list` read them."""
+        prs = self._graphql_nodes(_pr_list_query('OPEN', 'mergeable mergeStateStatus'),
+                                  ('repository', 'pullRequests'), 200, headers=_MERGE_INFO)
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def merged_prs(self, branch):
         """The merged PRs whose head branch is ``branch``, newest first, with the fields of
         :meth:`open_prs` (the mergeability ones aside) and ``mergeCommit`` (#228)."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'merged', '--head', branch,
-                         '--limit', '20', '--json', 'number,title,body,labels,headRefName,'
-                                                    'headRefOid,author,isCrossRepository,'
-                                                    'mergeCommit')
+        prs = self._graphql_nodes(_pr_list_query('MERGED', 'mergeCommit{oid}', head=True),
+                                  ('repository', 'pullRequests'), 20, (('head', branch),))
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def commit_prs(self, sha):
@@ -970,10 +1105,9 @@ class GitHub:
     def branch_prs(self, branch):
         """The PRs whose head branch is ``branch``, in any state, newest first, with the fields
         of :meth:`open_prs` (the mergeability ones aside), ``state`` and ``createdAt`` (#384)."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'all', '--head', branch,
-                         '--limit', '20', '--json', 'number,title,body,labels,headRefName,'
-                                                    'headRefOid,author,isCrossRepository,'
-                                                    'state,createdAt')
+        prs = self._graphql_nodes(_pr_list_query('OPEN,CLOSED,MERGED', 'state createdAt',
+                                                 head=True),
+                                  ('repository', 'pullRequests'), 20, (('head', branch),))
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def find_pr(self, number):
@@ -985,10 +1119,15 @@ class GitHub:
                           '--jq', '{pull_request: (.pull_request != null)}') or {}
         if not kind.get('pull_request'):
             return None
-        raw = self._json('pr', 'view', str(int(number)), '-R', self.repo, '--json',
-                         'number,title,body,labels,headRefName,headRefOid,author,'
-                         'isCrossRepository,state,mergeCommit')
+        raw = self._pr_view(number, f'{_PR} state mergeCommit{{oid}}')
         return dict(raw, author={'login': author_login(raw.get('author'))})
+
+    def _pr_view(self, number, fields):
+        """PR ``number`` with the GraphQL ``fields``, as `gh pr view --json` gave them
+        (``_porcelain``, #1159). Raises ``GitHubNotFound`` when it does not exist."""
+        data = self._graphql(_pr_view_query(fields), (('number', int(number)),),
+                             headers=_MERGE_INFO if 'mergeStateStatus' in fields else ())
+        return _porcelain((data.get('repository') or {}).get('pullRequest') or {})
 
     def merge_state(self, pr):
         """``clean``, ``conflict`` or ``unknown`` for ``pr`` as :meth:`open_prs` returns it."""
@@ -1021,8 +1160,8 @@ class GitHub:
     def pr_state(self, number):
         """The PR as a merge needs it, read fresh: ``{state, headRefOid, mergeable,
         mergeStateStatus, labels, mergeCommit}`` (``mergeCommit``: ``{oid}`` once merged)."""
-        return self._json('pr', 'view', str(number), '-R', self.repo, '--json',
-                          'state,headRefOid,mergeable,mergeStateStatus,labels,mergeCommit')
+        return self._pr_view(number, f'state headRefOid mergeable mergeStateStatus {_LABELS} '
+                                     'mergeCommit{oid}')
 
     def checks(self, sha):
         """``(state, failed_names, failed_run_ids)`` for commit ``sha``.
@@ -1308,24 +1447,38 @@ class GitHub:
 
     def merge_pr(self, number, head):
         """Merge PR ``number`` with a merge commit, only if its head is still ``head``. The
-        branch is kept."""
-        self._gh('pr', 'merge', str(number), '-R', self.repo, '--merge',
-                 '--match-head-commit', head)
+        branch is kept. With REST, as every write that was a porcelain command (#1159): only
+        `gh api` prints the headers of the answer, where GitHub declares the wait of a limit;
+        ``sha`` is what ``gh pr merge --match-head-commit`` asked for."""
+        self._gh('api', '-X', 'PUT', f'repos/{self.repo}/pulls/{int(number)}/merge',
+                 '-f', 'merge_method=merge', '-f', f'sha={head}')
 
     def ensure_label(self, name, color, description):
-        self._gh('label', 'create', name, '-R', self.repo, '--color', color,
-                 '--description', description, '--force')
+        """Create label ``name``, or update its color and description when it exists, as
+        ``gh label create --force`` did: GitHub refuses a label that exists with a 422
+        ``already_exists``. With REST (#1159)."""
+        fields = ('-f', f'color={color}', '-f', f'description={description}')
+        args = ('api', '-X', 'POST', f'repos/{self.repo}/labels', '-f', f'name={name}', *fields)
+        done = self._gh(*args, check=False)
+        if done.returncode == 0:
+            return
+        if not (_UNPROCESSABLE.search(done.stderr or '')
+                and _ALREADY.search((done.stderr or '') + '\n' + (done.stdout or ''))):
+            self._failed(args, done)
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/labels/{quote(name, safe="")}',
+                 *fields)
 
     def repo_labels(self):
-        """The names of the repository's labels."""
-        labels = self._json('label', 'list', '-R', self.repo, '--limit', '1000', '--json', 'name')
-        return [label['name'] for label in labels or []]
+        """The names of the repository's labels, read with REST page by page (#1159)."""
+        return self._json_lines('api', '--paginate', f'repos/{self.repo}/labels?per_page=100',
+                                '--jq', '.[].name')
 
     def rename_label(self, name, new_name, color, description):
         """Rename label ``name`` to ``new_name`` (#248): an edit, not a new label, so that the
-        issues and pull requests that have it keep it."""
-        self._gh('label', 'edit', name, '-R', self.repo, '--name', new_name, '--color', color,
-                 '--description', description)
+        issues and pull requests that have it keep it. With REST (#1159)."""
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/labels/{quote(name, safe="")}',
+                 '-f', f'new_name={new_name}', '-f', f'color={color}',
+                 '-f', f'description={description}')
 
 
 def merge_state(mergeable, merge_state_status):

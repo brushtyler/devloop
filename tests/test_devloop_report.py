@@ -21,6 +21,7 @@ from devloop.markdown import publishable, read_marker, render_escalation, render
 from devloop.watch import NOTHING_NEW, Trust
 
 from helpers import devloop_project
+from helpers.github_graphql import graphql_out
 
 CFG = devloop_project.load()
 TRUST = Trust.from_config(CFG)
@@ -782,11 +783,13 @@ class MarkerAndReadsTest(unittest.TestCase):
 
         def run(args, **kwargs):
             calls.append((args, kwargs.get('input')))
-            out = ('{"id": 7, "login": "x[bot]", "body": "b", '
-                   '"created_at": "2026-11-16T10:00:00Z", "url": "u", "number": 3}\n'
-                   if args[1] == 'api' else
-                   '[{"number": 4, "body": "", "author": {"login": "app/x", "is_bot": true}, '
-                   '"createdAt": "c", "mergedAt": null}]')
+            # #1159: the search with `gh api graphql`, as `gh pr list --search` read it.
+            out = (graphql_out(args, prs=[{'number': 4, 'body': '', 'createdAt': 'c',
+                                           'mergedAt': None,
+                                           'author': {'login': 'app/x', 'is_bot': True}}])
+                   if args[1:3] == ['api', 'graphql'] else
+                   '{"id": 7, "login": "x[bot]", "body": "b", '
+                   '"created_at": "2026-11-16T10:00:00Z", "url": "u", "number": 3}\n')
             return SimpleNamespace(returncode=0, stdout=out, stderr='')
 
         gh = GitHub('o/r', run=run)
@@ -798,7 +801,7 @@ class MarkerAndReadsTest(unittest.TestCase):
         self.assertIn('repos/o/r/issues/9/comments?per_page=100', calls[-1][0])
         prs = gh.search_prs('created:2026-11-15..2026-11-17')
         self.assertEqual(prs[0]['author'], {'login': 'x[bot]'})
-        self.assertIn('created:2026-11-15..2026-11-17', calls[-1][0])
+        self.assertIn('q=created:2026-11-15..2026-11-17 repo:o/r is:pr', calls[-1][0])
         gh.edit_issue_body(9, 'new body')
         self.assertEqual(calls[-1][0][1:5], ['api', '-X', 'PATCH', 'repos/o/r/issues/9'])
         self.assertEqual(calls[-1][1], 'new body')

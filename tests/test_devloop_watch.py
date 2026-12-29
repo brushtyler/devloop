@@ -24,6 +24,7 @@ from devloop.config import LEGACY_NEEDS_OPERATOR
 from devloop.markdown import marker
 from helpers import devloop_project
 from helpers.devloop_project import load as load_config
+from helpers.github_graphql import graphql_answer
 
 OPERATOR = 'brushtyler'
 CLAUDE, CODEX, DISPATCH = 'dl-claude[bot]', 'dl-codex[bot]', 'dl-dispatcher[bot]'
@@ -162,7 +163,9 @@ class FakeGitHub:
 class Gh246:
     """A ``gh`` runner that knows only the ``--json`` fields of `gh` 2.46.0, the version on the
     operator's host (#211): any other field fails as that `gh` fails. ``issues``, ``prs`` and
-    ``states`` are what `issue list`, `pr list` and REST ``issues/<n>`` answer."""
+    ``states`` are what the queries of the open issues and PRs of `gh api graphql` (#1159; in
+    the form of the porcelain ``--json``, as the client gives them) and REST ``issues/<n>``
+    answer."""
 
     ISSUE_FIELDS = frozenset((
         'assignees,author,body,closed,closedAt,comments,createdAt,id,labels,milestone,number,'
@@ -189,12 +192,8 @@ class Gh246:
                 return SimpleNamespace(returncode=1, stdout='',
                                        stderr=f'Unknown JSON field: "{unknown[0]}"\n'
                                               'Available fields:\n  ...')
-        if args[1:3] == ['issue', 'list']:
-            out = json.dumps(self.issues)
-        elif args[1:3] == ['pr', 'list']:
-            out = json.dumps(self.prs)
-        elif args[1:3] in (['issue', 'view'], ['pr', 'view']):
-            out = '{}'
+        if args[1:3] == ['api', 'graphql']:
+            out = json.dumps({'data': graphql_answer(args, self.issues, self.prs)})
         elif args[1] == 'api' and '/issues/comments' in ' '.join(args):
             out = ''
         elif args[1] == 'api':
@@ -1866,8 +1865,12 @@ class GitHubReadsTest(unittest.TestCase):
         # Whether the comment is of a PR (#656): the dispatcher looks only at issues.
         self.assertIn('pull_request: (.html_url | test("/pull/"))', calls[-1][-1])
         gh.open_issues()
-        self.assertEqual(calls[-1][1:3], ['issue', 'list'])
-        self.assertIn('number,title,author,labels', calls[-1])
+        # #1159: with `gh api graphql`, whose answers carry their headers.
+        self.assertEqual(calls[-1][1:3], ['api', 'graphql'])
+        query = next(a for a in calls[-1] if a.startswith('query='))
+        self.assertIn('issues(states:[OPEN]', query)
+        self.assertIn('nodes{number title author{', query)
+        self.assertIn('labels(first:100)', query)
         gh.issue_author(3)
         self.assertEqual(calls[-1][1:3], ['api', 'repos/o/r/issues/3'])
         gh.issue_labels(3)  # #676: the labels of one outside the listings
@@ -1915,7 +1918,9 @@ class GitHubReadsTest(unittest.TestCase):
         with self.assertRaises(GitHubNotFound):
             gh.issue_state(3)
 
-    def test_porcelain_reads_ask_only_for_fields_gh_2_46_knows(self):
+    def test_the_reads_ask_gh_2_46_for_no_porcelain_field(self):
+        # #1159: the reads that were porcelain (#211: only the fields gh 2.46 knows) are
+        # `gh api` queries, which need no field of the porcelain `--json`.
         fake = Gh246()
         fake.states[3] = {'state': 'open', 'state_reason': None}
         gh = GitHub('o/r', run=fake.run)
@@ -1926,7 +1931,8 @@ class GitHubReadsTest(unittest.TestCase):
         gh.pr_state(4)
         gh.issue_state(3)
         self.assertEqual(fake.rejected, [])
-        self.assertEqual(len([c for c in fake.calls if '--json' in c]), 5)
+        self.assertEqual(len(fake.calls), 6)
+        self.assertEqual([c for c in fake.calls if c[1] != 'api' or '--json' in c], [])
         # The read #211 replaced is refused, and its error has a class of its own.
         with self.assertRaises(GitHubError) as raised:
             gh._json('issue', 'view', '3', '-R', 'o/r', '--json', 'state,stateReason')
