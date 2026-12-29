@@ -387,7 +387,7 @@ does not load, the most common cause of a refused start, still has its channel; 
 ```text
 devloop notify [--key KEY] "<message>"     # exit 0: sent, within the interval, or no channel; 1: failed
 devloop notify --test                      # whatever the interval; exit 1 also without a channel
-devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
+devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service (#1175: the key of the stop)
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
 devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
 devloop notify --condition C [--issue N | --pr N] "<message>"  # under the key of devloop's episode (#1120); exit 3: no key shared, nothing sent
@@ -401,7 +401,8 @@ in the log: a notice lost is worse than one repeated. The text starts with `devl
 and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with a timeout of 15
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
-`run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
+`run-stopped:-:<episode>` and `service-failed:-:<episode|->` (#1175, *the episode of a stop*
+below), `run-refused`, `alert-issue:<N>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
 (#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
 `authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127), the episode being the time it began,
@@ -443,6 +444,23 @@ sends nothing, with exit code 0 and a line in the log.
 Without an open episode, with a backend other than `mailbox` or without `[notify]`, nothing is
 sent and the exit code is **3**: the supervisor uses its free path, `mailbox.sh send --to
 operator`, as before. `--condition` takes a message and neither `--key` nor `--require-channel`.
+
+**The episode of a stop** (#1175, `stopnotice`). The loop stopped by three failed ticks and the
+`OnFailure=` unit of its service tell the same stop, both urgent, under keys with the form of the
+identity, so that the reader of the mailbox keeps their class. The episode is the execution of
+`devloop run`: `<seconds>-<token>`, the seconds of the epoch of its start and a random token
+(two executions that begin in the same second have distinct episodes), recorded in
+`run-episode.json` of the state_dir when the loop starts or a start is refused, never the time
+of a send; a start refused because another dispatcher holds the lock of the state_dir leaves
+the record of that execution as it is. A restart is a new execution, so a new stop has a new
+key. The loop tells its stop under
+`run-stopped:-:<episode>` and records it, with whether its notice went. `devloop notify
+--service-failed` reads that record: after a stop told, it sends under the same key, with the
+condition `service-failed`, so within the interval nothing more (one notice) and after it the
+reader adds it to the same item; after a stop not told (a failed send) or an execution that did
+not stop so (a crash, a refused start), under `service-failed:-:<episode>`, its own item; without
+a record that can be read, under `service-failed:-:-`, once per interval. `--key` still replaces
+the key. A record that cannot be written is a line in the log, and the notices go all the same.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
 `sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
@@ -1328,7 +1346,7 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
 | Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen, and after a timeout only the processes seen terminated before it count: the ones still running are killed by the dispatcher itself, and give only the timeout. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
-| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one, and, with the [turn units](#turn-units), the result of the unit of the command. With the units, whether the OOM killer stopped the unit of the command (its `Result=oom-kill`, #847): this is in the history, not in the `verification` record, where the count of the host stays as context |
+| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one, and, with the [turn units](#turn-units), the result of the unit of the command. With the units, whether the OOM killer stopped the unit of the command (its `Result=oom-kill`, #847), and which limit made it act, the one of the turn, the one the turns of the host share, or not established (`oom_limit`, #1174, [turn units](#turn-units)), which the alert `oom` says: this is in the history, not in the `verification` record, where the count of the host stays as context |
 
 A value that could not be read is "not reported", never 0, and never stops the step. The
 measures are relative, percentages and ratios, never paths nor absolute sizes of the host
@@ -4351,18 +4369,32 @@ the key everything runs as before.
   session of its own, and the processes of the agent user cannot leave the cgroup of a system
   service. Once the command ended, the helper reads `Result=`, makes sure the cgroup is empty,
   removes the unit and the turn's `/tmp`, and writes one last line on stderr
-  (`devloop-turn-unit: unit=… result=… closed=…`), which devloop takes out of the output.
+  (`devloop-turn-unit: unit=… result=… closed=… memory_max=…`, with `oom_limit=…` after an OOM
+  kill, below), which devloop takes out of the output.
 - **The proof.** After every run, before the check of the files of the worktree, devloop asks
   the helper (`status`) whether the unit is stopped with an empty cgroup, once more after a
   `stop` if not. Without that proof the turn fails with `turnunit.TurnNotClosed`: its result is
   not used, its worktree stays as it is, and the escalation is critical, class `failure`, with
   the name of the unit. It is a condition of the host (constraint 5 of ADR 0001).
 - **Memory.** A unit stopped by the kernel's OOM killer (`Result=oom-kill`) fails the turn with
-  `agents.TurnMemoryExceeded`, a `tool_failure` whose reason says `stopped: over the memory
-  limit of the turn (TURN_MEMORY_MAX=…)`: no automatic retry and no fallback model (D4); its
-  uncommitted work is kept as for a timeout (#374). The retry is the operator's or the
+  `agents.TurnMemoryExceeded`, a `tool_failure`: no automatic retry and no fallback model (D4);
+  its uncommitted work is kept as for a timeout (#374). The retry is the operator's or the
   supervisor's `/devloop retry`. A test command stopped so fails with the same reason in its
-  output.
+  output. The reason names the limit that made the OOM killer act (#1174): with `Result=oom-kill`
+  the line of the helper ends with `oom_limit=`, which the helper takes from the first
+  `oom-kill:` line of the kernel's log (`journalctl -k`, since the start of the unit) whose
+  `task_memcg` is the unit, by its `oom_memcg`:
+
+  | `oom_limit` | `oom_memcg` | The reason |
+  |---|---|---|
+  | `turn` | the unit | `stopped: over the memory limit of the turn (TURN_MEMORY_MAX=…)` |
+  | `turns` | `devloop-turns.slice` | `stopped by the OOM killer: over the memory limit shared by the turns of the host (TURNS_MEMORY_MAX), not over the one of the turn (TURN_MEMORY_MAX=…)`: the kernel stops the turn with the largest process, which may not be the one that went over it (ADR 0011, 2.2) |
+  | `unknown` | none: no line of the unit, another limit (the whole host, another slice), a log that cannot be read | `stopped by the OOM killer (Result=oom-kill): which limit made it act … is not established` |
+
+  A helper installed before #1174 writes no `oom_limit`: the reason is the one of `unknown`.
+  The kernel's line, with its processes and cgroups, stays in the journal of the host; only the
+  word reaches devloop. The count of the OOM kills of the host stays the context of the
+  [measures of the tests](#cost-of-the-local-tests) (#847), never the attribution.
 - **Processes.** The stall check and the measures of the tests (#761) read the processes of the
   turn from the cgroup of its unit (`/sys/fs/cgroup/devloop.slice/devloop-turns.slice/<unit>`):
   its leader, the PID 1 of the unit, from which every process of the unit descends.

@@ -2183,6 +2183,33 @@ copie di `host/check-host.sh` e `host/turn-unit.sh`) e, al passo 4, nessun `ERRO
 versione di prima rimettono l'helper con `PartOf=`, e con esso l'interruzione dei turni a uno stop
 del servizio.
 
+### Un host con l'helper di prima (#1174)
+
+Con #1174 l'helper, quando un'unità finisce con `Result=oom-kill`, aggiunge alla sua ultima riga
+`oom_limit=turn`, `turns` o `unknown`: il limite che ha fatto agire l'OOM killer, dal campo
+`oom_memcg` della riga `oom-kill:` del log del kernel (`journalctl -k`) che nomina l'unità. Con
+`turns` è il limite comune della slice dei turni (`TURNS_MEMORY_MAX`, ADR 0011, sezione 2.2),
+non quello del turno; il dispatcher lo scrive nell'escalation e nell'avviso dei test, e con
+`unknown`, o con l'helper di prima, che non scrive il campo, dichiara la causa non determinata.
+La riga del kernel resta nel journal dell'host. Nessun parametro, chiave dell'overlay, unità,
+slice né sudoers nuovi: cambiano solo l'helper e la prova di `check-host.sh`. Su un host dove
+l'helper è già installato, `check-host.sh` segnala l'helper diverso dal modello finché non si
+riscrive, e fino ad allora ogni turno fermato per memoria ha la causa non determinata.
+
+I passi da 1 a 6 sono quelli di [Un host con l'helper di prima
+(#810)](#un-host-con-lhelper-di-prima-810), dal checkout dell'operatore aggiornato con il merge di
+#1174, con la sola scrittura di `TURN_HELPER` come azione nuova attesa di `setup-agent-user.sh`
+(il coordinatore è ritirato, `setup-coordinator.sh` non serve) e, al passo 4, nel passo *Turni
+in unità systemd temporanee*, la riga `ok: l'helper attribuisce l'OOM della prova al limite del
+turno` dopo quella di `Result=oom-kill`. Un'`ATTENZIONE` al suo posto vuol dire che il log del
+kernel non ha la riga `oom-kill:` dell'unità di prova (un journal che non raccoglie il log del
+kernel, per esempio): i turni restano come prima, con la causa non determinata, e lo si riporta
+all'operatore senza dettagli dell'host. Nessuna chiave da scrivere al passo 5.
+
+**Rollback**: i passi 2 e 3 di [#810](#un-host-con-lhelper-di-prima-810) dal checkout della
+versione di prima rimettono l'helper senza `oom_limit`: il dispatcher dichiara non determinata la
+causa di ogni turno fermato per memoria.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)

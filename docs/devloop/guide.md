@@ -3678,7 +3678,10 @@ so the phone is never a channel of commands.
   `PROJECT`). With `Restart=on-failure` systemd puts the
   service in the failed state only when it stops restarting it: the exit code 4 of a stopped
   loop, or the limit of its restarts. A start refused at each restart is told by devloop itself,
-  above.
+  above. The stop of the loop and the failed state that follows it are the same episode, the
+  execution of `devloop run` (#1175): one urgent notice, `run-stopped:-:<episode>`, and the
+  failed state on its own (`service-failed:-:<episode>`) only when the notice of the stop did
+  not go or the execution ended otherwise ([reference](reference.md#notify)).
 - **The roles.** Supervisor and coordinator send a notice for what the first table sends to
   Telegram with `sudo -u <devloop user> <launcher> notify --key <role>:<topic> "<message>"`: one
   bot, whose token only devloop's user reads, and the interval and the deduplication of devloop
@@ -5065,8 +5068,9 @@ a host already in service is in
   `/tmp` and `/var/tmp` on disk (removed at its end), `/dev/shm`, `/proc` and process
   namespace, cannot gain privileges (`crontab`, `at`, `sudo`), cannot see the configuration of
   the CLIs above the worktree nor the rest of `state_dir`, and has a memory limit (by default
-  50% of the RAM per turn, 75% for all the turns of the host): a turn over it fails as a
-  `tool_failure` that says so, retried only with `/devloop retry`. At each start of `tick` and
+  50% of the RAM per turn, 75% for all the turns of the host): a turn the OOM killer stops
+  fails as a `tool_failure` that says which of the two limits made it act, or that it is not
+  established (#1174), retried only with `/devloop retry`. At each start of `tick` and
   `run` devloop removes the units an earlier run left. The details are in the
   [reference](reference.md#turn-units), the host step in
   [ops/host/migrate.md](../../ops/host/migrate.md#i-turni-in-unità-systemd-temporanee-742).

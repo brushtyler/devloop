@@ -196,7 +196,9 @@ killer stopped (`Result=oom-kill`, `agents.TurnMemoryExceeded`, ADR 0011) keeps
 its uncommitted work in the same way: the same `timeout-<label>.diff`, the same escalation with
 its files, and the same patch reapplied, or carried in the prompt, by the retry of the step,
 whose prompt is the one of a timeout; the escalation itself is a `tool_failure` that says the
-turn was stopped over its memory limit, and that retry is never automatic.
+turn was stopped by the OOM killer and which limit made it act, the one of the turn, the one the
+turns of the host share, or none established (#1174, [reference](reference.md#turn-units)), and
+that retry is never automatic.
 A turn that fails otherwise, that was
 stopped as stalled, or a sync (whose worktree holds a merge in progress) keeps nothing, and a
 timeout without uncommitted work escalates as before.
