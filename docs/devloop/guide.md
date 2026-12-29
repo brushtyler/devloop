@@ -1480,7 +1480,9 @@ while the hash stays the same:
   without changing the issue, the next tick blocks it again with the same outcome. When every
   gap names a missing prerequisite, and there is no split, the issue is handed to no one
   instead: devloop adds the prerequisites as "blocked by", or asks the supervisor for them
-  ([Missing prerequisites](#missing-prerequisites), #672).
+  ([Missing prerequisites](#missing-prerequisites), #672). When every gap is a tool not
+  available, the check escalates as a technical impediment instead
+  ([Tools not available](#tools-not-available), #1184).
 
 An issue blocked by the check is examined again on every tick, even in `agent:needs-operator`. A
 new check runs when the hash changed (a trusted user decided a point, accepted a default, or
@@ -1535,8 +1537,8 @@ An issue in `agent:needs-supervisor` (a recheck that failed and went to the supe
 the escalation the issue waits on, and every block stays.
 
 Each new outcome of a check on a block the check owns is routed again from its own class, as a
-new escalation would be (#928). When an earlier check of class `operator_decision` (a
-`tool_unavailable` gap, for example) set `agent:needs-operator`, and the new check, once its
+new escalation would be (#928). When an earlier check of class `operator_decision` (an
+`operator_decision` gap, for example) set `agent:needs-operator`, and the new check, once its
 cause is solved, leaves only `default_available` gaps (`preflight_default`), the escalation goes
 to the supervisor in merge mode `auto` (or with `[merge] supervisor_escalations`), under the same
 conditions as a new one: the dispatcher writes the escalation record with `to: supervisor`,
@@ -1559,6 +1561,45 @@ is first run once more, told what was denied and which commands it may run
 ([agy permissions](reference.md#agy-permissions), #180, #319). An agy check or review whose
 model is denied twice moves to the next fallback model, and the denied model is skipped for
 `denied_cooldown_hours`; without another model it escalates naming the model and the command.
+
+#### Tools not available
+
+A check whose gaps are all `tool_unavailable`, with no split, could not read the checkout or run
+the verifications it needed (#1184, [the operator's
+decision](https://github.com/brushtyler/devloop/issues/1184#issuecomment-8202451702)): a
+technical impediment, not a decision. A `tool_unavailable` gap that is `repository_dependent`
+or names a `prerequisite` does not count as one: `main` advancing or the prerequisite closes it,
+as above. The check's class is then `tool_failure`, and it escalates as a check whose agent
+failed does:
+
+- the comment of the check keeps its gaps, the evidence of the impediment, and sets no block of
+  its own; an escalation of class `tool_failure` follows it, which names the technical
+  impediment and repeats the descriptions of the gaps, with the step `preflight` and the key of
+  its input (the commit of `main` and the hash of the request);
+- in `"auto"`, or with `[merge] supervisor_escalations`, it goes to the supervisor
+  ([routing](#escalations-to-the-supervisor)), otherwise to the operator. The issue keeps
+  `agent:ready`, and only it stops: the other issues and PRs go on;
+- once the tool is back, `/devloop retry` (of the supervisor, or of a trusted user on the
+  escalation to the operator) runs the check again, and so does the `/devloop recheck <reason>`
+  of the app of the control plane where its delegation is on
+  ([Retry of the control plane](#retry-of-the-control-plane)), within the caps already in force:
+  at most two runs again of the same input, retries and rechecks together, then the operator,
+  and the caps of the unblocks of the app. No permission changes: `accept-defaults` and `decide`
+  do not apply to it, and a trusted user's `/devloop recheck` gets the answer of a block the
+  check did not set, as on any escalation of another class;
+- the new outcome is routed from its own class: a pass lets the implementer start, the same
+  outage escalates again on the same key, and a gap of product, trust or explicit requirements
+  goes to the operator as `operator_decision`.
+
+A mixed outcome, a tool not available with any other gap, keeps the class `operator_decision`
+and its gate. Unlike any other failed check, an outcome of class `tool_failure` holds for no
+input, as a check whose agent failed records none: its escalation keeps the issue stopped, not
+the outcome. Once that escalation no longer holds the issue, because the `/devloop resume
+<reason>` of the app of the control plane lifted it or someone removed `agent:needs-operator` or
+`agent:needs-supervisor` by hand, the next tick runs the check again on the current commit of
+`main`, also after `main` advanced (when a retry of the old input is `superseded`) or after the
+limit of the retries. A block someone else set stays with the operator, as for any outcome; once
+it is removed, the check runs again too.
 
 ### Conclave on a block
 
@@ -2283,7 +2324,7 @@ next to the review; one for the trust policy gets none (#434, see
 
 | Class | When | Critical |
 |---|---|---|
-| `tool_failure` | The agent or its model produced no result: a crash, a timeout, a stall with `agent_stall_action = "abort"`, no model available, a denied permission, a [refusal of the provider](reference.md#fallback-models) for the turn's content (named, never remembered as an unavailable model, #777), a block for [background work still running](reference.md#no-background-work-in-a-turn), an agent that [could not start](protocol.md#failed-agent-turns) even after its retry (also in a sync with conflicts on sensitive paths), a turn whose command would get a prompt longer than one argument may be (`not started: its prompt is <n> bytes`, #1122; since #1124 agy too reads its prompt from standard input, so no CLI devloop runs gets there) | No |
+| `tool_failure` | The agent or its model produced no result: a crash, a timeout, a stall with `agent_stall_action = "abort"`, no model available, a denied permission, a [refusal of the provider](reference.md#fallback-models) for the turn's content (named, never remembered as an unavailable model, #777), a block for [background work still running](reference.md#no-background-work-in-a-turn), an agent that [could not start](protocol.md#failed-agent-turns) even after its retry (also in a sync with conflicts on sensitive paths), a turn whose command would get a prompt longer than one argument may be (`not started: its prompt is <n> bytes`, #1122; since #1124 agy too reads its prompt from standard input, so no CLI devloop runs gets there), a readiness check whose gaps are all [tools not available](#tools-not-available) (#1184) | No |
 | `preflight_default` | A failed [readiness check](#readiness-check-before-implementation) whose gaps are all `default_available`, with no split | No |
 | `sync_failed` | A [sync](protocol.md#conflicts-with-main) that failed, with no file in conflict under a sensitive path (`sensitive_paths`) or `operator_only_paths`; one whose agent could not start is a `tool_failure` | No |
 | `push_failed` | The push of the branch of an implementation, a fix or a sync that failed twice for a [transient error of GitHub](#transient-errors-of-the-push) (a 5xx answer, a connection lost): the commits of the turn are kept for a retry | No |
@@ -2292,7 +2333,7 @@ next to the review; one for the trust policy gets none (#434, see
 | `ci_infrastructure` | The CI of a PR's head failed for the infrastructure, not for the code: every failed job never started, ran no step, or failed only because GitHub refused its artifact for the storage quota ([CI failures of the infrastructure](#ci-failures-of-the-infrastructure)); no `ci` finding, no round, and the PR resumes by itself when the CI of the same head runs again | No |
 | `round_grantable` | The limit of review rounds, with `[delegations] rounds` on and every condition of [granting a round](#granting-a-review-round) verified: the supervisor may grant one more | No |
 | `round_limit` | The limit of review rounds, when the supervisor may not grant another one | Yes |
-| `operator_decision` | A readiness check with an `operator_decision` or `tool_unavailable` gap, or a split | Yes |
+| `operator_decision` | A readiness check with an `operator_decision` gap, a `tool_unavailable` gap together with another gap, or a split | Yes |
 | `untrusted` | The issue text changed after `agent:ready` by someone outside `trusted_users` | Yes |
 | `reviewer_decision`, `open_findings` | A reviewer asks for a decision; an approval leaves open findings no agent can close any more, which the operator closes ([Closing a finding as the operator](protocol.md#closing-a-finding-as-the-operator)) (`ci` findings with the head's CI still running, or passed during the review, wait for it instead) | Yes |
 | `review_level`, `level_zero` | Not enough independent reviewers; a level-0 head that cannot be promoted | Yes |

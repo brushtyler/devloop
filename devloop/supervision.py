@@ -487,14 +487,36 @@ def describe(cls, language=ENGLISH):
     return CRITICAL.get(cls, 'classe non riconosciuta, quindi critica')
 
 
+# The kind of a gap of a readiness check that names a tool, an access or a resource not available
+# (#1184): a technical impediment, not a decision.
+TOOL_UNAVAILABLE = 'tool_unavailable'
+
+
 def preflight_class(outcome):
     """The class of a failed readiness check: ``preflight_default`` when every gap is
-    ``default_available`` and no split is needed, otherwise ``operator_decision``."""
+    ``default_available`` and no split is needed; ``tool_failure`` when every gap is a tool not
+    available (``tool_gap``) and no split is needed (#1184, the operator's decision on the
+    issue): the check could not read the checkout or run the verifications it needed, a
+    technical impediment, which the escalation of a failed step of the check handles;
+    otherwise ``operator_decision``, a mixed outcome included: a gap of product, trust or
+    explicit requirements keeps its class and its gate."""
     gaps = outcome.get('gaps') or []
-    if gaps and all(g.get('kind') == 'default_available' for g in gaps) \
-            and not (outcome.get('split') or '').strip():
+    if not gaps or (outcome.get('split') or '').strip():
+        return 'operator_decision'
+    if all(g.get('kind') == 'default_available' for g in gaps):
         return PREFLIGHT_DEFAULT
+    if all(tool_gap(g) for g in gaps):
+        return TOOL_FAILURE
     return 'operator_decision'
+
+
+def tool_gap(gap):
+    """Whether ``gap`` of a readiness check is a tool, an access or a resource not available
+    (#1184): of kind ``tool_unavailable``, closed neither by the base branch advancing
+    (``repository_dependent``, #270) nor by a prerequisite (``prerequisite``, #672), which
+    devloop already waits for on their own."""
+    return (gap.get('kind') == TOOL_UNAVAILABLE and gap.get('repository_dependent') is not True
+            and not str(gap.get('prerequisite') or '').strip())
 
 
 def command_line(body):
