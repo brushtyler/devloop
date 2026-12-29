@@ -15,10 +15,11 @@ tests/test_ops_inventory.py): its tests are new. It reuses the host of ``StartRo
 (tests/test_ops_start_role.py), which has no tests of its own, so that those of ``StartRoleTests``
 do not run twice. The scripts run as the user of the tests on temporary directories, with the
 shims of ``OpsTestCase`` (tests/helpers/ops.py): the fake ``tmux run-shell`` runs the probe with
-the credentials of that user, so the modes of the directories of the mailbox decide what the
-server may access.
+the credentials of that user, and the fake ``sudo`` runs it as that user. The accesses denied are
+those the test names (``deny``): the two fakes refuse their probes, in the server or as the user,
+whatever the user of the tests, root too, so that the verdicts do not depend on who runs the
+tests; the other probes run the ``[`` of bash on the real directories.
 """
-import os
 import shlex
 import time
 import unittest
@@ -28,13 +29,11 @@ import test_ops_start_role
 from helpers.ops import FAKE_SUPERVISOR
 from test_ops_start_role import StartRoleCase
 
-ROOT_USER = hasattr(os, 'geteuid') and os.geteuid() == 0
-
 
 class TmuxGroupsTests(StartRoleCase):
     """ops/host/start-role.sh supervisor with a tmux server of the role user already running
     (#1169): its process has the groups ``Groups:`` of /proc/<pid>/status under ``host_root``,
-    the user those of ``id -G``; the modes of the mailbox say what the new session may access."""
+    the user those of ``id -G``; ``deny`` says what the new session may not access."""
 
     STARTED = test_ops_start_role.StartRoleTests.STARTED
     # The group of the mailbox, with a name of its own so that the tests see whether a text names
@@ -65,15 +64,22 @@ class TmuxGroupsTests(StartRoleCase):
             status.write_text(f'Name:\ttmux: server\nGid:\t1001\t1001\t1001\t1001\n'
                               f'Groups:\t{process} \n')
         (self.box / 'to-supervisor').mkdir(exist_ok=True)
-        self.mailbox_modes(0o700, 0o700)
+        self.deny()
 
-    def mailbox_modes(self, mailbox, heartbeat):
-        """The modes of to-supervisor and of heartbeat: what the probe, with the credentials of
-        the user of the tests, may access. They go back to 0700 at the end of the test."""
-        (self.box / 'to-supervisor').chmod(mailbox)
-        (self.box / 'heartbeat').chmod(heartbeat)
-        self.addCleanup((self.box / 'heartbeat').chmod, 0o700)
-        self.addCleanup((self.box / 'to-supervisor').chmod, 0o700)
+    def deny(self, server=(), user=()):
+        """The directories of the mailbox (``to-supervisor``, ``heartbeat``) the new session may
+        not access: ``server``, in the tmux server already running (its probes with run-shell);
+        ``user``, as the user of the role with sudo, the context of a new server. The fakes
+        refuse those probes with the exit of ``[``, whatever the user of the tests: the modes
+        stay as they are."""
+        for context, names in (('server', server), ('user', user)):
+            Path(f'{self.calls}.denied-{context}').write_text(
+                ''.join(f'{self.box / name}\n' for name in names))
+
+    def modes(self):
+        """The modes of the directories of the mailbox, which the script does not change."""
+        return {name: (self.box / name).stat().st_mode & 0o7777
+                for name in ('to-supervisor', 'heartbeat')}
 
     def silent_run_shell(self, silent):
         """A tmux whose run-shell gives no output: the probe has no result."""
@@ -133,21 +139,21 @@ class TmuxGroupsTests(StartRoleCase):
                           "del supervisore (#1169)», «Un accesso negato con i gruppi»: "
                           'setup-supervisor.sh rimette i permessi della casella fra i ruoli.')
 
-    @unittest.skipIf(ROOT_USER, 'root ignores the modes of the mailbox')
     def test_a_tmux_server_without_the_group_of_the_mailbox_stops_before_the_session(self):
         # The user of the supervisor already has a tmux server, started before the user got the
         # group of the mailbox of a project added to it (#643). A new session would be born in
         # it, with its credentials, and never beat: the probe in the server (tmux run-shell) is
-        # denied, and the script stops at once, before the limit of the start and without
-        # starting the session, and says the accesses denied and the difference between the
-        # configured groups and those of the process, with the remedy of the runbook. When the
-        # probe gives no result, the difference of the groups decides alone.
+        # denied, while the user, with the configured groups, would have the access; the script
+        # stops at once, before the limit of the start and without starting the session, and
+        # says the accesses denied and the difference between the configured groups and those of
+        # the process, with the remedy of the runbook. When the probe gives no result, the
+        # difference of the groups decides alone.
         for process, extra, silent in (('1001', 0, False), ('1001 1500', 1, False),
                                        ('1001', 0, True)):
             with self.subTest(process=process, silent=silent):
                 self.fresh()
                 self.tmux_server('1001 1000', process)
-                self.mailbox_modes(0o300, 0o500)
+                self.deny(server=('to-supervisor', 'heartbeat'))
                 self.silent_run_shell(silent)
                 before = time.monotonic()
                 done = self.start('--startup-timeout', '60', 'supervisor',
@@ -168,7 +174,6 @@ class TmuxGroupsTests(StartRoleCase):
                 self.assert_no_host_values(done.stderr)
         self.silent_run_shell(False)
 
-    @unittest.skipIf(ROOT_USER, 'root ignores the modes of the mailbox')
     def test_an_access_denied_with_the_group_stops_before_the_session(self):
         # The server has the group of the mailbox, or there is no server, but the permissions
         # deny the heartbeat to the new session: the script stops at once, without starting the
@@ -185,7 +190,10 @@ class TmuxGroupsTests(StartRoleCase):
             with self.subTest(process=process, server=tmux_pid):
                 self.fresh()
                 self.tmux_server('1001 1000', process)
-                self.mailbox_modes(0o700, 0o500)
+                # The permissions deny the heartbeat in any context: in the server and as the
+                # user.
+                self.deny(server=('heartbeat',), user=('heartbeat',))
+                modes = self.modes()
                 before = time.monotonic()
                 done = self.start('--startup-timeout', '60', 'supervisor', tmux_pid=tmux_pid)
                 self.assertLess(time.monotonic() - before, 30)
@@ -197,7 +205,9 @@ class TmuxGroupsTests(StartRoleCase):
                 self.assertEqual(len(self.probes()), 2 if tmux_pid else 0)
                 self.assert_no_host_values(done.stderr)
                 # The permissions stay as they are.
-                self.assertEqual((self.box / 'heartbeat').stat().st_mode & 0o777, 0o500)
+                self.assertEqual(self.modes(), modes)
+                self.assertEqual([c for c in self.mutating_calls()
+                                  if c.split(' ', 1)[0] in ('chmod', 'chown', 'setfacl')], [])
 
     def test_an_access_granted_despite_the_groups_of_the_server_starts(self):
         # The process of the server lacks the group of the mailbox, but the probe in the server

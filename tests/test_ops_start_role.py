@@ -84,6 +84,12 @@ class StartRoleCase(OpsTestCase):
 user=$2; shift 2
 [ "$1" = -H ] && shift
 [ "$1" = -- ] && shift
+# #1169: a probe of the access of the user (/usr/bin/bash -c EXPR _ PATH) to a path of
+# .denied-user is refused, as the permissions would, with any user of the tests, root too.
+if [ $# -eq 5 ] && [ "$1 $2 $4" = '/usr/bin/bash -c _' ] \\
+        && grep -qxF -- "$5" "$OPS_TEST_CALLS.denied-user" 2>/dev/null; then
+    exit 1
+fi
 OPS_TEST_AS=$user exec "$@"''')
         # #621: like tmux, it refuses a command over its limit (with tmux 3.6, 15,000 bytes pass
         # and 16,500 do not); it records the size of the command of new-session and the mode of
@@ -115,10 +121,17 @@ case $1 in
     run-shell)
         # #1169: the command, with the formats of tmux (## is a #), in a child of the server,
         # here with the credentials of the user of the tests; its output is that of the client.
-        # With .run-shell-silent, a tmux that gives no output.
+        # With .run-shell-silent, a tmux that gives no output. A probe of a path of
+        # .denied-server is refused, as the credentials of the server would, with any user of
+        # the tests, root too: the exit of `[`, 1.
         [ -n "${OPS_TEST_TMUX_PID:-}" ] && [ $# -eq 2 ] || exit 1
         [ ! -e "$OPS_TEST_CALLS.run-shell-silent" ] || exit 0
         command=$(printf '%s' "$2" | sed 's/##/#/g')
+        if [ -e "$OPS_TEST_CALLS.denied-server" ]; then
+            while IFS= read -r denied; do
+                case $command in *" '$denied' "*) echo 'devloop-probe-rc=1'; exit 0 ;; esac
+            done < "$OPS_TEST_CALLS.denied-server"
+        fi
         /bin/sh -c "$command"
         exit 0 ;;
     new-session)
