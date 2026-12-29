@@ -40,6 +40,7 @@ from .ledger import timestamp as ledger_timestamp
 from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable, read_marker,
                        renamed_note, split_markers, with_record)
 from .mergereserve import collect as collect_merge_reservations
+from .mergereserve import format_lines as merge_reserve_lines
 from .mergereserve import valid_list as valid_merge_reservations
 from .pin import HAND_PIN, ScanFailed, merge_known
 from .planning import (FINAL_NOT_RUN, MERGE_ONLY, MERGING, label_names, pending_reviewers,
@@ -191,6 +192,9 @@ TEXTS = Catalog(
         'release_text': ('`{by}` released the merge{reason}\n\ndevloop resumes the reviews and '
                          'the fixes of the PR from where it stood, and can merge it again when '
                          'it is `{ready}` and the merge directives hold.'),
+        'release_reserved': ('The release lifts only the hold (`{label}`), not an explicit '
+                             'operator merge reservation (#1185): while the one below stands, '
+                             'the merge stays the operator\'s.'),
         'hold_merge_title': 'Merge held, the work goes on',
         'hold_merge_text': ('`{by}` held only the merge: {reason}\n\nWhile the PR stays '
                             '`{label}` devloop does not merge it, neither by itself nor with a '
@@ -475,6 +479,9 @@ TEXTS = Catalog(
         'release_text': ('`{by}` ha rilasciato il merge{reason}\n\ndevloop riprende le review '
                          'e le correzioni della PR da dove era rimasta, e può di nuovo mergiarla '
                          'quando è `{ready}` e valgono le direttive di merge.'),
+        'release_reserved': ('Il rilascio toglie soltanto il blocco (`{label}`), non una riserva '
+                             'esplicita di merge all\'operatore (#1185): finché resta quella qui '
+                             'sotto, il merge resta all\'operatore.'),
         'hold_merge_title': 'Merge trattenuto, il lavoro prosegue',
         'hold_merge_text': ('`{by}` ha trattenuto soltanto il merge: {reason}\n\nFinché la PR '
                             'resta `{label}` devloop non la mergia, né da sé né con un '
@@ -1835,7 +1842,8 @@ class MergeMixin:
         Label first: if the record is lost, the next tick applies the same command again. A
         ``/devloop hold-merge`` (#1165) adds the same label, and its record is a hold with
         ``scope`` ``MERGE_ONLY``: the latest record says whether the label stops the turns too
-        (``_hold_scope``)."""
+        (``_hold_scope``). The notice of a release lists the explicit merge reservations that
+        still keep the merge with the operator (#1185), which no release lifts."""
         lb, command, t = self.cfg.labels, pr.hold, self._merge_texts()
         reason = ' '.join(command['reason'].split())
         record = dict(command, head=pr.head_sha)
@@ -1855,6 +1863,13 @@ class MergeMixin:
             title = t('release_title')
             text = t('release_text', by=command['by'], ready=lb.ready_to_merge,
                      reason=f': {reason}' if reason else '.')
+            # A release lifts the hold, never an explicit merge reservation (#1185): the notice
+            # says which one stays, or that it cannot be verified now.
+            reservations = self._merge_reservations(pr)
+            if reservations != []:
+                text += '\n\n' + '\n'.join([
+                    t('release_reserved', label=lb.merge_hold), '',
+                    *merge_reserve_lines(reservations, self.cfg.language)])
         self.gh.comment(pr.number, publishable(dispatcher_header() + f'\n## {title}\n\n{text}',
                                                'hold', record))
         self.log(f'  {command["event"]} by {command["by"]}')

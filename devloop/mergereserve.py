@@ -31,7 +31,8 @@ MAX_REASON = 300
 
 TEXTS = Catalog(
     en={
-        'intro': '- **Explicit operator merge reservation** (applies in `auto` and `strict` too):',
+        'intro': ('- **Explicit operator merge reservation** (applies in `auto` and `strict` too, '
+                  'and a `/devloop release` does not lift it: it releases only a hold):'),
         'unverifiable': ('- **Explicit operator merge reservation could not be verified:** '
                          'devloop could not read all authorized sources of the issue, so it '
                          'leaves the merge to the operator.'),
@@ -43,7 +44,8 @@ TEXTS = Catalog(
     },
     it={
         'intro': ('- **Riserva esplicita di merge all\'operatore** '
-                  '(vale anche in modalità `auto` e `strict`):'),
+                  '(vale anche in modalità `auto` e `strict`, e un `/devloop release` non la '
+                  'toglie: rilascia soltanto un blocco):'),
         'unverifiable': ('- **Riserva esplicita di merge all\'operatore non verificabile:** '
                          'devloop non ha potuto leggere tutte le fonti autorizzate dell\'issue, '
                          'quindi lascia il merge all\'operatore.'),

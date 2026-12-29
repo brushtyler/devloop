@@ -1216,7 +1216,10 @@ a diff whose merge an authorized source reserves to the operator keeps `verdict:
 `merge_reserved: true` with the cited source in `merge_reserved_reason` (redacted as other free
 texts). Unlike `trust_policy` (#461), a later technical approval after a base realignment does
 not clear `merge_reserved` (`review.merge_reserved_parts`); a `findings_only` review's
-`merge_reserved` is ignored. `security` (#405, ADR 0005, D5) is required: `true` on a
+`merge_reserved` is ignored. A merge held until a condition is met, such as a new test on the
+head, is a hold and not a reservation (#1185): the prompt asks for `merge_reserved: false` for
+it, since it follows `/devloop release` on the exact head ([Holding a merge](guide.md#holding-a-merge)),
+and for `merge_reserved: true` when the source is ambiguous. `security` (#405, ADR 0005, D5) is required: `true` on a
 finding that concerns security, `false` otherwise, and the review prompt says what counts and to
 choose `true` when in doubt. It is the reviewer's declaration, never the supervisor's. An open
 blocking finding whose `security` is not `false`, a finding of a review written before the field

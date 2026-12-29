@@ -2202,6 +2202,15 @@ one removed and added again by hand keeps the hold of the latest record. The
 notice of a `hold-merge` is "Merge held, the work goes on" ("Merge trattenuto, il lavoro
 prosegue" in Italian).
 
+A hold is not an [explicit operator merge reservation](reference.md#explicit-operator-merge-reservations)
+(#1185). A merge held until a condition is met, such as a new visual test on the head, is a
+hold: the supervisor or a trusted user releases it with `/devloop release` once the condition
+holds on the exact head, and devloop merges that head only once its review, its CI and every
+directive hold. The review and readiness check prompts tell the reviewers so, and to keep a
+reservation when a text is ambiguous. A reservation, once recorded, stays binding after a
+release: the release notice then says that it lifts only the hold, and lists the reservation
+that keeps the merge with the operator, or says that devloop could not verify the sources.
+
 A hold stops the rounds of the PR too (#877): while `agent:merge-hold` is set, in any
 [merge mode](#merge-modes) and also added by hand, unless its latest record is a
 `hold-merge`, devloop starts no new review and no new fix of the PR, a [`/devloop fix`](#fix-requested-by-the-operator-or-the-supervisor) included, so a PR held until another one

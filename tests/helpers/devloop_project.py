@@ -973,6 +973,30 @@ cryptography, secrets or vulnerabilities); otherwise `false`. When `security` is
 
 """
 
+# #1185: a merge held until a condition is met is a hold, not an explicit merge reservation.
+_HOLD_REVIEW = """
+**A hold is not a merge reservation:** a request to keep the merge held until a condition is
+met (a new test or visual comparison on the head, an attestation, another PR on `main`), such
+as a `/devloop hold` or `/devloop hold-merge` or a comment of a trusted user that asks to keep
+the hold until a new check, does not reserve the merge to the operator. It follows the path of
+the hold: the supervisor or a trusted user releases it with `/devloop release` once the
+condition holds on the exact head, and devloop merges that head only if the review, the CI and
+every merge directive hold on it. For such a request set `merge_reserved: false`, and do not
+copy its text into `merge_reserved_reason`. When it is unclear whether a source asks for a hold
+or reserves the merge to the operator, set `merge_reserved: true` and cite it. A
+`merge_reserved: true` of an earlier round stays in force whatever you set now: the operator
+decides on it.
+"""
+
+_HOLD_PREFLIGHT = """
+A hold is not a merge reservation: a request to keep the merge held until a condition is met (a
+test or visual comparison, an attestation, another PR on `main`), which the supervisor or a
+trusted user applies on the pull request with `/devloop hold-merge` or `/devloop hold` and
+releases with `/devloop release` on the exact head, does not reserve the merge: set
+`merge_reserved: false` for it. When it is unclear whether a source asks for a hold or reserves
+the merge to the operator, set `merge_reserved: true` and cite it.
+"""
+
 SINCE_R4 = {
     # #462: the step on the host, declared by implementer and fixer and checked by the reviewer.
     'implement': (
@@ -1175,6 +1199,8 @@ SINCE_R4 = {
          'ADR and after a base realignment). Otherwise set `merge_reserved: false`\nand '
          '`merge_reserved_reason: ""`. Do not rely on free prose in `summary` alone to reserve '
          'a\nmerge.\n'),
+        # #1185: after the reservation of #1112.
+        ('alone to reserve a\nmerge.\n', _HOLD_REVIEW),
     ),
     'advisory': (
         *_TRUST_POLICY_472,
@@ -1293,6 +1319,8 @@ SINCE_R4 = {
                  'Write `description`, `proposed_default`, `split`, `trust_policy_reason`, '
                  '`references` and\n`grade_reason` in $language. Write `merge_reserved_reason` '
                  'in $language when `merge_reserved`\nis `true`.\n'),
+        # #1185: after the reservation of #1112, before the trust policy.
+        ('and merge even in `auto` and `strict` modes.\n', _HOLD_PREFLIGHT),
     ),
     'sync': (
         # #759

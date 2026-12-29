@@ -144,6 +144,13 @@ An explicit merge reservation is never a readiness gap and does not make `ready`
 implementation and review proceed as usual, and devloop enforces the reservation at promotion
 and merge even in `auto` and `strict` modes.
 
+A hold is not a merge reservation: a request to keep the merge held until a condition is met (a
+test or visual comparison, an attestation, another PR on `main`), which the supervisor or a
+trusted user applies on the pull request with `/devloop hold-merge` or `/devloop hold` and
+releases with `/devloop release` on the exact head, does not reserve the merge: set
+`merge_reserved: false` for it. When it is unclear whether a source asks for a hold or reserves
+the merge to the operator, set `merge_reserved: true` and cite it.
+
 ## Trust policy
 
 The operator decides a change to the trust policy on the issue, before anyone implements it, not
