@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+import test_devloop_capacity as capacity_tests
 import test_devloop_prerequisites as prerequisites
 import test_devloop_supervisor_authorization as auth_tests
 from devloop import __main__ as main
@@ -956,6 +957,232 @@ class SaturationTests(Base):
         self.assertIn('prossima azione:', self.published[0])
 
 
+def stuck_prs(count, first=20):
+    """``count`` PRs in agent:needs-supervisor, without a CI cause: they hold the slots of
+    ``max_open_prs`` and do not move on (``stuck``)."""
+    return [planned_pr(first + i, issue=40 + i, labels=('agent:needs-supervisor',))
+            for i in range(count)]
+
+
+class CapacityRemedyTests(Base):
+    """#1180: the notice of a saturation by a capacity limit names its temporary raise, the
+    ``/devloop capacity`` of the delegation when it is usable, else the hot change of the overlay
+    reserved to the operator, beside the remedies of the PRs that hold the slots, and whether the
+    raise alone ends the block. Nothing changes the limits: only the text."""
+
+    def setUp(self):
+        super().setUp()
+        self.off = dataclasses.replace(CFG, language='English', max_open_prs=3,
+                                       max_parked_prs=3)
+        self.cfg = dataclasses.replace(self.off, merge=config.MergePolicy(mode='auto'),
+                                       report=config.ReportPolicy(issue=50),
+                                       delegations=config.DelegationPolicy(capacity=True))
+        self.published = []
+        self.notices.publish = self.published.extend
+
+    def again(self):
+        """Another case from the start: a state_dir of its own, nothing sent."""
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.state = Path(other.name)
+        self.notifier.sent.clear()
+        self.notices = self.fresh()
+
+    def told(self, snap, grants=0, cfg=None, limits=None):
+        """The notices of ``snap`` past the threshold, with ``grants`` of the day and
+        ``limits``, the grants in force."""
+        for after in (0, 2 * HOUR):
+            self.clock.now += after
+            self.notices.saturated(snap, cfg or self.cfg, False, grants, limits)
+        return {key.split(':')[2].split('.')[0]: notice
+                for _, key, _, notice in self.notifier.sent}
+
+    def parked(self, extra=()):
+        return Snapshot(prs=parked_prs(3) + list(extra), ready_issues=[planned_ready(7)],
+                        working_issues=[])
+
+    def test_the_parked_limit_with_the_delegation_usable(self):
+        snap = self.parked()
+        before = plan(snap, self.cfg)
+        notice = self.told(snap)['max-parked-prs']
+        # The remedies of the PRs stay the first options.
+        self.assertTrue(notice.action.startswith('merge or close the parked PRs, or answer their '
+                                                 'escalations'), notice.action)
+        for part in ('or a temporary raise of the slots of the parked PRs (`max_parked_prs`, '
+                     'apart from those of the PRs in progress)',
+                     '`/devloop capacity max_parked_prs <value> <duration> <reason>`',
+                     'on the issue of the summary #50', 'the value from 4 to 6 (the cap of the '
+                     'delegation)', 'the duration up to 24h', '(0/3 today)',
+                     'the next tick plans with the configured value again',
+                     'with it the impeded issues may start'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertEqual(notice.actor, 'the operator; for the raise: the supervisor or a '
+                                       'trusted user')
+        self.assertIn('/devloop capacity max_parked_prs', self.published[0])
+        # Powers and limits unchanged: the plan is the same, the configuration untouched.
+        self.assertEqual(plan(snap, self.cfg), before)
+        self.assertEqual(self.cfg.max_parked_prs, 3)
+
+    def test_the_parked_limit_with_the_delegation_off(self):
+        notice = self.told(self.parked(), cfg=self.off)['max-parked-prs']
+        self.assertIn('merge or close the parked PRs', notice.action)
+        for part in ('or, the delegation `capacity` not usable (`[delegations] capacity` is '
+                     'off), a temporary raise of the slots of the parked PRs',
+                     'reserved to the operator: `max_parked_prs` in the overlay, read again '
+                     'before each tick without a restart', '(4 at least)',
+                     'the previous value back at that time'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertNotIn('/devloop capacity', notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+
+    def test_the_delegation_not_applicable(self):
+        cases = {
+            'mode': (dataclasses.replace(self.cfg, merge=config.MergePolicy(mode='strict')), 0,
+                     'the merge mode is `strict`, not `auto`'),
+            'daily': (self.cfg, 3, 'the grants of today reached the daily cap, 3'),
+            'unknown': (self.cfg, None, 'the grants of today cannot be read'),
+        }
+        for name, (cfg, grants, why) in cases.items():
+            with self.subTest(name=name):
+                self.again()
+                notice = self.told(self.parked(), grants, cfg)['max-parked-prs']
+                self.assertIn(f'not usable ({why})', notice.action)
+                self.assertIn('reserved to the operator', notice.action)
+                self.assertNotIn('/devloop capacity', notice.action)
+
+    def test_the_limit_already_at_the_delegated_cap(self):
+        cfg = dataclasses.replace(self.cfg, delegations=config.DelegationPolicy(
+            capacity=True, capacity_max_parked_prs=3))
+        notice = self.told(self.parked(), cfg=cfg)['max-parked-prs']
+        self.assertIn('not usable (the least value that lets the work start, 4, is over the cap '
+                      'of the delegation, 3)', notice.action)
+        self.assertIn('`max_parked_prs` in the overlay', notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+        self.assertNotIn('grant in force', notice.action)
+
+    def test_a_grant_in_force_at_the_delegated_cap(self):
+        # The plan runs with the grant (6 in place of the configured 3): it prevails over the
+        # overlay, so raising the key there changes nothing until the grant ends or is revoked.
+        granted = dataclasses.replace(self.cfg, max_parked_prs=6)
+        limits = {'max_parked_prs': {'value': 6, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        snap = Snapshot(prs=parked_prs(6), ready_issues=[planned_ready(7)], working_issues=[])
+        notice = self.told(snap, 1, granted, limits)['max-parked-prs']
+        for part in ('not usable (the least value that lets the work start, 7, is over the cap '
+                     'of the delegation, 6)', '`max_parked_prs` in the overlay',
+                     '(7 at least)', 'the previous value back at that time',
+                     'the grant in force (`max_parked_prs` = 6 until 2026-11-20T09:30:00Z) '
+                     'prevails over the overlay, whatever its value: the change applies only at '
+                     'the end of the grant, or once the operator turns `[delegations] capacity` '
+                     'off, which revokes the grants of every key'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+        # A grant of the other key does not hold this one.
+        self.again()
+        other = {'max_open_prs': {'value': 4, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        notice = self.told(snap, 1, granted, other)['max-parked-prs']
+        self.assertNotIn('grant in force', notice.action)
+
+    def test_a_grant_in_force_below_the_delegated_cap(self):
+        # A later command of the same key replaces the grant in force.
+        granted = dataclasses.replace(self.cfg, max_parked_prs=4)
+        limits = {'max_parked_prs': {'value': 4, 'until': '2026-11-20T09:30:00Z', 'by': 'x'}}
+        snap = Snapshot(prs=parked_prs(4), ready_issues=[planned_ready(7)], working_issues=[])
+        notice = self.told(snap, 1, granted, limits)['max-parked-prs']
+        for part in ('`/devloop capacity max_parked_prs <value> <duration> <reason>`',
+                     'the value from 5 to 6', '(1/3 today), replacing the grant in force '
+                     '(`max_parked_prs` = 4 until 2026-11-20T09:30:00Z)'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertNotIn('prevails over the overlay', notice.action)
+        # In Italian.
+        self.again()
+        notice = self.told(snap, 1, dataclasses.replace(granted, language='italiano'),
+                           limits)['max-parked-prs']
+        self.assertIn('(1/3 oggi), che sostituisce la concessione in vigore (`max_parked_prs` = '
+                      '4 fino a 2026-11-20T09:30:00Z)', notice.action)
+
+    def test_the_open_limit_is_kept_apart_from_the_parked_one(self):
+        snap = Snapshot(prs=stuck_prs(3), ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertEqual(list(queuenotice.saturation(snap, self.cfg)), ['max-open-prs'])
+        notice = self.told(snap)['max-open-prs']
+        self.assertTrue(notice.action.startswith('answer the escalations of the PRs that hold the '
+                                                 'slots'), notice.action)
+        for part in ('the slots of the PRs in progress (`max_open_prs`, apart from those of the '
+                     'parked PRs; the PRs that hold them stay where they are)',
+                     '`/devloop capacity max_open_prs <value> <duration> <reason>`',
+                     'the value from 4 to 6'):
+            with self.subTest(part=part):
+                self.assertIn(part, notice.action)
+        self.assertNotIn('max_parked_prs', notice.action)
+        self.assertEqual(notice.actor, 'the supervisor, or the operator for a decision reserved '
+                                       'to them; for the raise: the supervisor or a trusted user')
+        # With the delegation off, the raise is the operator's.
+        self.again()
+        notice = self.told(snap, cfg=self.off)['max-open-prs']
+        self.assertIn('`max_open_prs` in the overlay', notice.action)
+        self.assertTrue(notice.actor.endswith('; for the raise: the operator'), notice.actor)
+
+    def test_the_other_bottlenecks_before_the_raise(self):
+        # The slots of the PRs in progress are full too: a raise of max_parked_prs starts nothing.
+        busy = self.parked(extra=[planned_pr(n, issue=50 + n) for n in (30, 31, 32)])
+        notice = self.told(busy)['max-parked-prs']
+        self.assertIn('alone it does not end the block: the slots of the PRs in progress are '
+                      'full too (`max_open_prs`, 3/3)', notice.action)
+        self.assertNotIn('with it the impeded issues may start', notice.action)
+        # Another cause saturates the queue beside the limit.
+        self.again()
+        both = self.parked(extra=[ci_blocked(30), ci_blocked(31)])
+        notices = self.told(both)
+        self.assertEqual(sorted(notices), ['ci-artifact-quota', 'max-parked-prs'])
+        self.assertIn('alone it does not end the block: the queue is saturated by '
+                      '`ci-artifact-quota` too, which no raise removes',
+                      notices['max-parked-prs'].action)
+
+    def test_a_block_of_the_ci_alone_names_no_raise(self):
+        snap = Snapshot(prs=[ci_blocked(n) for n in (20, 21, 22)], working_issues=[],
+                        ready_issues=[planned_ready(7)])
+        notice = self.told(snap)['ci-artifact-quota']
+        self.assertIn('`/devloop retry`', notice.action)
+        self.assertNotIn('temporary raise', notice.action)
+        self.assertNotIn('/devloop capacity', notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+
+    def test_the_notice_with_the_raise_is_not_repeated(self):
+        snap = self.parked()
+        self.told(snap)
+        for grants in (1, 2, 3):  # the grants change, the block stays
+            self.clock.now += HOUR
+            self.notices.saturated(snap, self.cfg, False, grants)
+        self.assertEqual([(e, k.split('.')[0]) for e, k, _, _ in self.notifier.sent],
+                         [('activation', 'queue-saturated:-:max-parked-prs')])
+        self.assertEqual(len(self.published), 1)
+        # After a restart, on the same UTC day, the same cause is not told again.
+        free = Snapshot(prs=parked_prs(2), ready_issues=[planned_ready(7)], working_issues=[])
+        self.clock.now += 60
+        self.notices.saturated(free, self.cfg, False, 0)
+        self.notices = self.fresh()
+        self.told(snap)
+        self.assertEqual([e for e, _, _, _ in self.notifier.sent], ['activation', 'resolution'])
+
+    def test_the_texts_in_italian(self):
+        cfg = dataclasses.replace(self.cfg, language='italiano')
+        notice = self.told(self.parked(), cfg=cfg)['max-parked-prs']
+        self.assertIn('oppure un aumento temporaneo dei posti delle PR parcheggiate '
+                      '(`max_parked_prs`, distinti da quelli delle PR in corso)', notice.action)
+        self.assertIn('il valore da 4 a 6', notice.action)
+        self.assertEqual(notice.actor, 'l\'operatore; per l\'aumento: il supervisore o un utente '
+                                       'fidato')
+        self.again()
+        off = dataclasses.replace(self.off, language='italiano')
+        notice = self.told(self.parked(), cfg=off)['max-parked-prs']
+        self.assertIn('con la delega `capacity` non utilizzabile (`[delegations] capacity` è '
+                      'spenta)', notice.action)
+        self.assertIn('riservato all\'operatore', notice.action)
+
+
 class CapTests(Base):
     def refuse(self, number, after=0):
         self.clock.now += after
@@ -1193,6 +1420,22 @@ class DispatcherTests(auth_tests.OwnCase):
         d._queue_notices(snap, False, cfg)
         self.assertEqual([e for e, _, _, _ in self.recorder.sent], ['activation', 'resolution'])
 
+    def test_the_grants_of_the_day_from_the_journal(self):
+        # #1180: the raise the saturation names counts the grants of the day in the journal.
+        d = self.make()
+        cfg = dataclasses.replace(auth_tests.CFG, language='English', max_open_prs=3,
+                                  max_parked_prs=3, merge=config.MergePolicy(mode='auto'),
+                                  report=config.ReportPolicy(issue=50),
+                                  delegations=config.DelegationPolicy(capacity=True))
+        d.ledger.journal.grant('capacity', 50, 1, auth_tests.SUPERVISOR_LOGIN, 3)
+        snap = Snapshot(prs=parked_prs(3), ready_issues=[planned_ready(7)], working_issues=[])
+        d._queue_notices(snap, False, cfg)
+        self.now += 2 * HOUR
+        d._queue_notices(snap, False, cfg)
+        ((_, _, _, notice),) = self.recorder.sent
+        self.assertIn('/devloop capacity max_parked_prs', notice.action)
+        self.assertIn('(1/3 today)', notice.action)
+
     def test_no_blocked_backlog_in_maintenance(self):
         d = self.make()
         self.escalate()
@@ -1288,6 +1531,38 @@ class DocsTests(unittest.TestCase):
                     '`queue-blocked:-:<episode>`', '`queue-saturated:-:<cause>.<since>`'):
             with self.subTest(key=key):
                 self.assertIn(key, reference)
+
+
+class GrantInForceTests(capacity_tests.CapacityCase):
+    """#1180: a grant of ``/devloop capacity`` in force prevails over the overlay, so the
+    notice of its saturation does not offer the change of the overlay as if it applied now."""
+
+    def test_the_grant_at_the_cap_prevails_over_the_overlay(self):
+        cfg = dataclasses.replace(capacity_tests.ON, language='English')
+        d = self.make(cfg)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        recorder = Recorder()
+        d.queue_notices = QueueNotices(folder.name, recorder, log=self.logs.append,
+                                       clock=lambda: self.now)
+        self.command('/devloop capacity max_parked_prs 6 24h ' + capacity_tests.REASON)
+        snap = Snapshot(prs=parked_prs(6), ready_issues=[planned_ready(7)], working_issues=[])
+        for after in (0, 2 * HOUR):
+            self.now += after
+            planned = d._capacity()
+            self.assertEqual(planned.max_parked_prs, 6)
+            d._queue_notices(snap, False, planned)
+        ((_, _, _, notice),) = recorder.sent
+        self.assertIn('`max_parked_prs` in the overlay', notice.action)
+        self.assertIn('the grant in force (`max_parked_prs` = 6 until 2026-11-20T09:30:00Z) '
+                      'prevails over the overlay', notice.action)
+        # What the notice says: the overlay raised alone leaves the grant in force.
+        d.cfg = dataclasses.replace(cfg, max_parked_prs=7)
+        self.assertEqual(d._capacity().max_parked_prs, 6)
+        self.assertEqual(plan(snap, d._capacity()), [])
+        # Once the operator turns the delegation off, the overlay applies.
+        d.cfg = dataclasses.replace(d.cfg, delegations=config.DelegationPolicy())
+        self.assertEqual(d._capacity().max_parked_prs, 7)
 
 
 if __name__ == '__main__':

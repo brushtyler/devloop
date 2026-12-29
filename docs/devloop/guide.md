@@ -3842,6 +3842,29 @@ in the log of the loop alone, and without `[notify]` too.
   devloop changes no limit, review, CI, label nor decision: the independent
   work and the remedy of the cause enter the queue by the policy in force (a `priority:high`
   issue starts past `max_parked_prs`, #274).
+- **The temporary raise of a saturated limit** (#1180). The action of a block of
+  `max-parked-prs` or `max-open-prs`, after the remedies of the PRs that hold the slots (merge,
+  close, answer the escalations), names the raise of that limit alone: the slots of the parked
+  PRs and those of the PRs in progress are two limits, each told with its own key. With the
+  [delegation](#temporary-capacity-limits) usable (`[delegations] capacity` on, with
+  `[report] issue`, merge mode `"auto"`, the least value that lets the work start within the
+  cap of the delegation, and the grants of the UTC day in the turn journal below
+  `max_grants_per_day`) it is `/devloop capacity <key> <value> <duration> <reason>` on the
+  issue of the summary, with the values allowed, the longest duration and the grants of the
+  day, by the supervisor or a trusted user; otherwise, with why the delegation does not apply
+  (off, the merge mode, the limit already at the cap of the delegation, the daily cap reached,
+  a journal that cannot be read), the hot change of the key in the overlay reserved to the
+  operator ([Changes while the loop runs](#changes-while-the-loop-runs)), to the least value
+  that lets the work start, with the previous value back at a time fixed in advance, since the
+  overlay has no expiry of its own. A grant of the same key still in force prevails over the
+  overlay whatever its value, so the notice names it with its end: the command replaces it,
+  while the change of the overlay applies only at the end of the grant, or once the operator
+  turns `[delegations] capacity` off, which revokes the grants of every key. The action also
+  says whether the raise alone ends the
+  block: not while the slots of `max_open_prs` are full too, for `max_parked_prs`, nor while
+  another cause saturates the queue (a CI cause names no raise). It is only a text: the
+  grant follows the conditions of the delegation, verified when the command is answered, and
+  the notice is told once per episode as above, also when the grants of the day change.
 - **The state** is `queue-notices.json` in the state_dir, so that a restart of the dispatcher
   neither repeats nor forgets an episode, nor tells the same block twice in a day. The two
   thresholds are read again by `devloop run`
