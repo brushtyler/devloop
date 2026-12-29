@@ -96,6 +96,17 @@ _PLAN = re.compile(r'Upgrade to GitHub Pro or make this repository public to ena
 _TRANSIENT = re.compile(r'No server is currently available to service your request'
                         r'|\bconnection refused\b|\bconnection reset\b|\bunexpected EOF\b'
                         r'|\bbroken pipe\b', re.IGNORECASE)
+# The limits of the GitHub API (#1159, ``api_limit``), in `gh`'s stderr:
+# the secondary one by its name (or the older "abuse detection"), the primary one by GitHub's
+# "API rate limit exceeded" (REST) or "already exceeded" (GraphQL), or its type ``RATE_LIMITED``,
+# or a 429 without a message. A 403 that names no limit is a refusal of a permission: no limit.
+_SECONDARY_LIMIT = re.compile(r'\bsecondary rate limit|\babuse detection mechanism', re.I)
+_PRIMARY_LIMIT = re.compile(r'\bAPI rate limit (?:already )?exceeded\b|\bRATE_LIMITED\b'
+                            r'|\bHTTP 429\b', re.I)
+# The wait an answer declares (#1159), when `gh` prints its headers: seconds, or the epoch of the
+# reset.
+_RETRY_AFTER = re.compile(r'^\s*retry-after:\s*(\d+)\s*$', re.I | re.M)
+_RATE_RESET = re.compile(r'^\s*x-ratelimit-reset:\s*(\d+)\s*$', re.I | re.M)
 # The porcelain commands of `gh` that only read (#1081): any other one may write.
 _PORCELAIN_READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'list'), ('pr', 'view'),
                     ('label', 'list'), ('run', 'view')}
@@ -138,6 +149,62 @@ class GitHubUncertain(GitHubError):
     have taken effect: ``ports.reconcile_comment`` tells whether a comment did, the outbox of
     the publications (``outbox.Outbox``) whether any of them did. Being a ``GitHubError``, it is
     handled as a failed write wherever nothing reconciles it."""
+
+
+class GitHubRateLimited(GitHubError):
+    """A call refused by a limit of the GitHub API (#1159, ``api_limit``), or not sent because
+    the wait of that limit (``apilimit.Limits``) still runs for the identity of the client:
+    nothing was written. ``kind`` is ``primary`` or ``secondary``, ``left`` the seconds of the
+    wait still to go when it was raised. Never a refusal of a permission."""
+
+    def __init__(self, message, kind=None, left=0):
+        super().__init__(message)
+        self.kind = kind
+        self.left = left
+
+
+def rate_limited(exc):
+    """The ``GitHubRateLimited`` of ``exc`` or of the errors it was raised from, or None: a tick
+    that failed for a limit of the GitHub API (#1159), whatever error the dispatcher made of
+    it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GitHubRateLimited):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def api_limit(text):
+    """The limit of the GitHub API that refused a call whose `gh` reported ``text`` on stderr
+    (#1159): ``secondary``, ``primary`` or None, a refusal of a permission (a 403 that names no
+    limit) included."""
+    if _SECONDARY_LIMIT.search(text):
+        return 'secondary'
+    if _PRIMARY_LIMIT.search(text):
+        return 'primary'
+    return None
+
+
+def declared_wait(text, now):
+    """The end of the wait an answer of GitHub declares (#1159), an epoch, or None: its
+    ``Retry-After`` seconds from ``now``, or its ``X-RateLimit-Reset``."""
+    retry = _RETRY_AFTER.search(text)
+    if retry:
+        return now + int(retry.group(1))
+    reset = _RATE_RESET.search(text)
+    return float(reset.group(1)) if reset else None
+
+
+def exhausted_reset(rate_limit):
+    """The latest reset among the resources ``GET /rate_limit`` reports exhausted (#1159), an
+    epoch, or None."""
+    resources = rate_limit.get('resources') if isinstance(rate_limit, dict) else None
+    resets = [r['reset'] for r in (resources.values() if isinstance(resources, dict) else ())
+              if isinstance(r, dict) and r.get('remaining') == 0
+              and isinstance(r.get('reset'), (int, float)) and not isinstance(r['reset'], bool)]
+    return float(max(resets)) if resets else None
 
 
 class LogUnreadable(GitHubError):
@@ -261,8 +328,12 @@ class GitHub:
     READ_RETRY_PAUSES = (5, 15)
 
     def __init__(self, repo, run=subprocess.run, token=None, time_left=None, tmp_dir=None,
-                 log=None, sleep=time.sleep):
+                 log=None, sleep=time.sleep, limit=None):
         self.repo = repo
+        # The wait on the limit of the GitHub API of the identity of this client
+        # (``apilimit.Limit``, #1159), shared by the processes of the project, or None: then a
+        # refusal for a limit is a failed call as any other.
+        self.limit = limit
         self._run = run
         self._token = token
         # Where the repetitions of the reads are recorded (#1081): devloop's log (``run.log``),
@@ -315,7 +386,24 @@ class GitHub:
         longer than the pause; ``log`` records each repetition. Once they are over the failure
         is the one of a single attempt, with the number of attempts made: in the error raised,
         a repetition's timeout included, and in ``done.attempts`` for the callers that build
-        their own (``check=False``)."""
+        their own (``check=False``).
+
+        With ``limit`` (#1159), no call starts while the wait of a limit of the GitHub API runs
+        for the identity of the client: its result is a failure that names the wait, never sent
+        (``GitHubRateLimited`` with ``check``). A call refused for a limit (``api_limit``)
+        opens or extends that wait, with the end GitHub declares when there is one, and raises
+        ``GitHubRateLimited`` with ``check``; the first call that succeeds after the wait ends
+        the episode. Each opening, extension and end is logged once, by the client that made
+        it."""
+        hold = self.limit.held() if self.limit is not None else None
+        if hold is not None:
+            done = subprocess.CompletedProcess(
+                ['gh', *args], 1, b'' if binary else '',
+                f'devloop: not sent: {hold.describe()} ({int(math.ceil(hold.left))}s left)')
+            done.limited, done.sent = hold, False
+            if check:
+                self._failed(args, done, write)
+            return done
         reads = not write and _read_only(args)
         attempt = 1
         while True:
@@ -350,9 +438,60 @@ class GitHub:
         if attempt > 1:
             # For the callers that build their own error (``check=False``, ``failed_log``).
             done.attempts = attempt
+        if self.limit is not None:
+            self._limited(args, done)
         if check and done.returncode != 0:
             self._failed(args, done, write, attempts=attempt)
         return done
+
+    def _limited(self, args, done):
+        """The wait of ``limit`` after the call with ``args`` ended with ``done`` (#1159): ended
+        by a success, opened or extended by a refusal for a limit of the GitHub API, which
+        ``done.limited`` then names. A file of the waits that cannot be written is logged: the
+        call ends as without ``limit``."""
+        call = _without_host_details(' '.join(args[:3]))
+        try:
+            self._record_limit(call, done)
+        except OSError as exc:
+            self.log(f'gh {call}: the wait on the limit of the GitHub API could not be recorded '
+                     f'({type(exc).__name__})')
+
+    def _record_limit(self, call, done):
+        if done.returncode == 0:
+            ended = self.limit.resume()
+            if ended is not None:
+                self.log(f'gh {call}: calls resumed after {ended.describe()}')
+            return
+        # Only stderr, where `gh` writes GitHub's message: the stdout of a paginated read that
+        # failed holds the pages already read, whose texts may name a limit.
+        text = done.stderr or ''
+        kind = api_limit(text)
+        if kind is None:
+            return
+        hold = self.limit.held()  # another client opened the wait meanwhile: the same episode
+        change = None
+        if hold is None:
+            hold, change = self.limit.hit(kind, self._declared(kind, text))
+        done.limited = hold
+        if change is not None:
+            self.log(f'gh {call}: refused by the {kind} limit of the GitHub API; no call of '
+                     f'{self.limit.key} until the end of the wait, {change}: {hold.describe()}')
+
+    def _declared(self, kind, text):
+        """The end of the wait GitHub declares for a refusal of ``kind`` that `gh` reported with
+        ``text`` (#1159), or None: ``declared_wait`` of the answer, else, for a primary limit,
+        the reset of the resources exhausted, read from ``GET /rate_limit``, which counts in no
+        limit; a failed read of it declares nothing."""
+        declared = declared_wait(text, self.limit.now())
+        if declared is not None or kind != 'primary':
+            return declared
+        try:
+            done = self._attempt(('api', 'rate_limit'), None, False, False)
+            if done.returncode != 0:
+                return None
+            return exhausted_reset(json.loads(done.stdout or 'null'))
+        except (GitHubError, ValueError):
+            return None
 
     def _attempt(self, args, stdin, write, binary):
         """One run of the `gh` of ``_gh``, its result whatever its exit code."""
@@ -397,15 +536,22 @@ class GitHub:
         """Raise the error of the `gh` with ``args`` that failed with ``done``, at the last of
         ``attempts`` (#1081: named when more than one)."""
         stderr = done.stderr or ''
+        message = f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{_attempts(attempts)}'
+        # A limit of the GitHub API (#1159): a call never sent, or a refusal, certain unless a
+        # write's answer leaves its outcome unknown as before.
+        hold = getattr(done, 'limited', None)
         if _NOT_FOUND.search(stderr):
             error = GitHubNotFound
+        elif hold is not None and not (write and getattr(done, 'sent', True)
+                                       and _uncertain(stderr)):
+            raise GitHubRateLimited(message, hold.kind, hold.left)
         elif write and _uncertain(stderr):
             error = GitHubUncertain
         elif _FORBIDDEN.search(stderr) and _PLAN.search(stderr):
             error = GitHubPlanUnavailable
         else:
             error = GitHubError
-        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{_attempts(attempts)}')
+        raise error(message)
 
     def _tmp(self, args):
         """``tmp_dir``, created if missing, with mode 700 (#545)."""

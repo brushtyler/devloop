@@ -69,9 +69,13 @@ loses it.
 Three consecutive failed rounds give one ``ERROR_LINE``, which counts as news; the state of the
 latest successful round stays, and a successful round resets the count. Each failed round is
 reported on stderr with the class of its error (``failure_class``), never with ``gh``'s output.
+A round stopped by a limit of the GitHub API (#1159, ``github.GitHubRateLimited``, the wait of
+``apilimit``) is not a failed round: ``LIMITED``, the state stays, and the next round starts at
+the end of that wait.
 """
 
 import json
+import math
 import re
 import os
 import shlex
@@ -87,7 +91,7 @@ from .apps import (CONTROL_PLANE, COORDINATOR, DISPATCHER, IMPLEMENTER, MERGER, 
                    AppAuth, Identities, app_login, used)
 from .dispatch_actions import ready_approval
 from .dispatcher import label_admitters
-from .github import GitHubError, GitHubNotFound, author_login
+from .github import GitHubError, GitHubNotFound, GitHubRateLimited, author_login
 from .ledger import TITLES as ledger_titles
 from .ledger import parse_branch
 from .markdown import read_marker
@@ -101,6 +105,9 @@ EXTERNAL = 'external'
 STATE_FILE = 'watch-state.json'
 NOTHING_NEW = 3  # exit code of --until-change at --timeout
 EXPIRED = object()  # a round that ended after the timeout
+# A round stopped by the limit of the GitHub API (#1159): not a failed round, and the next one
+# waits for the end of its wait (``Watcher.limited``).
+LIMITED = object()
 ERROR_ROUNDS = 3
 ERROR_LINE = 'watch error: 3 consecutive rounds could not read GitHub, the last valid state is kept'
 VERDICTS = ('APPROVED', 'CHANGES_REQUESTED')
@@ -424,6 +431,9 @@ class Watcher:
         self._err = err or (lambda line: print(line, file=sys.stderr, flush=True))
         self.state = None
         self._deadline = None
+        # The seconds of the wait of the limit of the GitHub API that stopped the latest round
+        # (#1159), when it returned ``LIMITED``.
+        self.limited = 0
 
     def time_left(self):
         """Seconds left before the ``timeout`` (None without one). ``github.GitHub`` bounds each
@@ -448,7 +458,11 @@ class Watcher:
             lines = self.round()
             if lines is EXPIRED:
                 return NOTHING_NEW
-            if lines is None:
+            pause = self.interval
+            if lines is LIMITED:
+                # Not a failed round (#1159): the next one after the wait of the limit.
+                pause, lines = max(self.interval, math.ceil(self.limited)), []
+            elif lines is None:
                 failures += 1
                 lines = [ERROR_LINE] if failures == ERROR_ROUNDS else []
             else:
@@ -464,8 +478,7 @@ class Watcher:
             elapsed = self._clock() - start
             if self.timeout and elapsed >= self.timeout:
                 return NOTHING_NEW
-            wait = self.interval if not self.timeout else min(self.interval,
-                                                              self.timeout - elapsed)
+            wait = pause if not self.timeout else min(pause, self.timeout - elapsed)
             self._sleep(max(wait, 0))
 
     def _deliver(self, lines):
@@ -482,7 +495,9 @@ class Watcher:
 
     def round(self, deliver=None):
         """One round: its lines (empty without news), None when it failed, ``EXPIRED`` when
-        the timeout passed before it ended. The state is saved before the lines are returned;
+        the timeout passed before it ended, ``LIMITED`` when a limit of the GitHub API stopped
+        it (#1159), with the seconds of its wait in ``limited``. The state is saved before the
+        lines are returned;
         a failed or expired round changes nothing, so what it read is reported by a later
         run. ``deliver`` (the stream of the events of ``devloop run``, #683), when given, gets
         the lines before the state is saved: an interruption in between repeats them at the
@@ -503,6 +518,13 @@ class Watcher:
         except (GitHubError, OSError, ValueError, KeyError, TypeError) as exc:
             if self._expired():
                 return EXPIRED
+            if isinstance(exc, GitHubRateLimited):
+                # The state of the latest complete round stays: the next one reads again from
+                # there, after the wait.
+                self.limited = exc.left
+                self._err(f'devloop watch: round stopped by the {exc.kind} limit of the GitHub '
+                          f'API: next round in {max(self.interval, math.ceil(exc.left))}s')
+                return LIMITED
             self._err(f'devloop watch: round failed ({failure_class(exc)})')
             return None
         self.state = state

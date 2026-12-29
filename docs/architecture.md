@@ -153,7 +153,12 @@ GET, a GraphQL query; never a call with `write`, nor a mutation without it) that
 transient error of the server (`_transient`: a 5xx answer, a connection refused or lost) is
 first made again after each pause of `GitHub.READ_RETRY_PAUSES` that the time left allows
 (#1081), each repetition recorded through `GitHub.log`, which `Identities` passes to every
-client; its last failure names the attempts made.
+client; its last failure names the attempts made. A call refused by a limit of the GitHub API
+(`api_limit`: primary or secondary, never a 403 for a permission) raises `GitHubRateLimited`,
+a certain failure, and opens the wait of the identity of the client in `apilimit.Limits`
+(#1159), which `Identities` passes to every client as `GitHub.limit`: during that wait no `gh` of
+the identity starts, in any process of the project, and the call fails at once with nothing
+sent ([reference](devloop/reference.md#the-limit-of-the-github-api)).
 
 The ports hold only the methods the dispatcher calls, with their current names and signatures,
 and return normalized data. `GitHub` (`devloop/github.py`) implements all three, and `Identities`

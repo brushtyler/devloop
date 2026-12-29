@@ -273,9 +273,11 @@ def _valid_groups(raw):
     return found
 
 
-class _LockedState:
+class LockedState:
     """A JSON file of ``state_dir`` read (``_read`` of the subclass) under the exclusive
-    ``flock`` of its lock file, and written back (``_write``) atomically when changed."""
+    ``flock`` of its lock file, and written back (``_write``) atomically when changed: the
+    quota (``Store``, ``Alerts``) and the wait on the limit of the GitHub API
+    (``apilimit.Limits``, #1159)."""
 
     def __init__(self, state_dir, file, lock):
         self.path = Path(state_dir) / file
@@ -300,7 +302,7 @@ class _LockedState:
                 self._write(data)
 
 
-class Store(_LockedState):
+class Store(LockedState):
     """Latest quota reading per quota group, persisted in ``<state_dir>/quota-state.json``
     as ``{"version": 1, "groups": {group: {"read_at": ..., "windows": {...}}}}``."""
 
@@ -597,7 +599,7 @@ def _valid_pending(entry):
             and all(isinstance(detail, dict) for detail in entry['due'].values()))
 
 
-class Alerts(_LockedState):
+class Alerts(LockedState):
     """The alerts of the quota of a project (ADR 0010, section 4.5, #1093), in
     ``<state_dir>/quota-alerts.json`` under the exclusive ``flock`` of ``quota-alerts.lock``:
     ``{"version": 1, "expected": {group: {since, missed_at}}, "alerts": {key: {at, detail}},

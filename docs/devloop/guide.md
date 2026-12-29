@@ -4222,6 +4222,15 @@ last valid state is kept`, without `gh`'s output; it counts as news (`--until-ch
 or PR that left the open listings: only GitHub's answer that it does not exist (deleted or
 transferred) gives `no longer open`.
 
+A round stopped by a [limit of the GitHub API](reference.md#the-limit-of-the-github-api) (#1159)
+is not a failed round: it writes `devloop watch: round stopped by the <primary|secondary> limit
+of the GitHub API: next round in <N>s`, keeps the state of the latest complete round, does not
+count towards the `watch error:` line, and the next round starts at the end of the wait of that
+limit (at least the interval), not before. That wait is the same one `devloop run` of the project
+waits: while it runs neither process calls GitHub with that identity, and what happened before
+the limit (an operator's command included) is reported by the first round after it. A refusal
+of a permission (`permission`, a 403 that names no limit) is a failed round as before.
+
 The watcher reads with the same identity as the ticks' reads (#197): the dispatcher's app,
 when `[apps]` configures one, with its installation token in `GH_TOKEN`, so it works without
 any `gh` login (as the `devloop` user does); the keys of the `[apps]` are needed, as for `tick`. Without a
@@ -4294,6 +4303,18 @@ Then, with `[notify]`, a notice to the operator's phone that names the issue of 
 local log when the alert was not published ([Notices to the operator](#notices-to-the-operator),
 #593). Either way the loop exits with code 4 and runs no other tick. A successful tick resets the count.
 The log keeps the full message of each failed tick.
+
+**The limit of the GitHub API (#1159).** A tick stopped by a [limit of the GitHub
+API](reference.md#the-limit-of-the-github-api), primary or secondary, is not a failed tick: the
+log says `tick stopped by the <primary|secondary> limit of the GitHub API: next tick in <N>
+seconds, at the end of its wait; not counted as a failed tick`, the count of the failed ticks
+stays as it was, and the next tick starts at the end of that wait instead of after 1, 5 or 30
+minutes. A stop ends the wait at once, as any other. During it the reader of GitHub of the loop
+reads nothing either, and its reads stopped by the limit count as no failed read. To tell a limit
+from another failure in `run.log`: a line `refused by the <kind> limit of the GitHub API; no
+call of <identity> until the end of the wait, opened: …` opens the episode, once, with its end
+and whether GitHub declared it; `extended` when the first call after the wait was refused again;
+`calls resumed after …` ends it. A refusal of a permission is a failed tick as before.
 
 **Lock.** The loop holds the dispatcher lock (`state_dir/dispatcher.lock`) for as long as it
 runs, waits included: a manual `devloop tick` (or `cleanup`) exits with `another dispatcher is

@@ -3708,7 +3708,8 @@ object not found, a refusal of the plan and a timeout of the call are never repe
 neither is any write, those with an uncertain outcome (`GitHubUncertain`, reconciled by the
 outbox) and the others (a merge, a label, a workflow dispatched) alike. When the last attempt
 fails too, the error and the escalation are those of a single failed read, and the message
-says how many attempts were made. An actor
+says how many attempts were made; a refusal for a [limit of the GitHub
+API](#the-limit-of-the-github-api) is not a transient error, and is not repeated. An actor
 without an app uses the ambient `gh` login and its records must come from `trusted_users`, as
 before. With `publication_outbox` on (#385), `Identities.github` hands out each client with its
 `comment`, `edit_comment`, `submit_review` and `create_pr` through the
@@ -3771,6 +3772,49 @@ environment are kept. `PYTHONDONTWRITEBYTECODE=1` is always set, whatever the op
 the commits](#generated-files-in-the-commits)). This prevents accidental use of the operator's credentials, not
 deliberate access: code running as the same system user can still read files. The isolation
 comes from the [agent user](#agent-user), which cannot read the keys at all.
+
+### The limit of the GitHub API
+
+GitHub limits the calls of each installation of an app, and of a user's login (#1159,
+`devloop/apilimit.py`). devloop tells three refusals apart in what `gh` reports
+(`github.api_limit`):
+
+- the **primary** limit: GitHub's `API rate limit exceeded` (REST) or `already exceeded`
+  (GraphQL), its type `RATE_LIMITED`, or a 429 that names no other limit;
+- the **secondary** limit, when GitHub names it: `secondary rate limit`, or the older `abuse
+  detection mechanism`;
+- the refusal of a **permission**: a 403 that names no limit. It opens no wait, and fails as
+  before (`permission` in `devloop watch`, a failed tick in `devloop run`).
+
+A refusal for a limit opens an episode for the identity of the client (the slug of its app, or
+`gh-login` for the ambient login: each installation has its own limit), recorded in
+`<state_dir>/api-limit.json` under the lock `api-limit.lock`, as the quota is. Until the end of
+its wait no `gh` of that identity starts, in `devloop run`, in its reader of the events and in
+`devloop watch` of the project alike, reads and writes: a call that does not start fails at
+once, with nothing written (`GitHubRateLimited`, never an uncertain outcome), and a read whose
+caller goes on without it (a log of the CI) is missing as when GitHub cannot give it. The end of
+the wait:
+
+- is the one GitHub declares, never shortened: the `Retry-After` or `X-RateLimit-Reset` of the
+  answer when `gh` prints them, or, for a primary limit, the latest reset of the resources that
+  `GET /rate_limit` reports exhausted (that read counts in no limit);
+- without one, pauses of 60, 300 and then 1800 seconds, the 1800 again at each further refusal,
+  until a call succeeds.
+
+The first call after the wait tries again: a refusal extends the same episode (`extended`), a
+success ends it, and records when (`resumed_at`); the next refusal opens a new episode, from the
+first pause. A refusal that arrives while the wait runs (a call sent before it began) leaves the
+wait as it is, or makes it longer when GitHub declares a later end. `run.log` (stderr for `devloop
+watch`) records the opening and each extension, with the call, the kind, the end and whether
+GitHub declared it, and the end of the episode, each once, by the client that made it; never the
+token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
+repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
+run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
+next round, without counting a failed round and without moving its state past the latest
+complete round ([guide](guide.md#continuous-loop)). The wait in `devloop watch` is the one of the
+directory of its state: the `state_dir` by default, the same as the loop's; a `--state` in
+another directory has a wait of its own. A file that cannot be read holds nothing; one that cannot
+be written is logged, and the refusal fails as a call without the wait.
 
 ### Clone and fetch of the managed repository
 

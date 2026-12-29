@@ -15,8 +15,9 @@ import time
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
-from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
-               measures, notify, pin, quota, redact, report, rest, runloop, sharednotice,
+from . import (activity, agentdefault, agentlabels, apilimit, direction, events, follow,
+               github_measures, measures, notify, pin, quota, redact, report, rest, runloop,
+               sharednotice,
                statusjson, stopextend, testcost, token, tracking, unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
@@ -612,9 +613,11 @@ def build(args):
                 sys.exit(f'devloop {command}: run as the owner of {worktrees} '
                          f'(UID {owner}, current effective UID {uid})')
     try:
-        # Every `gh` of the dispatcher with a temporary directory of its own (#545), and the
-        # repetitions of its reads in the log (#1081).
-        identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR, log=log)
+        # Every `gh` of the dispatcher with a temporary directory of its own (#545), the
+        # repetitions of its reads in the log (#1081), and the wait on the limit of the GitHub
+        # API of its identity, shared with `devloop watch` (#1159).
+        identities = Identities.from_config(cfg, tmp_dir=state / GH_TMP_DIR, log=log,
+                                            limits=apilimit.Limits(state))
     except OSError as exc:
         raise ConfigError(f'GitHub App key: {exc}. Set $DEVLOOP_APP_KEY_DIR or remove the app '
                           'from [apps] to use the ambient gh login.') from exc
@@ -1097,7 +1100,9 @@ def run_watch(parser, args):
     except ConfigError as exc:
         sys.exit(f'devloop: invalid config: {exc}')
     try:
-        gh = Identities.from_config(cfg).github(DISPATCHER)
+        # The wait on the limit of the GitHub API (#1159) in the directory of the state, the
+        # state_dir by default: the same as the one of `devloop run` of the project.
+        gh = Identities.from_config(cfg, limits=apilimit.Limits(state.parent)).github(DISPATCHER)
     except OSError as exc:
         sys.exit(f'devloop: invalid config: GitHub App key: {exc}. Set $DEVLOOP_APP_KEY_DIR or '
                  'remove the app from [apps] to use the ambient gh login.')

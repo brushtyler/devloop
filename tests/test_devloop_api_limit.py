@@ -1,0 +1,403 @@
+"""The limit of the GitHub API (#1159): the primary and the secondary limit told apart from the
+refusal of a permission, the wait GitHub declares or the pauses of devloop, shared by the
+processes of a project, with no call during it, and the run loop, ``devloop watch`` and the
+producer of the events that wait for its end without counting a failure."""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from devloop import apilimit, events
+from devloop.apilimit import AMBIENT, EXTENDED, OPENED, PAUSES, Limits
+from devloop.apps import AppAuth, Identities
+from devloop.github import (GitHub, GitHubError, GitHubRateLimited, GitHubUncertain, api_limit,
+                            declared_wait, exhausted_reset, rate_limited)
+from devloop.watch import ERROR_LINE, LIMITED, Watcher
+
+from test_devloop_run import LoopCase
+from test_devloop_watch import OPERATOR, TRUST, Clock, FakeGitHub, Gh246
+
+T0 = 1_798_000_000.0  # 2026-12-23, a wall clock for the file of the waits
+PRIMARY_REST = ('gh: API rate limit exceeded for installation ID 4242. If you reach out to '
+                'GitHub Support for help, please include the request ID ABCD. (HTTP 403)')
+PRIMARY_GRAPHQL = 'GraphQL: API rate limit already exceeded for installation ID 4242.'
+SECONDARY = ('gh: You have exceeded a secondary rate limit. Please wait a few minutes before '
+             'you try again. (HTTP 403)')
+PERMISSION = 'gh: Resource not accessible by integration (HTTP 403)'
+COMMENTS = ('{"id": 1, "author": {"login": "brushtyler"}, "body": "ok", '
+            '"created_at": "2026-12-14T14:00:00Z", "updated_at": "2026-12-14T14:00:00Z", '
+            '"url": "https://github.com/o/r/issues/7#issuecomment-1"}\n')
+
+
+class Wall:
+    """A wall clock that moves only when the test moves it."""
+
+    def __init__(self, t=T0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def rate_limit(reset, remaining=0):
+    """The answer of ``GET /rate_limit`` with ``core`` exhausted until ``reset``."""
+    return json.dumps({'resources': {
+        'core': {'limit': 5000, 'remaining': remaining, 'reset': int(reset)},
+        'graphql': {'limit': 5000, 'remaining': 4000, 'reset': int(reset) + 100}}})
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.wall = Wall()
+        self.limits = Limits(self.tmp, clock=self.wall)
+
+    def client(self, answer, key='dl-dispatcher', limits=None):
+        """A client of ``key`` whose `gh` answers each call with ``answer(argv)``, a
+        ``(returncode, stdout, stderr)``; the calls in ``self.calls``, the log in
+        ``self.logged``."""
+        self.calls, self.logged = getattr(self, 'calls', []), getattr(self, 'logged', [])
+
+        def run(argv, **kw):
+            self.calls.append(argv)
+            rc, out, err = answer(argv)
+            return SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+        return GitHub('o/r', run=run, log=self.logged.append, sleep=lambda s: None,
+                      limit=(limits or self.limits).of(key))
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_the_primary_and_secondary_limits_and_the_refusal_of_a_permission(self):
+        self.assertEqual(api_limit(PRIMARY_REST), 'primary')
+        self.assertEqual(api_limit(PRIMARY_GRAPHQL), 'primary')
+        self.assertEqual(api_limit('{"errors":[{"type":"RATE_LIMITED"}]}'), 'primary')
+        self.assertEqual(api_limit('gh: Too Many Requests (HTTP 429)'), 'primary')
+        self.assertEqual(api_limit(SECONDARY), 'secondary')
+        self.assertEqual(api_limit('gh: You have triggered an abuse detection mechanism. '
+                                   '(HTTP 403)'), 'secondary')
+        for text in (PERMISSION, 'gh: Forbidden (HTTP 403)', 'gh: Not Found (HTTP 404)',
+                     'gh: Bad credentials (HTTP 401)', 'gh: Service Unavailable (HTTP 503)',
+                     'gh: already rate limited (HTTP 403)'):
+            with self.subTest(text=text):
+                self.assertIsNone(api_limit(text))
+
+    def test_the_wait_an_answer_declares(self):
+        self.assertEqual(declared_wait('HTTP/2.0 403\nRetry-After: 120\n', T0), T0 + 120)
+        self.assertEqual(declared_wait('x-ratelimit-reset: 1798003600\n', T0), 1798003600)
+        self.assertIsNone(declared_wait(SECONDARY, T0))
+        self.assertEqual(exhausted_reset(json.loads(rate_limit(T0 + 900))), T0 + 900)
+        self.assertIsNone(exhausted_reset(json.loads(rate_limit(T0 + 900, remaining=12))))
+        self.assertIsNone(exhausted_reset({'resources': 'none'}))
+
+
+class ClientTests(Case):
+    def test_a_primary_limit_waits_for_the_reset_that_github_declares(self):
+        state = {'limited': True}
+
+        def answer(argv):
+            if argv[1:3] == ['api', 'rate_limit']:
+                return 0, rate_limit(T0 + 1234), ''
+            if state['limited']:
+                return 1, '', PRIMARY_REST
+            return 0, COMMENTS, ''
+        gh = self.client(answer)
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.pr_comments(7)
+        self.assertEqual((raised.exception.kind, raised.exception.left), ('primary', 1234))
+        # One refusal, one read of /rate_limit (which counts in no limit), never repeated.
+        self.assertEqual([argv[1:3] for argv in self.calls],
+                         [['api', '--paginate'], ['api', 'rate_limit']])
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn('refused by the primary limit of the GitHub API', self.logged[0])
+        self.assertIn('opened', self.logged[0])
+        self.assertIn('declared by GitHub', self.logged[0])
+        self.assertNotIn('4242', self.logged[0])
+        # During the wait no call starts, a read or a write, nor a log line more.
+        self.wall.t += 1000
+        for call in (lambda: gh.pr_comments(7), lambda: gh.comment(7, 'text'),
+                     lambda: gh.job_log(9)):
+            try:
+                result = call()
+            except GitHubRateLimited as exc:
+                self.assertNotIsInstance(exc, GitHubUncertain)  # nothing was sent
+                self.assertEqual(exc.left, 234)
+            else:
+                self.assertIsNone(result)  # job_log: a log that cannot be read, as before
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.logged), 1)
+        # At the reset the next call is sent, and its success ends the episode, once.
+        self.wall.t += 234
+        state['limited'] = False
+        self.assertEqual([c['id'] for c in gh.pr_comments(7)], [1])
+        gh.pr_comments(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.logged), 2)
+        self.assertIn('calls resumed after the primary limit of the GitHub API for '
+                      'dl-dispatcher', self.logged[1])
+        episode = self.limits.episode('dl-dispatcher')
+        self.assertEqual((episode.kind, episode.since, episode.until, episode.resumed_at),
+                         ('primary', T0, T0 + 1234, T0 + 1234))
+        saved = json.loads((self.tmp / apilimit.FILE).read_text())
+        self.assertEqual(saved['version'], 1)
+        self.assertEqual(saved['identities']['dl-dispatcher']['resumed_at'],
+                         '2026-12-23T04:47:14Z')
+
+    def test_without_a_declared_wait_the_pauses_are_60_300_1800_then_1800(self):
+        state = {'limited': True}
+
+        def answer(argv):
+            return (1, '', SECONDARY) if state['limited'] else (0, '[]', '')
+        gh = self.client(answer)
+        lefts = []
+        for _ in range(5):
+            with self.assertRaises(GitHubRateLimited) as raised:
+                gh.open_prs()
+            lefts.append(raised.exception.left)
+            self.wall.t += raised.exception.left  # the wait ends: the next call is sent
+        self.assertEqual(lefts, [60, 300, 1800, 1800, 1800])
+        self.assertEqual(len(self.calls), 5)  # no read of /rate_limit for a secondary limit
+        self.assertEqual([OPENED in line for line in self.logged], [True] + [False] * 4)
+        self.assertEqual([EXTENDED in line for line in self.logged], [False] + [True] * 4)
+        state['limited'] = False
+        self.assertEqual(gh.open_prs(), [])
+        self.assertIn('calls resumed', self.logged[-1])
+        # After the end of the episode a new refusal opens another, from the first pause.
+        state['limited'] = True
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.open_prs()
+        self.assertEqual(raised.exception.left, PAUSES[0])
+        self.assertEqual(self.limits.episode('dl-dispatcher').since, self.wall.t)
+
+    def test_a_primary_limit_without_an_exhausted_resource_takes_the_pauses(self):
+        def answer(argv):
+            if argv[1:3] == ['api', 'rate_limit']:
+                return 1, '', 'gh: Service Unavailable (HTTP 503)'
+            return 1, '', PRIMARY_GRAPHQL
+        with self.assertRaises(GitHubRateLimited) as raised:
+            self.client(answer).issue(5)
+        self.assertEqual(raised.exception.left, 60)
+        self.assertIn('pause 1 of devloop', self.logged[0])
+
+    def test_the_declared_wait_is_never_shortened(self):
+        hold, change = self.limits.hit('app', 'primary', T0 + 600)
+        self.assertEqual((hold.until, hold.declared, change), (T0 + 600, True, OPENED))
+        # A refusal within the wait, with an earlier end: the wait stays.
+        hold, change = self.limits.hit('app', 'secondary', T0 + 100)
+        self.assertEqual((hold.until, change), (T0 + 600, None))
+        hold, change = self.limits.hit('app', 'secondary')
+        self.assertEqual((hold.until, change), (T0 + 600, None))
+        # A later end declared within it lengthens it.
+        hold, change = self.limits.hit('app', 'primary', T0 + 900)
+        self.assertEqual((hold.until, change), (T0 + 900, None))
+        # A declared end already past declares nothing: the pause of devloop.
+        self.wall.t = T0 + 900
+        hold, change = self.limits.hit('app', 'primary', T0 + 10)
+        self.assertEqual((hold.until, hold.declared, change), (T0 + 960, False, EXTENDED))
+        # A success while the wait still runs (a call sent before it) ends nothing.
+        self.assertIsNone(self.limits.resume('app'))
+        self.assertIsNotNone(self.limits.held('app'))
+
+    def test_a_refusal_of_a_permission_opens_no_wait(self):
+        gh = self.client(lambda argv: (1, '', PERMISSION))
+        for _ in range(2):
+            with self.assertRaises(GitHubError) as raised:
+                gh.open_prs()
+            self.assertNotIsInstance(raised.exception, GitHubRateLimited)
+        self.assertEqual(len(self.calls), 2)  # each call sent, none repeated
+        self.assertEqual(self.logged, [])
+        self.assertIsNone(self.limits.episode('dl-dispatcher'))
+        self.assertFalse((self.tmp / apilimit.FILE).exists())
+
+    def test_a_page_that_names_a_limit_is_no_limit(self):
+        # A paginated read that fails after its first pages: their text is no answer of GitHub.
+        gh = self.client(lambda argv: (1, '[{"body": "API rate limit exceeded"}]',
+                                       'gh: Not Acceptable (HTTP 406)'))
+        with self.assertRaises(GitHubError) as raised:
+            gh.pr_comments(7)
+        self.assertNotIsInstance(raised.exception, GitHubRateLimited)
+        self.assertIsNone(self.limits.episode('dl-dispatcher'))
+
+    def test_a_write_refused_by_a_limit_is_certain(self):
+        gh = self.client(lambda argv: (1, '', SECONDARY))
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.comment(7, 'text')
+        self.assertNotIsInstance(raised.exception, GitHubUncertain)
+
+    def test_a_wait_that_cannot_be_recorded_fails_the_call_as_before(self):
+        limits = Limits(self.tmp / 'missing' / 'file-not-dir', clock=self.wall)
+        (self.tmp / 'missing').write_text('a file where the state_dir should be')
+        gh = self.client(lambda argv: (1, '', SECONDARY), limits=limits)
+        with self.assertRaises(GitHubError) as raised:
+            gh.open_prs()
+        self.assertNotIsInstance(raised.exception, GitHubRateLimited)
+        self.assertIn('the wait on the limit of the GitHub API could not be recorded',
+                      self.logged[-1])
+
+    def test_a_file_that_cannot_be_read_holds_nothing(self):
+        (self.tmp / apilimit.FILE).write_text('{not json')
+        self.assertIsNone(self.limits.held('app'))
+        (self.tmp / apilimit.FILE).write_text(json.dumps(
+            {'version': 1, 'identities': {'app': {'kind': 'other'}}}))
+        self.assertIsNone(self.limits.episode('app'))
+        self.assertEqual(self.limits.hit('app', 'primary')[1], OPENED)
+
+
+class SharedTests(Case):
+    def test_the_wait_is_shared_by_run_and_watch_of_the_project(self):
+        """The loop's client opens the wait; ``devloop watch``, another process with its own
+        ``Limits`` on the same state_dir, sends nothing during it, its round is not a failure
+        and keeps the state, and it reads again at the end of the wait."""
+        def refused(argv):
+            if argv[1:3] == ['api', 'rate_limit']:
+                return 0, rate_limit(T0 + 300), ''
+            return 1, '', PRIMARY_REST
+        with self.assertRaises(GitHubRateLimited):
+            self.client(refused).open_prs()
+        run_calls = len(self.calls)
+
+        runner = Gh246()
+        watch_limits = Limits(self.tmp, clock=self.wall)
+        gh = GitHub('o/r', run=runner.run, log=self.logged.append,
+                    limit=watch_limits.of('dl-dispatcher'))
+        clock = Clock()
+        watcher = Watcher(gh, TRUST, self.tmp / 'watch-state.json', now=clock.now,
+                          out=lambda line: None, err=self.logged.append)
+        self.assertIs(watcher.round(), LIMITED)
+        self.assertEqual((runner.calls, watcher.limited), ([], 300))
+        self.assertFalse((self.tmp / 'watch-state.json').exists())
+        self.assertEqual(len(self.calls), run_calls)
+        self.assertIn('devloop watch: round stopped by the primary limit of the GitHub API: '
+                      'next round in 300s', self.logged)
+        # Another identity of the project has its own installation, and its own limit.
+        other = GitHub('o/r', run=runner.run, limit=watch_limits.of(AMBIENT))
+        self.assertEqual(other.open_prs(), [])
+        self.assertEqual(len(runner.calls), 1)
+        # At the end of the wait the watcher reads, and the episode ends.
+        self.wall.t += 300
+        self.assertEqual(watcher.round(), [])
+        self.assertTrue((self.tmp / 'watch-state.json').exists())
+        self.assertIsNotNone(self.limits.episode('dl-dispatcher').resumed_at)
+
+    def test_identities_give_each_client_the_wait_of_its_identity(self):
+        app = AppAuth(1, 'dl-dispatcher', self.tmp / 'none.pem', 'o/r')
+        identities = Identities('o/r', {'dispatcher': app}, limits=self.limits)
+        self.assertEqual(identities.direct('dispatcher').limit.key, 'dl-dispatcher')
+        self.assertEqual(identities.direct('claude').limit.key, AMBIENT)
+        self.assertIsNone(Identities('o/r', {'dispatcher': app}).direct('dispatcher').limit)
+
+
+class LimitedGitHub(FakeGitHub):
+    """``FakeGitHub`` whose reads, while ``limited``, raise the error of a client in the wait
+    of a limit, as ``GitHub`` does: nothing is sent."""
+
+    limited = False
+
+    def _call(self, name):
+        if self.limited:
+            raise GitHubRateLimited('gh pr list: devloop: not sent', 'primary', 1234)
+        super()._call(name)
+
+
+class WatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.path = self.tmp / 'watch-state.json'
+
+    def test_a_command_before_the_limit_is_reported_after_its_wait(self):
+        """The trattenimento received before the limit is not lost: the rounds stopped by it
+        are not failures, keep the state of the latest complete round, emit no error line,
+        and the round after the wait reports the command."""
+        gh = LimitedGitHub()
+        gh.add_issue(7, labels=('agent:ready',))
+        out, err = [], []
+
+        def limit():
+            gh.comment(101, 7, OPERATOR, '/devloop hold')
+            gh.limited = True
+            self.saved = self.path.read_bytes()
+
+        def check():
+            self.assertEqual(self.path.read_bytes(), self.saved)
+
+        def resume():
+            check()
+            gh.limited = False
+        clock = Clock(steps=[limit, check, check, resume])
+        watcher = Watcher(gh, TRUST, self.path, interval=60, clock=clock.monotonic,
+                          sleep=clock.sleep, now=clock.now, out=out.append, err=err.append)
+        self.assertEqual(watcher.run(), 0)
+        self.assertEqual(clock.sleeps, [60, 1234, 1234, 1234])
+        self.assertNotIn(ERROR_LINE, ' '.join(out))
+        self.assertEqual(len(out), 2)
+        self.assertIn('watch baseline', out[0])
+        self.assertIn('issue #7 operator reply by brushtyler: /devloop hold', out[1])
+        self.assertEqual(err.count('devloop watch: round stopped by the primary limit of the '
+                                   'GitHub API: next round in 1234s'), 3)
+
+    def test_the_producer_waits_for_the_limit_without_counting_failures(self):
+        gh = LimitedGitHub()
+        gh.add_pr(5)
+        logs = []
+        watcher = Watcher(gh, TRUST, self.tmp / 'run-watch-state.json',
+                          out=lambda line: None, err=logs.append)
+        producer = events.Producer(watcher, events.Stream(self.tmp), log=logs.append)
+        self.assertEqual(producer.step(), [])
+        self.assertEqual(producer._pause(), 60)
+        gh.limited = True
+        for _ in range(4):
+            self.assertIsNone(producer.step())
+            self.assertEqual(producer._pause(), 1234)
+        self.assertEqual(producer._failures, 0)
+        self.assertFalse(producer._news.is_set())
+        self.assertNotIn(ERROR_LINE, (self.tmp / 'events' / 'events.log').read_text()
+                         if (self.tmp / 'events' / 'events.log').exists() else '')
+        gh.limited = False
+        gh.set_labels(5, 'agent:needs-operator')
+        self.assertEqual(producer.step(), ['PR #5 labels +agent:needs-operator -agent:review'])
+        self.assertEqual(producer._pause(), 60)
+
+
+class RunLoopTests(LoopCase):
+    def test_a_tick_stopped_by_the_limit_waits_its_end_and_counts_no_failure(self):
+        """Before #1159 a limit was a failed tick: the generic backoff, and the third in a row
+        stopped the loop. Now the loop waits for the end of the limit's wait, also when the
+        dispatcher raised another error from it, and the count of the failures stays."""
+        try:
+            try:
+                raise GitHubRateLimited('gh api: not sent', 'secondary', 299.2)
+            except GitHubRateLimited as exc:
+                raise RuntimeError('the tick failed') from exc
+        except RuntimeError as exc:
+            wrapped = exc
+        self.assertIsNotNone(rate_limited(wrapped))
+        code = self.loop([GitHubError('gh: HTTP 502'), GitHubError('gh: HTTP 502'),
+                          GitHubRateLimited('gh api: refused', 'primary', 1234), wrapped,
+                          []]).run()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(self.clock.slept[:2], [1, 1])  # 60 and 300 s, a second at a time
+        self.assertEqual(sum(self.clock.slept), 60 + 300 + 1234 + 300)
+        self.assertIn('tick stopped by the primary limit of the GitHub API: next tick in 1234 '
+                      'seconds, at the end of its wait; not counted as a failed tick', self.logs)
+        self.assertIn('tick stopped by the secondary limit of the GitHub API: next tick in 300 '
+                      'seconds, at the end of its wait; not counted as a failed tick', self.logs)
+        # A generic failure after them is the third in a row: the count was kept.
+        self.stop.unlink()
+        code = self.loop([GitHubError('gh: HTTP 502'), GitHubError('gh: HTTP 502'),
+                          GitHubRateLimited('gh api: refused', 'primary', 10),
+                          GitHubError('gh: HTTP 502')]).run()
+        self.assertEqual(code, 4)
+
+    def test_a_stop_ends_the_wait_of_the_limit(self):
+        code = self.loop([GitHubRateLimited('gh api: refused', 'primary', 1800)]).run()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.clock.slept, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
