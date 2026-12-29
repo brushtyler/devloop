@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,17 +25,6 @@ TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2'
 # An absolute path, anywhere in a comment line: a slash at the start of the line or after a
 # character that cannot end a word, a URL or a relative path.
 ABSOLUTE = re.compile(r'(?:^|[\s\'"`(=\[{<,;:])/[^\s/]', re.M)
-
-
-def _wait_gone(test, pid):
-    for _ in range(50):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    os.kill(pid, 9)
-    test.fail(f'process {pid} outlived the timeout')
 
 
 def code_block(body):

@@ -34,7 +34,8 @@ from test_devloop_parallel import PCFG, CopyWS, SleepingRunner
 from test_devloop_quorum import CORE, FIRST, SECOND, Identities, Quorum
 from test_devloop_review_records import RegisterGH
 from test_devloop_supervision import SUPER, header
-from test_devloop_timeout_log import AGENT, _wait_gone
+from helpers.processes import wait_gone
+from test_devloop_timeout_log import AGENT
 
 PARTS = 'Tocca la policy di fiducia: punto 4, `devloop/dispatcher.py` (condizioni di merge).'
 REASON = 'le quote di agy erano esaurite; ora ha un modello disponibile'
@@ -380,7 +381,7 @@ class RunnerCancelTests(unittest.TestCase):
             self.assertFalse(ctx.exception.timed_out)
             log = Path(ctx.exception.log).read_text(encoding='utf-8')
             self.assertIn('cancelled', log)
-            _wait_gone(self, int(re.search(r'child (\d+)', log).group(1)))
+            wait_gone(self, int(re.search(r'child (\d+)', log).group(1)))
 
     def test_a_turn_not_started_yet_never_starts(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -25,6 +25,7 @@ from devloop.context import _start_failure
 from devloop.workspace import Workspace, WorkspaceError, run_in_group
 
 from helpers import devloop_project
+from helpers.processes import wait_group_gone
 
 CFG = dataclasses.replace(devloop_project.load(), max_parallel_actions=1)
 ME = getpass.getuser()
@@ -663,16 +664,9 @@ class TerminationTests(unittest.TestCase):
                 run_in_group(['sh', '-c', 'sleep 30 & sleep 30'], timeout=0.5, kill=kill)
         self.assertEqual(len(pgids), 1)
         self.assertLess(time.monotonic() - start, 15)
-        # Nothing of the group is left, once the background sleep is reaped.
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                real_killpg(pgids[0], 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            self.fail('the process group is still alive')
+        # Nothing of the group is left running; the background sleep may be a zombie not
+        # reaped yet, as under the PID 1 of the turn unit (#1186).
+        wait_group_gone(self, pgids[0], 'the process group is still alive')
 
     def test_a_turn_that_times_out_is_killed_as_the_agent_user(self):
         with tempfile.TemporaryDirectory() as tmp:

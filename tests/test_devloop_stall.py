@@ -15,6 +15,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
+from helpers.processes import wait_gone
 from test_devloop import CFG, IMPL, FakeWS, implemented, ready
 
 HAS_PROC = Path('/proc/self/stat').exists()
@@ -304,16 +305,7 @@ class StalledTickTests(unittest.TestCase):
         self.assertEqual(number, 5)
         self.assertIn(f'{IMPL} in issue-5 stalled: no transcript event nor child process', body)
         self.assertIn('agent_stall_action = "abort"', body)
-        pid = int(pid_file.read_text())
-        for _ in range(50):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(pid, 9)
-            self.fail('the agent background child outlived the abort')
+        wait_gone(self, int(pid_file.read_text()), 'the agent background child outlived the abort')
         self.assertIsNone(activity.read(self.state))
 
 
