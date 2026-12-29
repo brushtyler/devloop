@@ -4,7 +4,10 @@
 
 - ``full``: the whole ``test_cmd``, as before #169;
 - ``changed``: only the test modules pertinent to the branch's diff (``select_modules``), each
-  with ``python3 -m unittest discover -s tests -p '<module>'``; none when the set is empty;
+  with ``python3 -m unittest discover -s tests -p '<module>'``, or more than one together in
+  parallel with ``scripts/run-tests.py`` when the project has it and the runner declares that it
+  accepts module names (``parallel_runner``, ``module_command``, #1182);
+  none when the set is empty;
 - ``none``: no local test.
 
 The CI stays the gate before review: with ``changed`` or ``none`` a review needs the CI passed,
@@ -45,6 +48,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .github import FAILED_CONCLUSIONS
 
@@ -58,6 +62,11 @@ SELECTIONS = (UNITTEST_MODULES,)
 # ``scripts/run-tests.py`` prints (``failed_modules``, ``suite_summary``).
 RUN_TESTS_LOG = 'run-tests'
 CI_LOG_FORMATS = (RUN_TESTS_LOG,)
+# The runner that prints the ``run-tests`` format, relative to the root of the worktree, and the
+# line by which it declares that it also runs a list of test modules in parallel
+# (``parallel_runner``, ``module_command``, #1182): the format of its logs does not tell it.
+RUN_TESTS_RUNNER = 'scripts/run-tests.py'
+RUN_TESTS_MODULES = 'ACCEPTS_MODULES = True'
 
 
 @dataclass(frozen=True)
@@ -745,9 +754,30 @@ def select_modules(changed, modules, tests):
     return sorted(chosen)
 
 
-def module_command(modules):
-    """One shell command running ``modules`` one at a time, stopping at the first that fails, so
+def parallel_runner(path, tests):
+    """Whether ``module_command`` may run the modules of the worktree ``path`` with
+    ``RUN_TESTS_RUNNER`` (#1182): the project declares the ``run-tests`` format of its CI logs
+    (``tests``, ``Tests``), what that runner prints, and the worktree has a runner with the line
+    ``RUN_TESTS_MODULES``, its declaration that it accepts module names. A project without
+    either, or with a runner that does not declare it (such as the one before #1182, which
+    refuses the names), keeps the serial command."""
+    if tests.ci_log_format != RUN_TESTS_LOG:
+        return False
+    try:
+        source = (Path(path) / RUN_TESTS_RUNNER).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    return any(line.strip() == RUN_TESTS_MODULES for line in source.splitlines())
+
+
+def module_command(modules, parallel=False):
+    """One shell command running ``modules``. With ``parallel`` (``parallel_runner``) and more
+    than one module, ``RUN_TESTS_RUNNER`` runs them all in parallel processes, as the whole
+    suite (#1182), and ends its output with each failed module under a ``FAILED MODULE`` line.
+    Otherwise, as a single module always, one at a time, stopping at the first that fails, so
     that its output ends the tail the implementer gets back."""
+    if parallel and len(modules) > 1:
+        return f'python3 {RUN_TESTS_RUNNER} ' + ' '.join(shlex.quote(m) for m in modules)
     return ' && '.join(f'python3 -m unittest discover -s tests -p {shlex.quote(m)}'
                        for m in modules)
 

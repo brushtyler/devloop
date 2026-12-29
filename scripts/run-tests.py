@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Run the unittest suite in parallel processes, with exactly the tests of a full discover.
 
-    python3 scripts/run-tests.py [-j N]
+    python3 scripts/run-tests.py [-j N] [MODULE ...]
 
 The suite is ``unittest.defaultTestLoader.discover('tests')``, the same as
 ``python3 -m unittest discover -s tests``: packages, ``load_tests`` hooks and modules with the same
-name in different packages are handled by unittest itself. Its top-level children (one per module)
+name in different packages are handled by unittest itself. With MODULE names (``test_x.py``, as
+devloop's local tests select them, #1182) the suite is one discover per name, with the name as its
+pattern: the tests of ``python3 -m unittest discover -s tests -p MODULE`` for each of them, and
+only those modules are imported. Its top-level children (one per module)
 are split across N worker processes, slowest first, using the durations of the previous local run
 (``.devloop/test-durations.json``, ignored by git, #563) and, for the modules it does not list,
 those of the versioned ``tests/durations.json``, written from a full run: a fresh checkout, as
@@ -35,16 +38,25 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# The declaration that this runner accepts MODULE names: devloop runs a local selection of more
+# than one module with it only when the runner has this line (``localtests.parallel_runner``,
+# #1182); a runner without it, such as the one before #1182, gets the modules one at a time.
+ACCEPTS_MODULES = True
 # A module whose recorded duration is longer than this is split by class across the workers.
 SPLIT_SECONDS = 60
 # The estimated cost of a test whose module has no recorded duration; such a module is not split.
 SECONDS_PER_TEST = 0.5
 # After the discover the boot loads this file with the builtins open, compile and exec only:
 # runpy, importlib.util and the like would import modules (pkgutil, ...) that tests/ can shadow.
+# Its arguments are this file, the MODULE names, "--" and the options of ``worker_main``.
 WORKER_BOOT = '\n'.join([
     'import sys, unittest',
-    'children = list(unittest.defaultTestLoader.discover("tests"))',
-    'sys.argv = sys.argv[1:]',
+    'end = sys.argv.index("--", 2)',
+    'named = sys.argv[2:end]',
+    'children = [c for p in named or ["test*.py"]',
+    '            for c in unittest.defaultTestLoader.discover("tests", pattern=p)',
+    '            if not named or c.countTestCases()]',
+    'sys.argv = sys.argv[1:2] + sys.argv[end + 1:]',
     'with open(sys.argv[0], encoding="utf-8") as fh:',
     '    source = fh.read()',
     'runner = {"__name__": "run_tests_worker", "__file__": sys.argv[0]}',
@@ -53,15 +65,20 @@ WORKER_BOOT = '\n'.join([
 ])
 
 
-def discover():
-    """The top-level children of the full discover, as ``python3 -m unittest discover -s tests``."""
+def discover(modules=()):
+    """The top-level children of the full discover, as ``python3 -m unittest discover -s tests``;
+    with ``modules``, of one discover per name, with the name as its pattern, in order, without
+    the empty suites (such as the one of each package of ``tests/``, which every discover
+    repeats). WORKER_BOOT repeats the same."""
     os.chdir(ROOT)
     # Same import path as `python3 -m unittest`: the working directory first, and not the
     # directory of this script, which `python3 scripts/run-tests.py` would otherwise add.
     here = os.path.dirname(os.path.realpath(__file__))
     sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != here]
     sys.path.insert(0, ROOT)
-    return list(unittest.defaultTestLoader.discover('tests'))
+    return [c for p in modules or ['test*.py']
+            for c in unittest.defaultTestLoader.discover('tests', pattern=p)
+            if not modules or c.countTestCases()]
 
 
 def label(child):
@@ -253,6 +270,8 @@ def main(argv):
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 2)
+    parser.add_argument('modules', nargs='*', metavar='MODULE',
+                        help='only these test modules (test_x.py), each the pattern of a discover')
     args = parser.parse_args(argv)
 
     def read(path):
@@ -264,7 +283,7 @@ def main(argv):
 
     durations = Path(ROOT) / '.devloop' / 'test-durations.json'
     refresh_index()
-    children = discover()
+    children = discover(args.modules)
     labels = [label(c) or f'#{i}' for i, c in enumerate(children)]
     previous = read(durations)
     # The local history wins; the versioned file covers what it lacks, as in a fresh checkout.
@@ -312,7 +331,8 @@ def main(argv):
                 # `python3 -c` puts the working directory first on sys.path before any import, as
                 # `python3 -m unittest` does; WORKER_BOOT then runs the discover before loading
                 # this file, so the tests see the same modules as in the serial discover.
-                code = subprocess.run([sys.executable, '-c', WORKER_BOOT, __file__, '--worker',
+                code = subprocess.run([sys.executable, '-c', WORKER_BOOT, __file__, *args.modules,
+                                       '--', '--worker',
                                        ','.join(map(format_part, bins[k])), '--results', str(results),
                                        '--inventory', str(expected)],
                                       cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
