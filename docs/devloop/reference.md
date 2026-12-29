@@ -1114,7 +1114,7 @@ worktree before committing (#169). `local_tests` says which:
 | `local_tests` | Local tests |
 |---|---|
 | `"full"` (default) | `test_cmd`, the whole suite, as before #169 |
-| `"changed"` (this repository) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. More than one module run together in parallel with `python3 scripts/run-tests.py <module> …` (#1182), when the project declares `[tests] ci_log_format = "run-tests"` and the worktree has `scripts/run-tests.py`: the same tests, each failed module under a `FAILED MODULE` line at the end of the output. Without a selection, `"full"` |
+| `"changed"` (this repository) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. More than one module run together in parallel with `python3 scripts/run-tests.py <module> …` (#1182), when the project declares `[tests] ci_log_format = "run-tests"` and the worktree has a `scripts/run-tests.py` with the line `ACCEPTS_MODULES = True`, its declaration that it accepts module names (a runner without it, such as the one before #1182, keeps the serial command): the same tests, each failed module under a `FAILED MODULE` line at the end of the output. Without a selection, `"full"` |
 | `"none"` | None |
 
 Any other value stops devloop at startup. With `"changed"` the diff is the whole one from the

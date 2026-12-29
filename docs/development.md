@@ -26,7 +26,9 @@ python3 scripts/run-tests.py test_a.py test_b.py   # only these modules, in para
 across parallel worker processes. `-j N` sets how many (default: the number of CPUs). With module
 names (`test_<name>.py`) it runs, in the same way, only the tests of
 `python3 -m unittest discover -s tests -p <name>` for each of them, and imports no other module:
-devloop's local tests run a selection of more than one module like this (#1182). The modules
+devloop's local tests run a selection of more than one module like this (#1182), only with a
+runner that declares it with the line `ACCEPTS_MODULES = True`: a copy of the runner without it
+gets the modules one at a time. The modules
 are split slowest first, using the durations of the previous run, kept in
 `.devloop/test-durations.json` (ignored by git, like the whole `.devloop/`, #563). A module that took more than 60 seconds in the
 previous local run or, when that file has no entry for it, in the versioned `tests/durations.json`

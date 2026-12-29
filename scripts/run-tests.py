@@ -38,6 +38,10 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# The declaration that this runner accepts MODULE names: devloop runs a local selection of more
+# than one module with it only when the runner has this line (``localtests.parallel_runner``,
+# #1182); a runner without it, such as the one before #1182, gets the modules one at a time.
+ACCEPTS_MODULES = True
 # A module whose recorded duration is longer than this is split by class across the workers.
 SPLIT_SECONDS = 60
 # The estimated cost of a test whose module has no recorded duration; such a module is not split.

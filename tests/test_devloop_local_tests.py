@@ -97,14 +97,20 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(module_command(['test_a.py'], True), cmd('test_a.py'))
         self.assertEqual(module_command([], True), '')
 
-    def test_the_runner_needs_the_format_and_the_file(self):
+    def test_the_runner_needs_the_format_and_the_declaration(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(localtests.parallel_runner(tmp, CFG.tests))
             runner = Path(tmp) / localtests.RUN_TESTS_RUNNER
             runner.parent.mkdir()
-            runner.write_text('')
             self.assertEqual(CFG.tests.ci_log_format, localtests.RUN_TESTS_LOG)
+            # Codex review of #1183: the format of the logs and the file do not tell that the
+            # runner accepts module names; the one before #1182 refuses them.
+            runner.write_text('')
+            self.assertFalse(localtests.parallel_runner(tmp, CFG.tests))
+            runner.write_text(f'import os\n{localtests.RUN_TESTS_MODULES}\n')
             self.assertTrue(localtests.parallel_runner(tmp, CFG.tests))
+            # The runner of this repository declares it.
+            self.assertTrue(localtests.parallel_runner(REPO, CFG.tests))
             # A project that does not declare the format of scripts/run-tests.py may have a
             # script of its own with that name: the serial command stays.
             self.assertFalse(localtests.parallel_runner(
@@ -327,7 +333,7 @@ class DispatcherTests(unittest.TestCase):
             self.assertEqual(d._local_tests(tmp),
                              (cmd(*expected), {'mode': 'changed', 'modules': expected}))
             (Path(tmp) / 'scripts').mkdir()
-            (Path(tmp) / 'scripts' / 'run-tests.py').write_text('')
+            (Path(tmp) / 'scripts' / 'run-tests.py').write_text(localtests.RUN_TESTS_MODULES)
             self.assertEqual(d._local_tests(tmp),
                              ('python3 scripts/run-tests.py ' + ' '.join(expected),
                               {'mode': 'changed', 'modules': expected}))
@@ -519,6 +525,34 @@ class ParallelSelectionTests(unittest.TestCase):
             self.assertTrue(ws.run_tests(root, command.replace('python3', shlex.quote(sys.executable)),
                                          120)[0])
             self.assertEqual(ws.failed_cases(root), [])
+
+    def test_a_runner_that_refuses_the_modules_keeps_the_serial_command(self):
+        # Codex review of #1183: a project with the runner before #1182 (only `-j`) and
+        # ci_log_format = "run-tests" got the parallel command, which ended with
+        # "unrecognized arguments" before any test; without the declaration it runs serially.
+        passing = 'import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self):\n        pass\n'
+        old_runner = ('import argparse, sys\n'
+                      'parser = argparse.ArgumentParser()\n'
+                      "parser.add_argument('-j', '--jobs', type=int, default=2)\n"
+                      'parser.parse_args(sys.argv[1:])\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'scripts').mkdir()
+            (root / localtests.RUN_TESTS_RUNNER).write_text(old_runner)
+            (root / 'tests').mkdir()
+            (root / 'tests' / 'test_a.py').write_text(passing)
+            (root / 'tests' / 'test_b.py').write_text(passing)
+            python = shlex.quote(sys.executable)
+            ws = Workspace(root, '.state', 'main')
+            modules = ['test_a.py', 'test_b.py']
+            refused = module_command(modules, True).replace('python3', python)
+            passed, tail = ws.run_tests(root, refused, 120)
+            self.assertFalse(passed)
+            self.assertIn('unrecognized arguments', tail)
+            self.assertFalse(localtests.parallel_runner(root, CFG.tests))
+            command = module_command(modules, localtests.parallel_runner(root, CFG.tests))
+            self.assertEqual(command, cmd(*modules))
+            self.assertTrue(ws.run_tests(root, command.replace('python3', python), 120)[0])
 
 
 if __name__ == '__main__':

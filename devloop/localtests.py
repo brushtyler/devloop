@@ -5,7 +5,8 @@
 - ``full``: the whole ``test_cmd``, as before #169;
 - ``changed``: only the test modules pertinent to the branch's diff (``select_modules``), each
   with ``python3 -m unittest discover -s tests -p '<module>'``, or more than one together in
-  parallel with ``scripts/run-tests.py`` when the project has it (``module_command``, #1182);
+  parallel with ``scripts/run-tests.py`` when the project has it and the runner declares that it
+  accepts module names (``parallel_runner``, ``module_command``, #1182);
   none when the set is empty;
 - ``none``: no local test.
 
@@ -61,9 +62,11 @@ SELECTIONS = (UNITTEST_MODULES,)
 # ``scripts/run-tests.py`` prints (``failed_modules``, ``suite_summary``).
 RUN_TESTS_LOG = 'run-tests'
 CI_LOG_FORMATS = (RUN_TESTS_LOG,)
-# The runner that prints the ``run-tests`` format, relative to the root of the worktree: it also
-# runs a list of test modules in parallel (``module_command``, #1182).
+# The runner that prints the ``run-tests`` format, relative to the root of the worktree, and the
+# line by which it declares that it also runs a list of test modules in parallel
+# (``parallel_runner``, ``module_command``, #1182): the format of its logs does not tell it.
 RUN_TESTS_RUNNER = 'scripts/run-tests.py'
+RUN_TESTS_MODULES = 'ACCEPTS_MODULES = True'
 
 
 @dataclass(frozen=True)
@@ -754,9 +757,17 @@ def select_modules(changed, modules, tests):
 def parallel_runner(path, tests):
     """Whether ``module_command`` may run the modules of the worktree ``path`` with
     ``RUN_TESTS_RUNNER`` (#1182): the project declares the ``run-tests`` format of its CI logs
-    (``tests``, ``Tests``), what that runner prints, and the worktree has it. A project without
-    either keeps the serial command."""
-    return tests.ci_log_format == RUN_TESTS_LOG and (Path(path) / RUN_TESTS_RUNNER).is_file()
+    (``tests``, ``Tests``), what that runner prints, and the worktree has a runner with the line
+    ``RUN_TESTS_MODULES``, its declaration that it accepts module names. A project without
+    either, or with a runner that does not declare it (such as the one before #1182, which
+    refuses the names), keeps the serial command."""
+    if tests.ci_log_format != RUN_TESTS_LOG:
+        return False
+    try:
+        source = (Path(path) / RUN_TESTS_RUNNER).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    return any(line.strip() == RUN_TESTS_MODULES for line in source.splitlines())
 
 
 def module_command(modules, parallel=False):
