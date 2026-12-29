@@ -99,6 +99,57 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
         self.assertEqual(ran(parallel.stdout), ran(serial.stderr))
         self.assertIn('regression', parallel.stdout)
 
+    def test_named_modules_run_the_tests_of_their_own_discovers(self):
+        # #1182: the local selection of devloop runs its modules with the runner. Each name is the
+        # pattern of a discover, as `python3 -m unittest discover -s tests -p NAME`, also in the
+        # packages; a module not named is not even imported.
+        passing = '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_ok(self):
+                    pass
+                def test_also(self):
+                    pass
+        '''
+        root = self.project({
+            'tests/test_one.py': passing,
+            'tests/a/__init__.py': '',
+            'tests/a/test_same.py': passing,
+            'tests/b/__init__.py': '',
+            'tests/b/test_same.py': passing,
+            'tests/test_unnamed.py': 'import does_not_exist_1182\n',
+            'tests/test_red.py': '''
+                import unittest
+                class T(unittest.TestCase):
+                    def test_fails(self):
+                        self.fail('red 1182')
+            ''',
+        })
+
+        def serial(name):
+            done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests',
+                                   '-p', name], cwd=root, capture_output=True, text=True,
+                                  timeout=120)
+            return ran(done.stderr)
+
+        def parallel(*names):
+            return subprocess.run([sys.executable, 'scripts/run-tests.py', '-j', '3', *names],
+                                  cwd=root, capture_output=True, text=True, timeout=120)
+
+        done = parallel('test_one.py', 'test_same.py')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(ran(done.stdout), serial('test_one.py') + serial('test_same.py'))
+        self.assertEqual(ran(done.stdout), 6)
+        self.assertNotIn('does_not_exist_1182', done.stdout)
+        self.assertIn('(3 modules, 0 split by class, 3 jobs)', done.stdout)
+
+        done = parallel('test_one.py', 'test_red.py')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(ran(done.stdout), 3)
+        self.assertIn('FAILED MODULE test_red', done.stdout)
+        self.assertIn('red 1182', done.stdout)
+        self.assertNotIn('FAILED MODULE test_one', done.stdout)
+
     def test_a_lost_result_fails_the_run(self):
         # Codex review of #75, round 2: an error while reading a worker's results ended its
         # thread silently, and the run reported OK with fewer tests.

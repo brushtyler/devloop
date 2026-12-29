@@ -280,7 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
                       reconcile_command)
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
-from .localtests import environment_print, module_command, reusable, select_modules
+from .localtests import (environment_print, module_command, parallel_runner, reusable,
+                         select_modules)
 from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
@@ -4546,7 +4547,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return None, {'mode': mode, 'modules': []}
         modules = select_modules(self.ws.worktree_changes(path), self.ws.test_modules(path),
                                  self.cfg.tests)
-        return (module_command(modules) if modules else None), {'mode': mode, 'modules': modules}
+        parallel = parallel_runner(path, self.cfg.tests)
+        return ((module_command(modules, parallel) if modules else None),
+                {'mode': mode, 'modules': modules})
 
     def _run_tests(self, where, path, attempt, command, retried=None):
         """Run ``command``, recording it in the ledger with the tree tested; returns

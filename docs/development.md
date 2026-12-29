@@ -19,10 +19,14 @@ in the tag `ssdlc-engine-final`.
 ```bash
 python3 scripts/run-tests.py          # what CI runs
 python3 scripts/run-tests.py -j 4     # with 4 worker processes
+python3 scripts/run-tests.py test_a.py test_b.py   # only these modules, in parallel
 ```
 
 `scripts/run-tests.py` runs exactly the tests of `python3 -m unittest discover -s tests`, split
-across parallel worker processes. `-j N` sets how many (default: the number of CPUs). The modules
+across parallel worker processes. `-j N` sets how many (default: the number of CPUs). With module
+names (`test_<name>.py`) it runs, in the same way, only the tests of
+`python3 -m unittest discover -s tests -p <name>` for each of them, and imports no other module:
+devloop's local tests run a selection of more than one module like this (#1182). The modules
 are split slowest first, using the durations of the previous run, kept in
 `.devloop/test-durations.json` (ignored by git, like the whole `.devloop/`, #563). A module that took more than 60 seconds in the
 previous local run or, when that file has no entry for it, in the versioned `tests/durations.json`
@@ -44,8 +48,8 @@ python3 -m unittest discover -s tests -p 'test_name.py'
 
 This form works for every module. `python3 -m unittest tests.test_name` needs `PYTHONPATH=tests`
 for the modules that import helpers from `tests/` (`doc_contracts`, `helpers/`, `test_devloop`).
-devloop runs its local tests the same way, module by module (see
-[Local tests](devloop/reference.md#local-tests)).
+devloop runs a local selection of a single module the same way, and one of more modules with
+`scripts/run-tests.py` and their names (see [Local tests](devloop/reference.md#local-tests)).
 
 ### Imports in a test file
 

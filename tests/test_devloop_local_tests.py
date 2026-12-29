@@ -1,7 +1,10 @@
 """Local tests limited to the modules pertinent to the diff (issue #169)."""
 
 import dataclasses
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +19,7 @@ from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
 
+REPO = Path(__file__).resolve().parent.parent
 MODULES = ['test_devloop.py', 'test_devloop_ledger.py', 'test_impact.py', 'test_impact_more.py',
            'test_orchestrator_cli.py', 'test_other.py', 'test_ssdlc_impact_x.py']
 
@@ -84,6 +88,27 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(cmd('test_a.py', "test_b'.py"),
                          "python3 -m unittest discover -s tests -p test_a.py && "
                          "python3 -m unittest discover -s tests -p 'test_b'\"'\"'.py'")
+
+    def test_with_the_runner_more_modules_run_in_parallel(self):
+        # #1182: a selection of more than one module runs with the parallel runner, as the suite.
+        self.assertEqual(module_command(['test_a.py', "test_b'.py", 'test_c.py'], True),
+                         "python3 scripts/run-tests.py test_a.py 'test_b'\"'\"'.py' test_c.py")
+        # A small selection does not pay the runner's start: one module runs as before.
+        self.assertEqual(module_command(['test_a.py'], True), cmd('test_a.py'))
+        self.assertEqual(module_command([], True), '')
+
+    def test_the_runner_needs_the_format_and_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(localtests.parallel_runner(tmp, CFG.tests))
+            runner = Path(tmp) / localtests.RUN_TESTS_RUNNER
+            runner.parent.mkdir()
+            runner.write_text('')
+            self.assertEqual(CFG.tests.ci_log_format, localtests.RUN_TESTS_LOG)
+            self.assertTrue(localtests.parallel_runner(tmp, CFG.tests))
+            # A project that does not declare the format of scripts/run-tests.py may have a
+            # script of its own with that name: the serial command stays.
+            self.assertFalse(localtests.parallel_runner(
+                tmp, dataclasses.replace(CFG.tests, ci_log_format='')))
 
 
 class CommandOutputTailTests(unittest.TestCase):
@@ -293,6 +318,24 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.ws.pushes, [('agent/issue-7', True)])
         self.assertEqual(self.marker(), {'mode': 'changed', 'modules': []})
 
+    def test_a_worktree_with_the_runner_runs_the_selection_in_parallel(self):
+        # #1182: the same selection, in a worktree that has scripts/run-tests.py.
+        ws = FakeWS(files=['ssdlc_impact.py'], modules=MODULES)
+        d = self.make(FakeRunner(), ws)
+        expected = ['test_impact.py', 'test_impact_more.py', 'test_ssdlc_impact_x.py']
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(d._local_tests(tmp),
+                             (cmd(*expected), {'mode': 'changed', 'modules': expected}))
+            (Path(tmp) / 'scripts').mkdir()
+            (Path(tmp) / 'scripts' / 'run-tests.py').write_text('')
+            self.assertEqual(d._local_tests(tmp),
+                             ('python3 scripts/run-tests.py ' + ' '.join(expected),
+                              {'mode': 'changed', 'modules': expected}))
+            ws.files = ['tests/test_other.py']
+            self.assertEqual(d._local_tests(tmp)[0], cmd('test_other.py'))
+            ws.files = ['docs/devloop.md']
+            self.assertEqual(d._local_tests(tmp), (None, {'mode': 'changed', 'modules': []}))
+
     def test_full_runs_the_test_command_and_none_runs_nothing(self):
         self.implement(['ssdlc_impact.py'], mode='full')
         self.assertEqual([c for _, c in self.ws.commands], [CFG.test_cmd])
@@ -439,6 +482,43 @@ class WorktreeChangesTests(unittest.TestCase):
             ws = Workspace(root, '.state', 'main')
             self.assertEqual(ws.worktree_changes(root), ['a.py', 'b.py', 'c.py', 'd.py', 'new.py'])
             self.assertEqual(ws.test_modules(root), ['test_a.py'])
+
+
+class ParallelSelectionTests(unittest.TestCase):
+    """#1182: a selection run by ``scripts/run-tests.py`` in a real project, read as before."""
+
+    def test_a_failed_module_is_in_the_tail_and_in_the_failed_cases(self):
+        passing = 'import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self):\n        pass\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'scripts').mkdir()
+            shutil.copy(REPO / localtests.RUN_TESTS_RUNNER, root / localtests.RUN_TESTS_RUNNER)
+            (root / 'tests').mkdir()
+            (root / 'tests' / 'test_a.py').write_text(passing)
+            (root / 'tests' / 'test_b.py').write_text(
+                'import unittest\nclass Case(unittest.TestCase):\n'
+                '    def test_bad(self):\n        self.assertEqual(1, 2)\n'
+                '    def test_good(self):\n        pass\n')
+            (root / 'tests' / 'test_c.py').write_text(passing)
+            # Not selected: the runner does not even import it.
+            (root / 'tests' / 'test_unselected.py').write_text('import not_a_module_1182\n')
+            self.assertTrue(localtests.parallel_runner(root, CFG.tests))
+            command = module_command(['test_a.py', 'test_b.py', 'test_c.py'], True)
+            ws = Workspace(root, '.state', 'main')
+            passed, tail = ws.run_tests(root, command.replace('python3', shlex.quote(sys.executable)),
+                                        120)
+            self.assertFalse(passed)
+            self.assertIn('FAILED MODULE test_b', tail)
+            self.assertIn('FAIL: test_bad (test_b.Case', tail)
+            self.assertIn('Ran 4 tests', tail)
+            self.assertNotIn('not_a_module_1182', tail)
+            self.assertEqual(ws.failed_cases(root), ['test_b.Case.test_bad'])
+            self.assertEqual(localtests.case_modules(ws.failed_cases(root)), ['test_b.py'])
+            # Without the failing module the selection passes.
+            command = module_command(['test_a.py', 'test_c.py'], True)
+            self.assertTrue(ws.run_tests(root, command.replace('python3', shlex.quote(sys.executable)),
+                                         120)[0])
+            self.assertEqual(ws.failed_cases(root), [])
 
 
 if __name__ == '__main__':
