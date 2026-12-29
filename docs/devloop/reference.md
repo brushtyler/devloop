@@ -60,7 +60,8 @@ and `agent_stall_action` (`"warn"`, the default, or `"abort"`) control the
 [stall check](guide.md#stalled-agents); other values stop devloop at startup. `max_parallel_actions`
 (default 1) sets how many actions of a tick run at once ([Parallel actions](#parallel-actions)).
 `max_open_prs` (default 2) and `max_parked_prs` (default 3), integers of at least 1, cap the
-open PRs in progress and those waiting for a person ([Open PR limits](guide.md#open-pr-limits)).
+open PRs in progress and those waiting for a person ([Open PR limits](guide.md#open-pr-limits));
+the PRs in full hold (`agent:merge-hold`) count against neither (#1166).
 `ci_rerun_unrelated` (a boolean, default `true`) re-runs once a CI failure in test modules not
 pertinent to the PR ([CI failures not pertinent to the PR](#ci-failures-not-pertinent-to-the-pr));
 another value stops devloop at startup. It needs the selection and the format of the CI logs of
@@ -4857,7 +4858,7 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `issues` | the issues in progress without a PR yet, `{number, state}`, `state` `working` |
 | `queue` | the ready issues, in start order ([guide](guide.md#start-order-of-ready-issues)) |
 | `escalations` | the issues and PRs in `agent:needs-operator` (under both its names) or `agent:needs-supervisor` |
-| `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force |
+| `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force, and `held_prs` (#1166), the PRs in full hold (`agent:merge-hold`, not parked), counted against neither limit ([Open PR limits](guide.md#open-pr-limits)) |
 | `next` | the next actions, `{kind, number, reason}`, as `devloop status` lists them |
 | `diagnostics` | what could not be read without failing the command, `{code, message}` |
 | `pin` | the state of the pin (#998): `behind`, `failed` and `held`, below |

@@ -661,6 +661,23 @@ class SaturationTests(Base):
         self.assertEqual(queuenotice.capacity_held(busy, self.cfg), {7: 'max-open-prs'})
         self.assertEqual(queuenotice.saturation(busy, self.cfg), {})
 
+    def test_the_prs_in_full_hold_hold_no_slot(self):
+        # #1166: PRs in agent:merge-hold take no slot of max_open_prs, as in the plan: the ready
+        # issue starts, and is neither held by the limit nor a saturation.
+        snap = Snapshot(prs=[planned_pr(n, issue=50 + n, labels=('agent:review',
+                                                                   'agent:merge-hold'))
+                             for n in (30, 31, 32)],
+                        ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertTrue([a for a in plan(snap, self.cfg) if a.number == 7])
+        self.assertFalse(any(queuenotice.stuck(p, self.cfg) for p in snap.prs))
+        self.assertEqual(queuenotice.capacity_held(snap, self.cfg), {})
+        self.assertEqual(queuenotice.saturation(snap, self.cfg), {})
+        # Released and back past the limit with a fourth PR: the issue waits for them, and
+        # they move on (a review), so no block either.
+        snap.prs = [planned_pr(n, issue=50 + n) for n in (30, 31, 32, 33)]
+        self.assertEqual(queuenotice.capacity_held(snap, self.cfg), {7: 'max-open-prs'})
+        self.assertEqual(queuenotice.saturation(snap, self.cfg), {})
+
     def test_a_ci_only_queued_is_no_movement(self):
         # Three PRs whose CI only waits in the queue of GitHub Actions hold the slots.
         snap = Snapshot(prs=[ci_pending(n, 'queued') for n in (20, 21, 22)],

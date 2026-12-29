@@ -1296,10 +1296,12 @@ def dependency_cycles(edges):
 
 
 def pr_counts_line(snapshot, cfg):
-    """The two counters, as the tick log and ``status`` show them."""
-    working, held = pr_counts(snapshot, cfg)
+    """The counters, as the tick log and ``status`` show them: the two limits, and the PRs in
+    full hold, counted apart (#1166)."""
+    working, parked_prs, held = pr_counts(snapshot, cfg)
     return (f'open PRs: {working}/{cfg.max_open_prs} in progress (max_open_prs), '
-            f'{held}/{cfg.max_parked_prs} parked (max_parked_prs)')
+            f'{parked_prs}/{cfg.max_parked_prs} parked (max_parked_prs), '
+            f'{held} in full hold ({cfg.labels.merge_hold})')
 
 
 def pr_rounds(pr, cfg, reviews=None):

@@ -65,7 +65,7 @@ from pathlib import Path
 
 from .i18n import Catalog
 from .notify import ACTIVATION, MAILBOX, REOPENING, RESOLUTION, Notice, tell
-from .planning import parked, pr_counts
+from .planning import full_hold, parked, pr_counts
 
 STATE_FILE = 'queue-notices.json'
 QUEUE_STOPPED = 'queue-stopped'
@@ -480,8 +480,9 @@ def capacity_held(snapshot, cfg):
     capacity limit does not let start (#1156, as ``planning.plan`` applies them), as ``{number:
     limit}``: ``MAX_PARKED`` once ``max_parked_prs`` PRs are parked, but for a ``priority:high``
     issue, which starts past it (#274); ``MAX_OPEN`` when no slot of ``max_open_prs`` is free.
-    Not those that a free slot only defers to a later tick: one of them starts."""
-    working, held = pr_counts(snapshot, cfg)
+    Not those that a free slot only defers to a later tick: one of them starts. The PRs in full
+    hold take neither limit, as in the plan (#1166)."""
+    working, held, _ = pr_counts(snapshot, cfg)
     slots = cfg.max_open_prs - working
     parked_full = held >= cfg.max_parked_prs
     with_pr = {pr.issue for pr in snapshot.prs}
@@ -521,10 +522,11 @@ def ci_block(pr):
 
 
 def stuck(pr, cfg):
-    """Whether ``pr``, one devloop works on (not ``parked``), does not move on (#1156): a label
-    holds it (``hold_labels``) or it waits on a CI cause (``ci_block``); never once its
-    escalation resumes because its CI runs again (``PullRequest.ci_resumed``)."""
-    if parked(pr, cfg) or getattr(pr, 'ci_resumed', ''):
+    """Whether ``pr``, one devloop works on (neither ``parked`` nor in ``full_hold``, which take
+    no slot of ``max_open_prs``, #1166), does not move on (#1156): a label holds it
+    (``hold_labels``) or it waits on a CI cause (``ci_block``); never once its escalation
+    resumes because its CI runs again (``PullRequest.ci_resumed``)."""
+    if parked(pr, cfg) or full_hold(pr, cfg) or getattr(pr, 'ci_resumed', ''):
         return False
     return bool(hold_labels(pr.labels, cfg) or ci_block(pr))
 
@@ -552,7 +554,7 @@ def saturation(snapshot, cfg, kept=()):
     held = capacity_held(snapshot, cfg)
     parked_prs = [pr for pr in snapshot.prs if parked(pr, cfg)]
     stuck_prs = [pr for pr in snapshot.prs if stuck(pr, cfg)]
-    working = len(snapshot.prs) - len(parked_prs)
+    working = pr_counts(snapshot, cfg)[0]
     holders = {MAX_PARKED: parked_prs, MAX_OPEN: stuck_prs}
     counts = {MAX_PARKED: (len(parked_prs), cfg.max_parked_prs),
               MAX_OPEN: (working, cfg.max_open_prs)}
