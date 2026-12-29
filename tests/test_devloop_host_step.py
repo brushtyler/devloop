@@ -966,6 +966,71 @@ class ProjectTablesTests(unittest.TestCase):
         warn(['tests'])
         self.assertEqual(len(self.comments), 3)
 
+    def without_tests(self, **keys):
+        """The raw configuration of devloop's own project without ``[tests]``, with ``keys``."""
+        data = devloop_project.by_role()
+        data.pop('tests')
+        data.update(keys)
+        return data
+
+    def test_the_requested_tests_come_before_the_fallbacks(self):
+        # #1172: the modes asked for, which the warning tells apart from the effective ones.
+        changed = self.without_tests(local_tests='changed', ci_rerun_unrelated=True)
+        self.assertEqual(config.requested_tests(changed), ('changed', True))
+        cfg = config.parse_config(changed)
+        # The fallbacks stay those of ADR 0006, R5: the warning changes none of them.
+        self.assertEqual((cfg.local_tests, cfg.ci_rerun_unrelated), ('full', False))
+        full = self.without_tests(local_tests='full', ci_rerun_unrelated=False)
+        self.assertEqual(config.requested_tests(full), ('full', False))
+        default = self.without_tests()
+        default.pop('local_tests', None)
+        default.pop('ci_rerun_unrelated', None)
+        self.assertEqual(config.requested_tests(default),
+                         (config.Config.local_tests, config.Config.ci_rerun_unrelated))
+
+    def test_the_full_suite_already_in_use_is_not_degraded(self):
+        # #1172: a project with local_tests = "full" and no [tests] loses no local test.
+        warn = cli.project_tables_warning(ALERT_ISSUE, self.tmp, self.gh, out=self.logs.append,
+                                          language='Italian')
+        warn(['tests'], ('full', False))
+        self.assertIn('config: this copy reads [tests] from the project file, and the '
+                      'configuration has none: devloop runs without them; add them to the '
+                      'project file', self.logs)
+        self.assertIn('config: without [tests] the local tests do not change: local_tests = '
+                      '"full" runs the whole test_cmd, which needs no selection', self.logs)
+        self.assertIn('config: without [tests] ci_log_format the summary of the CI has no '
+                      'suite lines; ci_rerun_unrelated is already off', self.logs)
+        self.assertFalse(any('degraded' in line or 'falls back' in line for line in self.logs),
+                         self.logs)
+        (_, body), = self.comments
+        self.assertIn('- senza `[tests]` i test locali non cambiano: `local_tests = "full"` '
+                      'esegue tutto il `test_cmd`', body)
+        self.assertIn('`ci_rerun_unrelated` è già spento.', body)
+        self.assertNotIn('degradat', body)
+
+    def test_the_fallback_from_changed_to_full_is_named(self):
+        # #1172: local_tests = "changed" without a selection runs as "full", and the CI logs
+        # are no longer read for an unrelated failure.
+        warn = cli.project_tables_warning(ALERT_ISSUE, self.tmp, self.gh, out=self.logs.append)
+        warn(['prompts', 'tests'], ('changed', True))
+        self.assertIn('config: without [prompts] the prompts lack the data of the project: '
+                      'degraded', self.logs)
+        self.assertIn('config: without [tests] selection local_tests = "changed" falls back to '
+                      '"full": the local tests run the whole test_cmd, no test is lost, only '
+                      'time', self.logs)
+        self.assertIn('config: without [tests] selection and ci_log_format ci_rerun_unrelated '
+                      'is off: a failure of the CI is never re-run without a round, and the '
+                      'summary of the CI has no suite lines', self.logs)
+        (_, body), = self.comments
+        self.assertIn('- without `[tests] selection` `local_tests = "changed"` falls back to '
+                      '`"full"`', body)
+        self.assertIn('- without `[tests] selection` and `ci_log_format` `ci_rerun_unrelated` '
+                      'is off', body)
+        # Without the modes, as before: only that the selection is degraded.
+        self.logs.clear()
+        warn(['tests'])
+        self.assertIn('config: without [tests] the selection of the tests is degraded', self.logs)
+
     def test_without_an_alert_issue_or_with_a_failing_comment_it_logs(self):
         cli.project_tables_warning(0, self.tmp, self.gh, out=self.logs.append)(['tests'])
         self.assertEqual(self.comments, [])
@@ -985,9 +1050,11 @@ class ProjectTablesTests(unittest.TestCase):
             ['tests'])
         self.assertEqual(len(self.comments), 1)
 
-    def start(self, *argv):
+    def start(self, *argv, tests=None):
         dispatcher = SimpleNamespace(tick=mock.Mock(return_value=[]), ws=mock.Mock(),
                                      config_missing=['prompts', 'tests'], gh=self.gh)
+        if tests is not None:
+            dispatcher.config_tests = tests
         cfg = SimpleNamespace(run=config.RunPolicy(alert_issue=ALERT_ISSUE), language='English')
         with mock.patch.object(cli, 'build', return_value=(cfg, self.tmp, dispatcher)), \
                 mock.patch.object(cli, 'log', self.logs.append), \
@@ -1008,6 +1075,14 @@ class ProjectTablesTests(unittest.TestCase):
         self.start('tick')
         self.assertEqual(len(self.comments), 1)
 
+    def test_the_start_tells_the_tests_in_use(self):
+        # #1172: the start passes the modes of the configuration it was built with.
+        self.start('tick', tests=('full', True))
+        self.assertTrue(any('local_tests = "full" runs the whole test_cmd' in line
+                            for line in self.logs), self.logs)
+        self.assertTrue(any('ci_rerun_unrelated is off' in line for line in self.logs),
+                        self.logs)
+
     def test_a_dry_run_writes_nothing(self):
         # The smoke test of a pin runs `tick --dry-run`: no alert from it.
         self.start('tick', '--dry-run')
@@ -1024,11 +1099,16 @@ class ProjectTablesTests(unittest.TestCase):
                          + '\n', encoding='utf-8')
         cfg = config.load_config(None, local, project)
         seen = []
+        modes = []
         reloader = config.Reloader(cfg, None, local, project, log=self.logs.append,
-                                   notice=lambda data: seen.append(
-                                       config.missing_project_tables(data)))
+                                   notice=lambda data: (seen.append(
+                                       config.missing_project_tables(data)),
+                                       modes.append(config.requested_tests(data))))
         reloader.refresh()
         self.assertEqual(seen, [['prompts', 'tests']])
+        # #1172: the modes asked for come with each reload, before the fallbacks.
+        self.assertEqual(modes, [('full', True)])
+        self.assertEqual((cfg.local_tests, cfg.ci_rerun_unrelated), ('full', False))
         reloader.refresh()  # unchanged: not loaded again
         self.assertEqual(len(seen), 1)
         project.write_text('test_cmd = "python3 -m unittest"\n\n[tests]\n'

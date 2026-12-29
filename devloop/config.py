@@ -3704,6 +3704,15 @@ def missing_project_tables(data):
             if name in PROJECT_FACTS and name not in data]
 
 
+def requested_tests(data):
+    """The test modes the raw configuration ``data`` asks for, before the fallbacks without
+    ``[tests]`` (ADR 0006, R5, ``parse_config``): ``(local_tests, ci_rerun_unrelated)``, the
+    defaults of ``Config`` for a key it lacks. The warning of the missing ``[tests]`` tells
+    with them what changes, and what does not (#1172)."""
+    return (data.get('local_tests', Config.local_tests),
+            data.get('ci_rerun_unrelated', Config.ci_rerun_unrelated) is True)
+
+
 def _check_project(table, schema, overlay, where=''):
     """Refuse a key the project file cannot have, naming it: a key of the overlay (``overlay``
     is the overlay's schema at this level, or None) is told apart from an unknown one."""
