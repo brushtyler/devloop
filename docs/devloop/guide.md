@@ -3678,7 +3678,10 @@ so the phone is never a channel of commands.
   `PROJECT`). With `Restart=on-failure` systemd puts the
   service in the failed state only when it stops restarting it: the exit code 4 of a stopped
   loop, or the limit of its restarts. A start refused at each restart is told by devloop itself,
-  above.
+  above. The stop of the loop and the failed state that follows it are the same episode, the
+  execution of `devloop run` (#1175): one urgent notice, `run-stopped:-:<episode>`, and the
+  failed state on its own (`service-failed:-:<episode>`) only when the notice of the stop did
+  not go or the execution ended otherwise ([reference](reference.md#notify)).
 - **The roles.** Supervisor and coordinator send a notice for what the first table sends to
   Telegram with `sudo -u <devloop user> <launcher> notify --key <role>:<topic> "<message>"`: one
   bot, whose token only devloop's user reads, and the interval and the deduplication of devloop

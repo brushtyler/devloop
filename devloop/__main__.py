@@ -17,7 +17,8 @@ from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
                measures, notify, pin, quota, redact, report, rest, runloop, sharednotice,
-               statusjson, stopextend, testcost, token, tracking, unavailability, waits, watch)
+               statusjson, stopextend, stopnotice, testcost, token, tracking, unavailability,
+               waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
 from .agents import (TEST_COMMANDS, AgentRunner, agent_modes, checked_commands, command_checks,
@@ -1496,6 +1497,7 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
     the daily summary is published at the end of a tick, at most every ``[report] interval``
     minutes; a failure is logged and does not fail the tick. After a signal, ``stopextend.StopExtender`` asks the
     service for more time to stop while the runner's turns are within their limits (#978).
+    The execution is a new episode of the notices of a stop (#1175, ``stopnotice.begin``).
     Returns the exit code."""
     trust = watch.Trust.from_config(cfg)
     if getattr(dispatcher, 'queue_notices', None) is not None:
@@ -1563,7 +1565,8 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
                         alert=alert, alert_issue=issue, idle_timeout=timeout,
                         workers=workers, language=cfg.language,
                         notify=getattr(dispatcher, 'notifier', None), producer=producer,
-                        rest=getattr(dispatcher, 'rest', None), extender=extender).run()
+                        rest=getattr(dispatcher, 'rest', None), extender=extender,
+                        episode=stopnotice.begin(state, log=log)).run()
 
 
 def main(argv=None):
@@ -1751,8 +1754,12 @@ def notify_refused(args, reason):
     """The notice of a ``devloop run`` that did not start, or stopped, with ``reason``, its
     message (#593): with the ``[notify]`` of the overlay alone, read again, so that a
     configuration that does not load, the most common cause, still has its channel. Once per
-    interval of ``[notify]``: a service restarted every minute does not repeat it."""
+    interval of ``[notify]``: a service restarted every minute does not repeat it. The refused
+    start is a new execution (#1175, ``stopnotice.begin``): a failed state of the service that
+    follows is not the stop of the loop before it."""
     notifier, language = notify.from_overlay(args.local_config, log=log)
+    if args.command == 'run':
+        stopnotice.begin(notifier.state_dir, clock=notifier.clock, log=log)
     reason = ' '.join(str(reason).split())
     notifier.notify(notify.TEXTS.texts(language)('refused', command=args.command,
                                                  reason=reason[:1000]),
@@ -1765,8 +1772,9 @@ def run_notify(parser, args):
     0 when sent, not sent again within the interval or without a channel (a line in the log);
     1 when the send failed. ``--test`` sends a test notice whatever the interval, and exits
     with 1 also without a channel; ``--service-failed PROJECT`` is the notice of the unit of a
-    service in the failed state (``ops/host/devloop-failed@.service``), ``--sentinel-failed
-    PROJECT`` that of the sentinel of the roles at rest (#684,
+    service in the failed state (``ops/host/devloop-failed@.service``), under the key of the
+    episode of the execution of devloop run (#1175, ``stopnotice.failed_notice``),
+    ``--sentinel-failed PROJECT`` that of the sentinel of the roles at rest (#684,
     ``ops/host/devloop-role-sentinel-failed@.service``). ``--require-channel`` (#1050) exits with
     1 also without a channel: the notice of the watchdog of the roles, which the devloop command
     of the host then writes in ``to-operator/`` as the watchdog. ``--condition`` (#1120,
@@ -1811,15 +1819,19 @@ def run_notify(parser, args):
             log('notify: no channel is configured ([notify] of the overlay): nothing to test')
             return 1
         return 0 if notifier.notify(t('test'), key='test', force=True) == notify.SENT else 1
+    notice = None
     if args.service_failed is not None:
         message = t('service_failed', project=args.service_failed)
-        key = args.key or f'service-failed:{args.service_failed}'
+        # The episode of the execution of devloop run, and the key of its stop when the loop
+        # told it (#1175, ``stopnotice``).
+        key, notice = ((args.key, None) if args.key
+                       else stopnotice.failed_notice(notifier.state_dir))
     elif args.sentinel_failed is not None:
         message = t('sentinel_failed', project=args.sentinel_failed)
         key = args.key or f'sentinel-failed:{args.sentinel_failed}'
     else:
         message, key = args.message, args.key
-    outcome = notifier.notify(message, key=key)
+    outcome = notifier.notify(message, key=key, notice=notice)
     return 1 if outcome == notify.FAILED or (args.require_channel and outcome == notify.OFF) else 0
 
 

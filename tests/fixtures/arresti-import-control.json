@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "consumer": "brushtyler/devloop-control",
+  "revision": "4ca254fe85e95b99eaad8b96dfeab5502373da23",
+  "placeholder_host": "host-1",
+  "repository": "o/progetto",
+  "scenarios": [
+    {
+      "name": "legacy_both_free_ordinary",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n",
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: service-failed\nsubject: not available\nepisode: episode-a\nnotice: service-failed:progetto\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          null,
+          null
+        ],
+        "created_issues": 2,
+        "created_comments": 0,
+        "already_published": 0,
+        "urgent_issues": 0,
+        "confirmed": 2
+      }
+    },
+    {
+      "name": "canonical_service_only_urgent",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: service-failed\nsubject: not available\nepisode: episode-a\nnotice: service-failed:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          "urgent"
+        ],
+        "created_issues": 1,
+        "created_comments": 0,
+        "already_published": 0,
+        "urgent_issues": 1,
+        "confirmed": 1
+      }
+    },
+    {
+      "name": "same_episode_key_groups",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n",
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: service-failed\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          "urgent",
+          "urgent"
+        ],
+        "created_issues": 1,
+        "created_comments": 1,
+        "already_published": 0,
+        "urgent_issues": 1,
+        "confirmed": 2
+      }
+    },
+    {
+      "name": "same_correlation_different_notice_keeps_separate",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\ncorrelation: progetto/episode-a\n\nAvviso sintetico di arresto.\n",
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: service-failed\nsubject: not available\nepisode: episode-a\nnotice: service-failed:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\ncorrelation: progetto/episode-a\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          "urgent",
+          "urgent"
+        ],
+        "created_issues": 2,
+        "created_comments": 0,
+        "already_published": 0,
+        "urgent_issues": 2,
+        "confirmed": 2
+      }
+    },
+    {
+      "name": "same_condition_new_episode_keeps_separate",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n",
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-b\nnotice: run-stopped:-:episode-b\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          "urgent",
+          "urgent"
+        ],
+        "created_issues": 2,
+        "created_comments": 0,
+        "already_published": 0,
+        "urgent_issues": 2,
+        "confirmed": 2
+      }
+    },
+    {
+      "name": "same_delivery_deduplicates",
+      "messages": [
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\ndelivery: stop.a.1\n\nAvviso sintetico di arresto.\n",
+        "Da: devloop (devloop notify), progetto progetto (o/progetto)\n\ndevloop-notice: 1\nevent: activation\nclass: urgent\nproject: o/progetto\ncondition: run-stopped\nsubject: not available\nepisode: episode-a\nnotice: run-stopped:-:episode-a\nstopped: not available\nsince: not available\nunblock-action: not available\nunblock-by: not available\nself-unblock: not available\ndelivery: stop.a.1\n\nAvviso sintetico di arresto.\n"
+      ],
+      "expected": {
+        "parsed_classes": [
+          "urgent",
+          "urgent"
+        ],
+        "created_issues": 1,
+        "created_comments": 0,
+        "already_published": 1,
+        "urgent_issues": 1,
+        "confirmed": 2
+      }
+    }
+  ]
+}
