@@ -3352,7 +3352,8 @@ approval of the diff (`verdict: "approve"`) separate from automatic merge author
   with every directive of the merge checked again on that head. The prompts ask the reviewers
   and the readiness check not to record it as `merge_reserved`, and to record a reservation
   when a text is ambiguous. A `/devloop release` never lifts a reservation: when one holds, or
-  the sources cannot be read, the release notice says so and lists it, and the lines of the
+  the sources cannot be read, the release notice says so and lists it, read as the merge reads
+  it (a reservation kept only by the current receipt of the head included), and the lines of the
   operator merge notice say that a release does not lift it. A reservation already recorded
   stays until the operator decides.
 - **Prompts and redaction:** `devloop/prompts/preflight.md` and `devloop/prompts/review.md`

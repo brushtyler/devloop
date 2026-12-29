@@ -4,6 +4,7 @@ import dataclasses
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from devloop import dispatch_preflight, markdown, mergereserve, receipt, redact, review, schema
@@ -989,6 +990,42 @@ class ConditionalHoldTests(unittest.TestCase):
         self.assertNotIn('merge', [a.kind for a in d.tick()])
         self.assertEqual(self.gh.merged, [])
         self.assertIn('agent:needs-operator', self.gh.labels[100])
+
+    def test_the_release_lists_a_reservation_kept_only_by_the_current_receipt(self):
+        """The receipt of the promotion on the head binds the reservation of the issue: once the
+        issue text no longer says it, the release still lists the one the receipt keeps, as the
+        merge does (``_merge_reservations`` with the thread)."""
+        d = self.make(ReserveGH(issue_body="Il merge di questa PR è riservato all'operatore."))
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.hold_until_the_test(d)
+        self.gh.labels[100].discard('agent:needs-operator')
+        self.new_head(d)
+        receipt = [r for _, r in self.gh.pr_receipts()
+                   if r.get('state') == 'current' and r.get('head') == SHA2]
+        self.assertTrue(receipt and receipt[-1].get('merge_reservations'))
+        self.gh._issue_body = 'Do the thing.'
+        notice = self.release(d)
+        self.assertIn('Il rilascio toglie soltanto il blocco', notice)
+        self.assertIn("**Riserva esplicita di merge all'operatore**", notice)
+        self.assertIn("testo dell'issue (`issue #7`)", notice)
+        self.assertNotIn('merge', [a.kind for a in d.tick()])
+        self.assertEqual(self.gh.merged, [])
+
+    def test_an_unreadable_thread_at_the_release_is_said(self):
+        """When the thread with the receipts cannot be read, the release still lifts the hold
+        and says that the reservation cannot be verified, as for the other sources."""
+        d = self.make(ReserveGH())
+        self.hold_until_the_test(d)
+        self.new_head(d)
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop release collaudo superato')
+        pr = d.snapshot().prs[0]
+        self.assertEqual(pr.hold['event'], 'release')
+        with mock.patch.object(self.gh, 'pr_comments',
+                               side_effect=GitHubError('comments unavailable')):
+            d._do_hold(pr)
+        self.assertNotIn(HOLD_LABEL, self.gh.labels[100])
+        notice = ' '.join(self.gh.comments[-1][1].split())
+        self.assertIn("Riserva esplicita di merge all'operatore non verificabile", notice)
 
     def test_an_unverifiable_reservation_at_the_release_is_said(self):
         d = self.make(ReserveGH())

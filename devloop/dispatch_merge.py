@@ -1864,8 +1864,15 @@ class MergeMixin:
             text = t('release_text', by=command['by'], ready=lb.ready_to_merge,
                      reason=f': {reason}' if reason else '.')
             # A release lifts the hold, never an explicit merge reservation (#1185): the notice
-            # says which one stays, or that it cannot be verified now.
-            reservations = self._merge_reservations(pr)
+            # says which one stays, or that it cannot be verified now. With the thread, as the
+            # merge reads them: a reservation kept only by the current receipt counts too.
+            try:
+                thread = self._pr_thread(pr.number)
+            except GitHubError as exc:
+                self.log(f'  PR #{pr.number}: thread unreadable at the release: {exc}')
+                reservations = None
+            else:
+                reservations = self._merge_reservations(pr, thread=thread)
             if reservations != []:
                 text += '\n\n' + '\n'.join([
                     t('release_reserved', label=lb.merge_hold), '',
