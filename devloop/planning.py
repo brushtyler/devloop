@@ -125,6 +125,9 @@ MERGE_LANE = frozenset({'merge', 'delegated_merge'})
 # The turns ``agent:merge-hold`` stops besides the merge (#877): no new review nor fix of a held
 # PR starts, a ``/devloop fix`` included, until the hold is released.
 HELD_TURNS = frozenset({'review', 'fix'})
+# The ``scope`` of the hold record of a ``/devloop hold-merge`` (#1165): the same
+# ``agent:merge-hold`` holds the merge, but not the turns of ``HELD_TURNS``.
+MERGE_ONLY = 'merge'
 # Priority labels of ready issues (#146) and their rank: the lower, the earlier an issue starts.
 PRIORITY_LABELS = {'priority:high': 'high', 'priority:normal': 'normal', 'priority:low': 'low'}
 PRIORITY_RANK = {'high': 0, 'normal': 1, 'low': 2}
@@ -218,6 +221,9 @@ class PullRequest:
     merge_status: str = None
     hold: dict = None
     merge_mode: str = None
+    # The scope of the latest hold record of the dispatcher, when it records a hold (#1165):
+    # ``MERGE_ONLY`` after a ``/devloop hold-merge``, '' otherwise, as for a label added by hand.
+    hold_scope: str = ''
     # Fixes asked with ``FIX_COMMAND`` and not run yet (#195), oldest first, as
     # ``{comment, by, request}``: one fix of the current head answers all of them.
     fix_requests: list = field(default_factory=list)
@@ -1027,7 +1033,9 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
     # turns of the PR. A turn already running ends and its outcome is recorded; the rest of the
     # plan of the PR (hold and release, closures, syncs, CI rounds, verdicts already recorded)
     # goes on, and once the hold is released the review or the fix starts from where it stood.
-    merge_held = {pr.number for pr in snapshot.prs if lb.merge_hold in pr.labels}
+    # A hold of ``/devloop hold-merge`` (#1165, ``MERGE_ONLY``) holds the merge only.
+    merge_held = {pr.number for pr in snapshot.prs
+                  if lb.merge_hold in pr.labels and pr.hold_scope != MERGE_ONLY}
     actions[first_pr_action:] = [a for a in actions[first_pr_action:]
                                  if not (a.kind in HELD_TURNS and a.number in merge_held)]
     # The conclave on a block (#141): one action per call still due, each taking a slot of

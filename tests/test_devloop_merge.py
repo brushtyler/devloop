@@ -11,10 +11,10 @@ from unittest import mock
 import devloop.__main__ as devloop_main
 from devloop import apps, config, markdown, review, token
 from devloop.config import MergePolicy
-from devloop.dispatch_supervision import merge_command
+from devloop.dispatch_supervision import HOLD_MERGE_COMMAND, merge_command
 from devloop.dispatcher import Dispatcher, ensure_labels
 from devloop.github import GitHub
-from devloop.planning import Action, Snapshot, plan
+from devloop.planning import MERGE_ONLY, Action, Snapshot, plan
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, IMPL_NAME, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
@@ -99,6 +99,9 @@ class Identities:
 
     def github(self, actor, permissions=None):
         return self.gh
+
+    def git_auth(self, actor, permissions):
+        return None  # the pushes of a fix, with the ambient login
 
 
 WORKFLOWS = {'.github/workflows/test.yml': 'on: [push, pull_request]\n'}
@@ -1054,6 +1057,223 @@ class HoldStopsTurnsTests(Case):
         self.assertEqual(self.kinds([state]), [])
         state.labels.discard(HOLD)
         self.assertEqual(self.kinds([state]), [('review', 100)])
+
+
+class HoldMergeOnlyTests(Case):
+    """#1165: ``/devloop hold-merge <reason>`` holds only the merge. It adds the same
+    ``agent:merge-hold``, so every check of the merge, the automatic and the delegated one,
+    holds it as it holds a ``/devloop hold``; its ``hold`` record has ``scope`` ``merge``, so
+    the reviews, the fixes and the CI of the PR go on, unlike the hold of #877."""
+
+    def kinds(self, prs, cfg=AUTO):
+        return [(a.kind, a.number) for a in plan(Snapshot(prs, [], []), cfg)]
+
+    def step(self, d):
+        """One tick, as ``plan`` and the actions see it: the kinds of the actions run."""
+        snap = d.snapshot()
+        actions = plan(snap, AUTO)
+        prs = {p.number: p for p in snap.prs}
+        for action in actions:
+            getattr(d, f'_do_{action.kind}')(prs[action.number])
+        return [a.kind for a in actions]
+
+    def held(self, labels, scope=MERGE_ONLY, **kwargs):
+        p = pr(labels=labels, **kwargs)
+        p.hold_scope = scope
+        return p
+
+    def test_the_command(self):
+        self.assertEqual(merge_command('/devloop hold-merge confronto visivo'),
+                         ('hold-merge', 'confronto visivo'))
+        self.assertEqual(merge_command(header() + '\n/devloop hold-merge motivo\naltro'),
+                         ('hold-merge', 'motivo'))
+        self.assertEqual(merge_command('/devloop hold-merge'), ('hold-merge', None))
+        self.assertIsNone(merge_command('/devloop hold-merger x'))
+        self.assertEqual(HOLD_MERGE_COMMAND, '/devloop hold-merge')
+
+    def test_the_record_of_the_scope(self):
+        hold = {'event': 'hold', 'by': 'b', 'reason': 'r'}
+        self.assertTrue(markdown.read_marker(markdown.marker('hold', hold), 'hold'))
+        self.assertTrue(markdown.read_marker(
+            markdown.marker('hold', dict(hold, scope='merge')), 'hold'))
+        for record in (dict(hold, scope='all'), dict(hold, scope=''),
+                       dict(hold, event='release', scope='merge')):
+            with self.subTest(record=record):
+                self.assertIsNone(markdown.read_marker(markdown.marker('hold', record), 'hold'))
+
+    def test_a_merge_only_hold_stops_the_merge_and_not_the_turns(self):
+        asked = norm(raw_review('request_changes', [finding()]))
+        for p, kind in ((self.held(['agent:review', HOLD]), 'review'),
+                        (self.held(['agent:changes', HOLD], reviews=[asked]), 'fix')):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.kinds([p]), [(kind, 100)])
+                # The hold of #877 keeps its meaning: the same label without the scope.
+                p.hold_scope = ''
+                self.assertEqual(self.kinds([p]), [])
+        # A /devloop fix runs too.
+        requested = self.held(['agent:review', HOLD])
+        requested.fix_requests = [{'comment': 1, 'by': 'brushtyler', 'request': 'x'}]
+        self.assertEqual(self.kinds([requested]), [('fix', 100)])
+        # A ready PR approved on its current head, even a new one, is not merged.
+        for head in (SHA1, SHA2):
+            with self.subTest(head=head):
+                ready = self.held([READY, HOLD], reviews=[norm(raw_review(), head=head)],
+                                  head=head)
+                ready.mergeable, ready.merge_status, ready.merge_mode = ('MERGEABLE', 'CLEAN',
+                                                                         'auto')
+                self.assertEqual(self.kinds([ready]), [])
+                ready.labels.discard(HOLD)
+                self.assertEqual(self.kinds([ready]), [('merge', 100)])
+
+    def test_hold_merge_through_the_ticks_with_its_precedence(self):
+        for state, kind in (('agent:review', 'review'), ('agent:changes', 'fix')):
+            with self.subTest(state=state):
+                gh = MergeGH()
+                if state == 'agent:changes':
+                    gh.thread[0]['body'] = markdown.render_review(
+                        norm(raw_review('request_changes', [finding()])), header(REV_NAME))
+                else:
+                    gh.thread.clear()
+                gh.labels[100] = {state}
+                d = self.make(AUTO, gh)
+                command = gh.say(SUPERVISOR_LOGIN,
+                                 header() + '/devloop hold-merge confronto visivo')
+                self.assertEqual(d.tick(),
+                                 [Action('hold', 100, f'hold-merge by {SUPERVISOR_LOGIN}')])
+                self.assertEqual(gh.labels[100], {state, HOLD})
+                # The diary of the PR: the record and its notice.
+                self.assertEqual(records(gh, 'hold')[-1],
+                                 {'event': 'hold', 'by': SUPERVISOR_LOGIN, 'scope': 'merge',
+                                  'reason': 'confronto visivo', 'head': SHA1,
+                                  'comment': command})
+                notice = gh.comments[-1][1]
+                self.assertIn('## Merge trattenuto, il lavoro prosegue', notice)
+                self.assertIn('ha trattenuto soltanto il merge: confronto visivo', notice)
+                self.assertIn('`/devloop hold <reason>` trattiene anche quelle', notice)
+                # The work goes on, also after a restart of the dispatcher.
+                self.assertEqual(self.kinds(d.snapshot().prs), [(kind, 100)])
+                restarted = self.make(AUTO, gh)
+                self.assertEqual(restarted.snapshot().prs[0].hold_scope, MERGE_ONLY)
+                self.assertEqual(self.kinds(restarted.snapshot().prs), [(kind, 100)])
+                # The latest command wins: a /devloop hold stops the turns too...
+                gh.say('brushtyler', '/devloop hold aspetto la #182')
+                self.assertEqual([a.kind for a in restarted.tick()], ['hold'])
+                self.assertEqual(gh.labels[100], {state, HOLD})
+                self.assertEqual(self.kinds(restarted.snapshot().prs), [])
+                # ...and a later /devloop hold-merge lets them go on again.
+                gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge di nuovo')
+                self.assertEqual([a.kind for a in restarted.tick()], ['hold'])
+                self.assertEqual(self.kinds(restarted.snapshot().prs), [(kind, 100)])
+                # /devloop release removes the label, whatever the scope.
+                gh.say(SUPERVISOR_LOGIN, header() + '/devloop release')
+                self.assertEqual(restarted.tick(),
+                                 [Action('hold', 100, f'release by {SUPERVISOR_LOGIN}')])
+                self.assertEqual(gh.labels[100], {state})
+                self.assertEqual(restarted.snapshot().prs[0].hold_scope, '')
+
+    def test_a_label_added_by_hand_is_a_full_hold(self):
+        """Without a record, or after a release, ``agent:merge-hold`` stops the turns (#877)."""
+        gh = MergeGH()
+        gh.thread.clear()
+        gh.labels[100] = {'agent:review', HOLD}
+        d = self.make(AUTO, gh)
+        self.assertEqual(d.snapshot().prs[0].hold_scope, '')
+        self.assertEqual(self.kinds(d.snapshot().prs), [])
+        gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge confronto')
+        d.tick()
+        gh.say(SUPERVISOR_LOGIN, header() + '/devloop release')
+        d.tick()
+        gh.labels[100].add(HOLD)
+        self.assertEqual(self.kinds(d.snapshot().prs), [])
+
+    def test_the_ready_pr_is_not_merged_after_restarts_and_until_the_release(self):
+        d = self.make(AUTO)
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge confronto visivo')
+        self.assertEqual([a.kind for a in d.tick()], ['hold'])
+        self.assertEqual(d.tick(), [])
+        restarted = self.make(AUTO, self.gh)
+        self.assertEqual(restarted.tick(), [])
+        # The merge itself reads the labels again and stops.
+        restarted._do_merge(restarted.snapshot().prs[0])
+        self.assert_not_merged()
+        self.assertTrue(any('not merged: labels changed' in line for line in self.logs))
+        self.gh.say('brushtyler', '/devloop release')
+        self.assertEqual([a.kind for a in restarted.tick()], ['hold'])
+        self.assertEqual(restarted.tick(), [Action('merge', 100, 'merge mode auto')])
+        self.assertEqual(self.gh.merged, [(100, SHA1)])
+
+    def test_a_hold_merge_written_after_the_snapshot_stops_the_merge(self):
+        d = self.make(AUTO)
+        p = d.snapshot().prs[0]
+        self.assertEqual(plan(Snapshot([p], [], []), AUTO), [Action('merge', 100, 'merge mode auto')])
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge aspetta')
+        d._do_merge(p)
+        self.assert_not_merged()
+        self.assertIn('  not merged: a hold or release command waits to be applied', self.logs)
+
+    def test_the_same_authors_and_modes_as_the_hold(self):
+        for login in ('stranger', 'codex-agent[bot]'):
+            with self.subTest(login=login):
+                d = self.make(AUTO)
+                self.gh.say(login, header() + '/devloop hold-merge fermo il merge')
+                self.assertEqual(d.tick(), [Action('merge', 100, 'merge mode auto')])
+                self.assertEqual(records(self.gh, 'hold'), [])
+                self.assertTrue(any('ignored `/devloop hold-merge`' in line
+                                    and 'neither the supervisor' in line for line in self.logs))
+        d = self.make(STRICT)
+        self.gh.say('brushtyler', '/devloop hold-merge fermo il merge')
+        self.assertEqual(d.tick(), [MERGE])
+        self.assertTrue(any('ignored `/devloop hold-merge`' in line and 'not "auto"' in line
+                            for line in self.logs))
+
+    def test_a_hold_merge_without_a_reason_is_answered_with_its_form(self):
+        d = self.make(AUTO)
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge')
+        self.assertEqual([a.kind for a in d.tick()], ['command_malformed', 'merge'])
+        self.assertTrue(any('malformed, expected `/devloop hold-merge <reason>`' in line
+                            for line in self.logs))
+        (answer,) = [body for _, body in self.gh.comments if 'command-malformed' in body]
+        self.assertIn('`/devloop hold-merge <reason>`', answer)
+
+    def test_the_fix_of_a_ci_gap_runs_while_the_merge_waits_for_the_visual_check(self):
+        """The flow of the issue, with synthetic data: a ready PR held for the visual check, a
+        CI that then fails, its fix, the review of the fix and its approval, a restart; no merge
+        until the release, then the merge of the new head. With a ``/devloop hold`` the fix
+        would wait for the release instead (#877)."""
+        gh = MergeGH()
+        runner = FakeRunner(fixed(), raw_review())
+        ws = FakeWS()
+        self.logs = []
+
+        def dispatcher():
+            return Dispatcher(AUTO, gh, ws, runner, log=self.logs.append,
+                              identities=Identities(gh))
+        self.gh, d = gh, dispatcher()
+        gh.say(SUPERVISOR_LOGIN, header() + '/devloop hold-merge confronto visivo SEC-01')
+        self.assertEqual(self.step(d), ['hold'])
+        self.assertEqual(self.step(d), [])
+        # The CI finds a gap: the approved head goes back to its round, and the fix runs.
+        gh.ci = 'fail'
+        self.assertEqual(self.step(d), ['ci_failed'])
+        self.assertEqual(gh.labels[100], {'agent:changes', HOLD})
+        self.assertEqual(self.step(d), ['fix'])
+        self.assertEqual(gh.labels[100], {'agent:review', HOLD})
+        # The fix is pushed and its CI passes: the review of the new head runs and approves.
+        gh.head, gh.ci = ws._head, 'pass'
+        self.assertNotEqual(gh.head, SHA1)
+        self.assertEqual(self.step(d), ['findings'])
+        self.assertEqual(self.step(d), ['review'])
+        self.assertEqual(gh.labels[100], {READY, HOLD})
+        self.assertEqual(len(runner.calls), 2)
+        # Ready, approved on the current head, CI green: still not merged, also after a restart.
+        self.assertEqual(self.step(d), [])
+        d = dispatcher()
+        self.assertEqual(self.step(d), [])
+        self.assertEqual(gh.merged, [])
+        gh.say('brushtyler', '/devloop release')
+        self.assertEqual(self.step(d), ['hold'])
+        self.assertEqual(self.step(d), ['merge'])
+        self.assertEqual(gh.merged, [(100, gh.head)])
 
 
 if __name__ == '__main__':

@@ -71,6 +71,7 @@ Keep the existing error message when the project file is missing.
 | `/devloop grant-round <reason>` | Grants one extra review round to a PR at the round limit ([Commands on escalations](docs/devloop/guide.md#commands-on-escalations-to-the-operator)) |
 | `/devloop accept-defaults` / `/devloop decide <decisions>` | Resolves readiness-check gaps and returns the issue to the queue ([Commands on escalations](docs/devloop/guide.md#commands-on-escalations-to-the-operator)) |
 | `/devloop hold <reason>` / `/devloop release` | Holds or releases automatic merge, and the PR's new reviews and fixes, in `auto` mode ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
+| `/devloop hold-merge <reason>` | Holds only the merge, automatic and delegated, while the PR's reviews, fixes and CI go on, in `auto` mode; `/devloop release` releases it ([Holding a merge](docs/devloop/guide.md#holding-a-merge)) |
 
 Full command rules, merge modes, and role delegations live in the [operator guide](docs/devloop/guide.md) and the [reference](docs/devloop/reference.md).
 
