@@ -5994,10 +5994,25 @@ At the start of `tick` and `run`, and at each reload of `run`, devloop checks th
 project file that change its behaviour (`[prompts]`, `[tests]`): when the running copy reads one
 of them and neither the project file nor the overlay sets it, the log says `config: this copy
 reads [prompts], [tests] from the project file, and the configuration has none: devloop runs
-without them, degraded; add them to the project file`, and the dispatcher comments once on
-`[run].alert_issue` for each set of missing tables (recorded in
-`.devloop/project-tables-alerted.json`, forgotten once none is missing). The copy still
-starts.
+without them; add them to the project file`, followed by one line for each effect, and the
+dispatcher comments once on `[run].alert_issue` for each set of missing tables, with the same
+effects (recorded in `.devloop/project-tables-alerted.json`, forgotten once none is missing).
+The copy still starts. The effects tell what is degraded from what is not (#1172):
+
+- without `[prompts]`, the prompts lack the data of the project;
+- without `[tests]`, with `local_tests = "full"` (or `"none"`) the local tests do not change,
+  since they need no selection; with `local_tests = "changed"` the line says that it falls back
+  to `"full"`: the whole `test_cmd` runs, no test is lost, only time;
+- without `[tests]`, for the CI logs: with `ci_rerun_unrelated = true` it says that the rerun is
+  off, so a failure of the CI always takes a round, and that the summary of the CI has no suite
+  lines; with it already off, only the summary.
+
+The modes named are those the configuration asks for: the fallbacks, and the thresholds and
+checks of the merge, are the same as without the warning. At a reload of `run` these effects
+are those of the next start: `local_tests`, `ci_rerun_unrelated` and `[tests]` change only
+after a restart. When the modes in use differ from them (for example `[tests]` removed while
+`local_tests = "changed"` runs with its selection), one more line says that the effects apply
+only after a restart and names the values still in use until then.
 
 devloop may import only the Python standard library, itself and the `core` package, and a test
 enforces this (`tests/test_devloop_boundary.py`). [ADR 0001](../adr/0001-prodotto-unico-fasi-su-tracker.md) kept
