@@ -65,6 +65,16 @@ qualified modules (`python3 -m unittest tests.test_devloop tests.test_devloop_bo
 `tests/test_test_imports.py` fails when a file of `tests/` has a `# noqa` for E402, or adds to
 `sys.path` outside those two files (#960).
 
+### The processes a test stops
+
+A test that checks that a timeout, an abort or a cancellation stopped a process, or a whole
+process group, uses `wait_gone` and `wait_group_gone` of `tests/helpers/processes.py`, not
+`os.kill(pid, 0)`. Signal 0 still finds a zombie, a process that has ended but is not reaped
+yet. In the turn unit of the local tests, the PID 1 of the namespace is `scripts/run-tests.py`,
+and it does not reap the orphans, so the zombie stays until the runner ends (#1186). The helpers
+count a zombie as ended, and fail on a process that is still running.
+`tests/test_test_processes.py` reproduces that PID 1 with a child subreaper, without a unit.
+
 ### The tests of `ops/`
 
 The tests of `ops/` are split by topic into modules `tests/test_ops_*.py`, each under 3 minutes
