@@ -68,10 +68,11 @@ def _wait(test, still, kill, message, seconds):
     deadline = time.monotonic() + seconds
     while still():
         if time.monotonic() >= deadline:
+            # The failure stands even when the kill fails: the process outlived the deadline.
             try:
                 kill()
-            except (ProcessLookupError, PermissionError):
-                pass
+            except (ProcessLookupError, PermissionError) as error:
+                message = f'{message} (kill: {error})'
             test.fail(message)
         time.sleep(0.1)
 

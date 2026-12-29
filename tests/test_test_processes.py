@@ -6,7 +6,6 @@ runner ends, and ``os.kill(pid, 0)`` still finds it. The driver below reproduces
 unit: a child subreaper (``PR_SET_CHILD_SUBREAPER``) gets the orphans of its descendants as a PID
 1 does, and does not reap them while the test looks at them."""
 
-import ctypes
 import os
 import signal
 import subprocess
@@ -45,15 +44,6 @@ DRIVER = '\n'.join([
 ORPHAN = 'sleep 60 & echo $! > {pid}; exec sleep 60'
 
 
-def subreaper_available():
-    if not sys.platform.startswith('linux'):
-        return False
-    try:
-        return hasattr(ctypes.CDLL(None), 'prctl')
-    except OSError:
-        return False
-
-
 def state(pid):
     """The state of ``pid`` in /proc, '' without an entry."""
     try:
@@ -66,9 +56,9 @@ def parent(pid):
     return int((Path('/proc') / str(pid) / 'stat').read_text().rpartition(')')[2].split()[1])
 
 
-@unittest.skipUnless(subreaper_available(), 'needs Linux and prctl')
 class SubreaperTests(unittest.TestCase):
-    """The behaviour of the parallel runner as the PID 1 of the turn unit, without a unit."""
+    """The behaviour of the parallel runner as the PID 1 of the turn unit, without a unit. No
+    skip: devloop runs only on Linux (README), and a driver without prctl fails its assert."""
 
     def drive(self, mode, command):
         """Start the driver on ``command`` (``{pid}``: the file for the pid), wait until it has
