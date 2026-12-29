@@ -550,16 +550,21 @@ def _inherited_lock(lock_path, var=LOCK_FD, mode='w'):
     return open(fd, mode)
 
 
+class LockHeld(SystemExit):
+    """The exit of a command refused because another dispatcher holds the lock of its
+    state_dir: the execution of devloop run is that one, not this (#1175, ``notify_refused``)."""
+
+
 @contextmanager
 def single_instance(lock_path):
     """Hold ``lock_path`` while the block runs; the open file is yielded, so that a restart from
-    a new pinned copy can pass it on."""
+    a new pinned copy can pass it on. ``LockHeld`` when another dispatcher holds it."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with _inherited_lock(lock_path) or open(lock_path, 'w') as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            sys.exit('devloop: another dispatcher is running (lock held)')
+            raise LockHeld('devloop: another dispatcher is running (lock held)') from None
         yield fh
 
 
@@ -1742,7 +1747,7 @@ def main(argv=None):
             return _command(parser, args, argv, command, timeout)
         except SystemExit as exc:
             if isinstance(exc.code, str):
-                notify_refused(args, exc.code)
+                notify_refused(args, exc.code, new_execution=not isinstance(exc, LockHeld))
             raise
         except Exception as exc:
             notify_refused(args, f'unexpected error {type(exc).__name__}')
@@ -1750,15 +1755,17 @@ def main(argv=None):
     return _command(parser, args, argv, command, timeout)
 
 
-def notify_refused(args, reason):
+def notify_refused(args, reason, new_execution=True):
     """The notice of a ``devloop run`` that did not start, or stopped, with ``reason``, its
     message (#593): with the ``[notify]`` of the overlay alone, read again, so that a
     configuration that does not load, the most common cause, still has its channel. Once per
     interval of ``[notify]``: a service restarted every minute does not repeat it. The refused
     start is a new execution (#1175, ``stopnotice.begin``): a failed state of the service that
-    follows is not the stop of the loop before it."""
+    follows is not the stop of the loop before it. Not with ``new_execution`` False, a start
+    refused because another dispatcher holds the lock: the record stays that of its execution,
+    which may be telling its stop."""
     notifier, language = notify.from_overlay(args.local_config, log=log)
-    if args.command == 'run':
+    if args.command == 'run' and new_execution:
         stopnotice.begin(notifier.state_dir, clock=notifier.clock, log=log)
     reason = ' '.join(str(reason).split())
     notifier.notify(notify.TEXTS.texts(language)('refused', command=args.command,

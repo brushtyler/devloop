@@ -448,9 +448,12 @@ operator`, as before. `--condition` takes a message and neither `--key` nor `--r
 **The episode of a stop** (#1175, `stopnotice`). The loop stopped by three failed ticks and the
 `OnFailure=` unit of its service tell the same stop, both urgent, under keys with the form of the
 identity, so that the reader of the mailbox keeps their class. The episode is the execution of
-`devloop run`: the seconds of the epoch of its start, recorded in `run-episode.json` of the
-state_dir when the loop starts or a start is refused, never the time of a send; a restart is a
-new execution, so a new stop has a new key. The loop tells its stop under
+`devloop run`: `<seconds>-<token>`, the seconds of the epoch of its start and a random token
+(two executions that begin in the same second have distinct episodes), recorded in
+`run-episode.json` of the state_dir when the loop starts or a start is refused, never the time
+of a send; a start refused because another dispatcher holds the lock of the state_dir leaves
+the record of that execution as it is. A restart is a new execution, so a new stop has a new
+key. The loop tells its stop under
 `run-stopped:-:<episode>` and records it, with whether its notice went. `devloop notify
 --service-failed` reads that record: after a stop told, it sends under the same key, with the
 condition `service-failed`, so within the interval nothing more (one notice) and after it the

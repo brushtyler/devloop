@@ -146,7 +146,9 @@ class StopNoticeTests(unittest.TestCase):
 
     def test_the_two_sources_of_one_stop_are_one_urgent_notice(self):
         episode = self.stop()
-        self.assertEqual(episode, str(int(START)))
+        # The seconds of the start of the execution and its random token.
+        self.assertRegex(episode, rf'\A{int(START)}-[0-9a-f]{{8}}\Z')
+        self.assertTrue(notify.PART.fullmatch(episode))
         self.assertEqual(self.failed(), 0)
         key = f'run-stopped:-:{episode}'
         # The failed state attests the stop told: within the interval nothing more.
@@ -212,10 +214,54 @@ class StopNoticeTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(['--local-config', str(self.overlay), 'run'])
         self.assertEqual(self.failed(), 0)
-        refused = str(int(self.clock.now))
+        refused = self.record()['episode']
+        self.assertRegex(refused, rf'\A{int(self.clock.now)}-')
         self.assertNotEqual(refused, episode)
         self.assertEqual(self.notices()[-1],
                          ('service-failed', f'service-failed:-:{refused}', 'urgent'))
+
+    def record(self):
+        return json.loads((self.state / stopnotice.RUN_FILE).read_text(encoding='utf-8'))
+
+    def test_two_executions_in_the_same_second_have_their_own_keys(self):
+        # A crash, then a restart within the same second of the clock.
+        self.clock.now = START + 0.1
+        first = stopnotice.begin(self.state, clock=self.clock, log=self.lines.append)
+        self.assertEqual(self.failed(), 0)
+        self.clock.now = START + 0.9
+        second = self.stop()
+        self.assertEqual(self.failed(), 0)
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.notices(),
+                         [('service-failed', f'service-failed:-:{first}', 'urgent'),
+                          ('run-stopped', f'run-stopped:-:{second}', 'urgent')])
+        self.assertEqual(self.read()['urgent_issues'], 2)
+        # Two stops of the same second, both told.
+        self.assertNotEqual(self.stop(), second)
+        self.assertEqual(self.read()['urgent_issues'], 3)
+
+    def test_a_start_refused_by_the_lock_keeps_the_execution_that_holds_it(self):
+        # The dispatcher has told its stop and still holds the lock (the producer closes): a
+        # second devloop run is refused, then the unit of OnFailure= tells the failed state.
+        episode = self.stop()
+        record = self.record()
+        lock = self.state / 'dispatcher.lock'
+        with open(lock, 'w') as held:
+            cli.fcntl.flock(held, cli.fcntl.LOCK_EX | cli.fcntl.LOCK_NB)
+            with mock.patch.object(cli, 'build', return_value=(object(), self.state, object())), \
+                    mock.patch.object(cli, 'check_git_version'), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(cli.LockHeld) as caught:
+                cli.main(['--local-config', str(self.overlay), 'run'])
+        self.assertIn('lock held', caught.exception.code)
+        self.assertEqual(self.record(), record)
+        self.clock.now += 901
+        self.assertEqual(self.failed(), 0)
+        key = f'run-stopped:-:{episode}'
+        conditions = [(condition, notice) for condition, notice, _ in self.notices()]
+        self.assertEqual([c for c in conditions if c[0] != 'run-refused'],
+                         [('run-stopped', key), ('service-failed', key)])
+        self.assertEqual(self.read()['urgent_issues'], 1)
 
     def test_the_envelope_has_the_lines_of_the_consumer(self):
         self.stop()

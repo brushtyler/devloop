@@ -8,9 +8,11 @@ keys follow the identity of ``notify.Notice`` (``<condition>:-:<episode>``), whi
 the mailbox needs to keep the class of an envelope.
 
 The episode is the execution of ``devloop run``: ``begin`` records it in ``RUN_FILE`` of the
-state_dir when the loop starts (the seconds of the epoch of its start), or when a start is
-refused; never the time of a send. After a restart of the operator the loop is a new execution,
-so a new stop has a new key. At the stop, ``tell_stopped`` sends the notice under
+state_dir when the loop starts, or when a start is refused (not when it is refused because
+another dispatcher holds the lock: the record stays that of its execution); never the time of a
+send. Its value is ``<seconds>-<token>``: the seconds of the epoch of its start and a random
+token, so that two executions that begin in the same second have distinct episodes. After a
+restart of the operator the loop is a new execution, so a new stop has a new key. At the stop, ``tell_stopped`` sends the notice under
 ``run-stopped:-:<episode>`` and records the stop, and whether its notice went.
 
 ``failed_notice`` gives the notice of the failed state from that record:
@@ -28,6 +30,7 @@ A record that cannot be written is a line in the log: the notices go all the sam
 """
 
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -63,20 +66,26 @@ def _read(state_dir):
     return record
 
 
+def new_episode(now):
+    """The episode of an execution that begins at ``now`` (seconds of the epoch): its seconds
+    and a random token, distinct for two executions of the same second (#1175)."""
+    return f'{int(now)}-{secrets.token_hex(4)}'
+
+
 def begin(state_dir, clock=time.time, log=print):
     """Record a new execution of ``devloop run`` in ``state_dir`` (None: nothing recorded) and
     return its episode."""
-    episode = str(int(clock()))
+    episode = new_episode(clock())
     _save(state_dir, {'episode': episode, 'stopped': False, 'told': False}, log)
     return episode
 
 
 def tell_stopped(notifier, message, episode=None, clock=time.time, log=print):
     """Send ``message``, the notice of the loop stopped, under ``run-stopped:-:<episode>``
-    (``episode`` None: one from now), then record the stop and whether its notice went. Returns
+    (``episode`` None: a new one from now), then record the stop and whether its notice went. Returns
     the outcome of the notifier."""
     now = clock()
-    episode = episode or str(int(now))
+    episode = episode or new_episode(now)
     notice = Notice(condition=RUN_STOPPED, episode=episode, since=now, unblocks_itself=False)
     outcome = notifier.notify(message, notice=notice)
     _save(getattr(notifier, 'state_dir', None),
