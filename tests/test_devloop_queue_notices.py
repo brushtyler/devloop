@@ -23,7 +23,7 @@ from unittest import mock
 import test_devloop_prerequisites as prerequisites
 import test_devloop_supervisor_authorization as auth_tests
 from devloop import __main__ as main
-from devloop import config, notify, queuenotice, runloop, sharednotice
+from devloop import config, events, notify, queuenotice, runloop, sharednotice
 from devloop.config import ConfigError, NotifyPolicy
 from devloop.planning import Snapshot, plan
 from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
@@ -521,6 +521,21 @@ def ci_blocked(number, cause='ci_artifact_quota', label='agent:needs-supervisor'
     return found
 
 
+def ci_pending(number, *states, status=False):
+    """A PR in agent:review whose CI is pending, its checks as ``check_details`` reads them:
+    one check run per state of ``states`` (``queued``, ``in_progress``, …), and a commit status
+    ``pending`` with ``status``."""
+    found = planned_pr(number, issue=60 + number, checks='pending')
+    found.check_details = [{'name': f'job {i}', 'bucket': 'pending', 'conclusion': state,
+                            'run_id': 9, 'link': '', 'duration_s': None}
+                           for i, state in enumerate(states)]
+    if status:
+        found.check_details.append({'name': 'external', 'bucket': 'pending',
+                                    'conclusion': 'pending', 'run_id': None, 'link': '',
+                                    'duration_s': None})
+    return found
+
+
 class SaturationTests(Base):
     """#1156: admitted work that would start or move on without a common block of capacity or
     of CI, impeded by it for ``queue_stopped_minutes``: one urgent notice per block, in the
@@ -645,6 +660,113 @@ class SaturationTests(Base):
                         ready_issues=[planned_ready(7)], working_issues=[])
         self.assertEqual(queuenotice.capacity_held(busy, self.cfg), {7: 'max-open-prs'})
         self.assertEqual(queuenotice.saturation(busy, self.cfg), {})
+
+    def test_a_ci_only_queued_is_no_movement(self):
+        # Three PRs whose CI only waits in the queue of GitHub Actions hold the slots.
+        snap = Snapshot(prs=[ci_pending(n, 'queued') for n in (20, 21, 22)],
+                        ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertFalse([a for a in plan(snap, self.cfg) if a.number == 7])
+        found = queuenotice.saturation(snap, self.cfg)
+        self.assertEqual(list(found), ['ci-queued'])
+        self.assertEqual((found['ci-queued']['issues'], found['ci-queued']['prs']),
+                         ([7], [20, 21, 22]))
+        self.tick(snap)
+        self.tick(snap, after=HOUR)
+        self.tick(snap, after=HOUR)
+        ((event, key, text, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', self.key('ci-queued')))
+        self.assertIn('only waits in the queue of GitHub Actions', notice.stopped)
+        self.assertIn('the runners', notice.action)
+        self.assertIn('Cause (verified)', text)
+        # A CI that runs, a check of it in progress, or a commit status pending, which may be
+        # running, is no such block.
+        for running in (ci_pending(22, 'queued', 'in_progress'), ci_pending(22, 'in_progress'),
+                        ci_pending(22, 'queued', status=True), planned_pr(22, checks='pending')):
+            with self.subTest(checks=running.check_details):
+                self.assertFalse(queuenotice.ci_queued(running))
+        moving = Snapshot(prs=[ci_pending(n, 'in_progress') for n in (20, 21, 22)],
+                          ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertEqual(queuenotice.saturation(moving, self.cfg), {})
+
+    def test_a_pr_whose_escalation_resumes_no_longer_holds_its_cause(self):
+        # The CI of the head runs again: the PR resumes at this tick (``ci_resumed``).
+        resumed = ci_blocked(20)
+        resumed.ci_block, resumed.ci_resumed = '', 'pending'
+        snap = Snapshot(prs=[resumed], ready_issues=[planned_ready(8)], working_issues=[])
+        cfg = dataclasses.replace(self.cfg, max_open_prs=1)
+        self.assertFalse(queuenotice.stuck(resumed, cfg))
+        self.assertEqual(queuenotice.saturation(snap, cfg), {})
+        # Without it, the issue is impeded by the cause of the escalation.
+        snap.prs = [ci_blocked(20)]
+        self.assertEqual(list(queuenotice.saturation(snap, cfg)), ['ci-artifact-quota'])
+
+    def test_the_block_lasts_while_one_pr_stays_on_its_cause(self):
+        two = Snapshot(prs=[ci_blocked(20), ci_blocked(21)], ready_issues=[], working_issues=[])
+        restarted = planned_pr(21, issue=81, checks='pending')
+        one = Snapshot(prs=[ci_blocked(20), restarted], ready_issues=[], working_issues=[])
+        # Before the activation: one of the two restarts, the count goes on.
+        self.tick(two)
+        self.tick(one, after=HOUR)
+        self.tick(one, after=HOUR)
+        ((event, key, _, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', self.key('ci-artifact-quota')))
+        self.assertEqual(notice.since, DAY)
+        # After the activation: two again, then one: the same episode, no reentry.
+        self.tick(two, after=HOUR)
+        self.tick(one, after=HOUR)
+        self.assertEqual(len(self.notifier.sent), 1)
+        self.assertEqual(self.notices.opened(queuenotice.QUEUE_SATURATED)[0],
+                         f'ci-artifact-quota.{int(DAY)}')
+        # The last one restarts too: the reentry.
+        free = Snapshot(prs=[restarted], ready_issues=[], working_issues=[])
+        self.tick(free, after=60)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation', 'resolution'])
+        self.assertIsNone(self.notices.opened(queuenotice.QUEUE_SATURATED))
+        # A single PR on the cause from the start stays its own escalation.
+        alone = Snapshot(prs=[ci_blocked(20)], ready_issues=[], working_issues=[])
+        self.tick(alone, after=60)
+        self.tick(alone, after=3 * HOUR)
+        self.assertEqual(len(self.notifier.sent), 2)
+
+    def test_an_event_not_written_is_written_again_at_the_next_tick(self):
+        stream = events.Stream(self.state)
+        producer = events.Producer(None, stream, log=self.lines.append)
+        self.notices.publish = producer.publish
+        snap = self.stopped()
+        self.tick(snap)
+        real = stream._append
+        calls = []
+
+        def once(lines):  # the write of the opening fails once
+            calls.append(lines)
+            if len(calls) == 1:
+                raise OSError('full')
+            return real(lines)
+        with mock.patch.object(stream, '_append', side_effect=once):
+            self.tick(snap, after=2 * HOUR)
+            self.assertFalse(stream.current.exists())
+            self.tick(snap, after=HOUR)
+            self.tick(snap, after=HOUR)
+        # One notice in the mailbox, its line in the stream once, at the tick after the failure.
+        self.assertEqual([e for e, _ in self.saturated()], ['activation'])
+        self.assertEqual(len(calls), 2)
+        written = stream.current.read_text().splitlines()
+        self.assertEqual(len(written), 1)
+        self.assertIn(f'{self.key("max-parked-prs")} (activation) urgent', written[0])
+        self.assertTrue(any('events of the stream not written' in line for line in self.lines),
+                        self.lines)
+        # In their order: the resolution after its opening, both kept across a restart.
+        with mock.patch.object(stream, '_append', side_effect=OSError('full')):
+            self.tick(self.stopped(issues=()), after=60)
+        self.notices = self.fresh()
+        self.notices.publish = producer.publish
+        self.tick(self.stopped(issues=()), after=60)
+        written = stream.current.read_text().splitlines()
+        self.assertEqual(len(written), 2)
+        self.assertIn(f'{self.key("max-parked-prs")} (resolution)', written[1])
+        self.tick(self.stopped(issues=()), after=60)
+        self.assertEqual(len(stream.current.read_text().splitlines()), 2)
+        self.assertEqual(len(self.notifier.sent), 2)
 
     def test_a_partial_turnover_leaves_the_rest_stopped(self):
         self.tick(self.stopped(issues=(7, 8)))

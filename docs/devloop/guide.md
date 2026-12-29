@@ -3743,7 +3743,7 @@ in the log of the loop alone, and without `[notify]` too.
 | **The stopped queue** (`queue-stopped`) | ready issues that nothing blocks (admitted; without `blocked_labels`, `agent:needs-operator`, `agent:needs-supervisor` or `agent:working`, an open prerequisite, a dependency cycle or a merged PR) and no turn nor PR in progress (no action planned or running, no issue being worked on, no open PR) | **2 hours**, `queue_stopped_minutes` (default `120`) | not known: the notice names the ready issues and asks to find the cause (`devloop status`, the log of the loop) |
 | **The cap of the authorizations of the supervisor** (`authorization-cap`) | an issue the supervisor opened and authorized refused because its authorizations of the UTC day reached `[delegations] max_authorizations_per_day` ([above](#authorization-by-the-supervisor)) | **once per UTC day** and project, `authorization_cap_notices_per_day` (default `1`), however many issues are refused | yes, at midnight UTC; before it, `agent:ready` of a trusted user on the refused issue, or the operator raises the cap |
 | **The blocked backlog** (`queue-blocked`, #1127) | no turn in progress (no action planned or running, no issue being worked on but the implementations that wait, no PR but those on hold) and no ready issue that may start, while admitted work waits blocked: ready issues held by a label, an open prerequisite, a dependency cycle or a merged PR; implementations in `agent:working` that wait for their prerequisites or for the base branch, or that a label holds; issues in `agent:needs-operator` or `agent:needs-supervisor`; PRs in `agent:needs-operator`, `agent:needs-supervisor` or `agent:merge-hold`, or ready for a merge devloop does not do. Not an empty queue, not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes` (the default accepted on #1127); **at most once per UTC day for the same block** | not known: the notice names the blocked work, each item with its reason, for the supervisor to split out the independent work or unblock it |
-| **The saturation of the queue** (`queue-saturated`, #1156), **urgent** | admitted work that would start or move on without a common block is impeded by it: ready issues that `max_parked_prs` does not let start (a `priority:high` issue, which starts past it, is not impeded), or that `max_open_prs` does not let start while PRs that do not move on (in `agent:needs-supervisor` or `agent:merge-hold`, or waiting on a CI cause) hold its slots; and PRs that wait on the same CI cause of their `ci_infrastructure` escalation, such as the artifact quota of #1146. A PR whose CI runs, or waits in the queue of GitHub Actions, is neither impeded nor movement; a single PR that waits, alone, is its own escalation. Not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes`; **at most once per UTC day for the same cause** | not known: the notice gives the start, the work impeded, the cause (verified, or to verify), the first next authorized action and who takes it, and when it ends |
+| **The saturation of the queue** (`queue-saturated`, #1156), **urgent** | admitted work that would start or move on without a common block is impeded by it: ready issues that `max_parked_prs` does not let start (a `priority:high` issue, which starts past it, is not impeded), or that `max_open_prs` does not let start while PRs that do not move on (in `agent:needs-supervisor` or `agent:merge-hold`, or waiting on a CI cause) hold its slots; and PRs that wait on the same CI cause of their `ci_infrastructure` escalation, such as the artifact quota of #1146, or whose CI only waits in the queue of GitHub Actions, no check of it running. A PR whose CI runs, or whose escalation resumes because its CI runs again, is neither impeded nor movement; a single PR that waits, alone, is its own escalation, but a block begun with more lasts while one stays. Not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes`; **at most once per UTC day for the same cause** | not known: the notice gives the start, the work impeded, the cause (verified, or to verify), the first next authorized action and who takes it, and when it ends |
 
 - **Episodes.** A condition is told once per episode: the activation, then nothing while the
   state does not change (its age alone never repeats the notice), then the **resolution**, a
@@ -3773,18 +3773,26 @@ in the log of the loop alone, and without `[notify]` too.
 - **The saturation of the queue** (the decision of the supervisor on #1156, on the request of
   the operator) is a block per project and **cause**: `max-parked-prs`, `max-open-prs`, or the CI
   cause of the escalations, `ci-artifact-quota` and `ci-infrastructure` verified, `ci-unverified`
-  (a log missing, #1055) kept apart as a cause to verify. The ready issues a limit holds count
+  (a log missing, #1055) kept apart as a cause to verify, and `ci-queued`, a CI of the head whose
+  checks only wait in the queue of GitHub Actions (`queued`, `waiting`, `requested`; none
+  `in_progress`, nor a commit status `pending`, which may be running), read from the checks of
+  the head. A PR whose `ci_infrastructure` escalation resumes because its CI runs again (the
+  `ci-resume` of #879) no longer counts on its cause. The ready issues a limit holds count
   under the CI cause when every PR that holds the limit waits on that same cause, else under
-  the limit. Each cause has its own episode, `queue-saturated:-:<cause>.<since>`: while work stays
-  impeded by it the work may change (a PR merged, an issue started, another ready), and the
-  episode and its start stay the same: a single start or restart is no end. It ends, with its
+  the limit. A block begins with a ready issue impeded, or with at least two PRs on the cause;
+  once begun, before its notice or after, it lasts while any work stays impeded by the same
+  cause, a single PR too. Each cause has its own episode, `queue-saturated:-:<cause>.<since>`:
+  while work stays impeded by it the work may change (a PR merged, an issue started, another
+  ready), and the episode and its start stay the same: a single start or restart is no end. It ends, with its
   resolution, when no work is impeded by it any more, when the limit no longer stops it, or with
   the pause or the maintenance. A cause told, or open, on a UTC day is not told again that day:
   its reopening is a new episode with a line in the log alone, and an episode open at midnight
   is not repeated. A block the saturation tells is not told as the blocked backlog too. The
   activation and the resolution told are also lines of the [stream of the
   events](reference.md#the-stream-of-the-events), with the same key and the next action, which
-  wake the supervisor. devloop changes no limit, review, CI, label nor decision: the independent
+  wake the supervisor; a line that cannot be written stays in the state, with those after it,
+  and is written again at the next ticks in its order, without a second notice in the mailbox.
+  devloop changes no limit, review, CI, label nor decision: the independent
   work and the remedy of the cause enter the queue by the policy in force (a `priority:high`
   issue starts past `max_parked_prs`, #274).
 - **The state** is `queue-notices.json` in the state_dir, so that a restart of the dispatcher

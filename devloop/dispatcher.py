@@ -2868,12 +2868,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                          anchor={'kind': 'notice', 'record': pending['escalation']},
                          trace_only=not pending['resume'])
                     if pending else self._supervisor_view(number, comments, operator))
-            if (view is None and is_pr and number in heads
-                    and self._ci_resumable(heads[number], comments, operator) is not None):
+            resumed = (self._ci_resumable(heads[number], comments, operator)
+                       if view is None and is_pr and number in heads else None)
+            if resumed is not None:
                 # Without a command, a ci_infrastructure escalation whose CI runs again (#879):
-                # the PR resumes by itself (``_ci_resume``).
+                # the PR resumes by itself (``_ci_resume``), and waits no longer on the cause
+                # of its escalation (#1156).
                 view = {'command': CI_RESUME, 'reason': '', 'by': 'devloop', 'comment': None,
                         'step': 'review', 'anchor': {'kind': 'notice', 'record': {}}}
+                held[number].ci_block, held[number].ci_resumed = '', resumed[1]
             if view is not None:
                 found.append(dict(view, number=number, pr=is_pr))
         # A command whose escalation to the operator lost its labels by hand (#915).

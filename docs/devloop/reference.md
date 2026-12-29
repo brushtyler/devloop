@@ -405,7 +405,7 @@ class, never with its text, which may hold the URL and so the token. The keys de
 (#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
 `authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127), the episode being the time it began,
 and `queue-saturated:-:<cause>.<since>` (#1156, the only urgent one, the cause `max-parked-prs`,
-`max-open-prs`, `ci-artifact-quota`, `ci-infrastructure` or `ci-unverified`), their state in
+`max-open-prs`, `ci-artifact-quota`, `ci-infrastructure`, `ci-unverified` or `ci-queued`), their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
 `operator-escalation:<issue-N|pr-N>:<since>` and `host-step-pending:pr-<N>:<at>`, whose
 episodes are in `operator-waits.json` of the state_dir, and in the mailbox only (#1097) the
@@ -519,7 +519,8 @@ cannot write it. No key configures it. Besides the reads, the ticks of the same 
 opening and the end of each [saturation of the queue](guide.md#the-notices-of-the-queue)
 (#1156), with the key of its urgent notice: `queue-saturated:-:<cause>.<since> (activation)
 urgent since …; next: …` and `… (resolution): …`; one writer at a time, so the numbers stay in
-order, and these lines do not wake the loop itself.
+order, and these lines do not wake the loop itself. One that cannot be written stays in
+`queue-notices.json`, with those after it, and is written again at the next ticks, in its order.
 
 | File | Content |
 |---|---|

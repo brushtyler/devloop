@@ -35,10 +35,11 @@ dispatcher, told with ``devloop notify`` and the envelope of the mailbox (``noti
   (``URGENT``): admitted work that would start or move on without a common block, impeded by it
   (``saturation``): ready issues that ``max_parked_prs``, or ``max_open_prs`` held by PRs that
   do not move on, do not let start, and the PRs that wait on the same CI cause of their
-  escalation (the artifact quota of #1146). A PR in progress, its CI running or queued, is
-  neither impeded nor movement, and a single start or restart does not end the block of the
-  others. Each block is identified by the project and its cause (``CAUSES``: the limit, or the
-  verified CI cause, a log missing kept apart as a cause to verify), with its own episode after
+  escalation (the artifact quota of #1146) or on a CI only in the queue of GitHub Actions. A PR
+  whose CI runs is neither impeded nor movement, and a single start or restart does not end the
+  block of the others: begun, it lasts while any work stays impeded by its cause. Each block is
+  identified by the project and its cause (``CAUSES``: the limit, or the verified CI cause, a
+  log missing kept apart as a cause to verify), with its own episode after
   ``queue_stopped_minutes``, counted as the stopped queue; at most one notice per UTC day for
   the same cause, and its activation and resolution are also lines of the stream of the events
   (``publish``), which wakes the supervisor. The pause and the maintenance end it.
@@ -81,7 +82,14 @@ MAX_PARKED = 'max-parked-prs'
 MAX_OPEN = 'max-open-prs'
 CI_CAUSES = {'ci_artifact_quota': 'ci-artifact-quota', 'ci_infrastructure': 'ci-infrastructure',
              'ci_log_missing': 'ci-unverified'}
-CAUSES = (MAX_PARKED, MAX_OPEN, *CI_CAUSES.values())
+# A CI of the head that only waits in the queue of GitHub Actions, no check of it running
+# (``ci_queued``): no movement, a cause of its own, read from the checks (#1156).
+CI_QUEUED = 'ci-queued'
+CAUSES = (MAX_PARKED, MAX_OPEN, *CI_CAUSES.values(), CI_QUEUED)
+# The states of a check run that waits to start (``github.normalize_checks`` keeps the status of
+# a check run not completed as its ``conclusion``): not ``in_progress``, nor the ``pending`` of a
+# commit status, which may be running.
+QUEUED = frozenset({'queued', 'waiting', 'requested'})
 UNVERIFIED = frozenset({'ci-unverified'})
 # The only backend of ``[notify]`` the notices are sent on (#1051: no external channel).
 CHANNEL = MAILBOX
@@ -177,6 +185,8 @@ TEXTS = Catalog(
                                     'of the upload after the steps ran)'),
         'cause_ci-infrastructure': 'a CI that did not run for the infrastructure',
         'cause_ci-unverified': 'a CI failure whose log is missing',
+        'cause_ci-queued': ('a CI that only waits in the queue of GitHub Actions, no check of '
+                            'it running'),
         'action_max-parked-prs': ('merge or close the parked PRs, or answer their escalations '
                                   '(`devloop status`)'),
         'action_max-open-prs': ('answer the escalations of the PRs that hold the slots, or hand '
@@ -188,11 +198,15 @@ TEXTS = Catalog(
                                      'retry` on the PRs'),
         'action_ci-unverified': ('read the logs of the failed jobs to verify the cause, then '
                                  '`/devloop fix` with the log or `/devloop retry`'),
+        'action_ci-queued': ('verify why the runs of GitHub Actions of the heads do not start '
+                             '(the runners, the concurrency, the minutes of the account) and '
+                             'remove the cause'),
         'actor_max-parked-prs': 'the operator',
         'actor_max-open-prs': 'the supervisor, or the operator for a decision reserved to them',
         'actor_ci-artifact-quota': 'the operator',
         'actor_ci-infrastructure': 'the operator',
         'actor_ci-unverified': 'the supervisor',
+        'actor_ci-queued': 'the operator',
         'exit_capacity': ('no admitted work waits for the limit any more, or the limit no longer '
                           'stops it; a single start is not the end'),
         'exit_ci': ('no PR waits on that cause any more (its CI runs again) and no admitted '
@@ -283,6 +297,8 @@ TEXTS = Catalog(
                                     '(il rifiuto del caricamento dopo i passi eseguiti)'),
         'cause_ci-infrastructure': 'una CI non eseguita per l\'infrastruttura',
         'cause_ci-unverified': 'un fallimento della CI senza il log',
+        'cause_ci-queued': ('una CI soltanto in coda in GitHub Actions, senza nessun controllo '
+                            'in esecuzione'),
         'action_max-parked-prs': ('fondere o chiudere le PR parcheggiate, o rispondere alle loro '
                                   'escalation (`devloop status`)'),
         'action_max-open-prs': ('rispondere alle escalation delle PR che tengono gli slot, o '
@@ -294,11 +310,15 @@ TEXTS = Catalog(
                                      'retry` sulle PR'),
         'action_ci-unverified': ('leggere i log dei job falliti per verificare la causa, poi '
                                  '`/devloop fix` con il log o `/devloop retry`'),
+        'action_ci-queued': ('verificare perché le esecuzioni di GitHub Actions delle head non '
+                             'partono (i runner, la concorrenza, i minuti dell\'account) e '
+                             'togliere la causa'),
         'actor_max-parked-prs': 'l\'operatore',
         'actor_max-open-prs': 'il supervisore, o l\'operatore per una decisione a lui riservata',
         'actor_ci-artifact-quota': 'l\'operatore',
         'actor_ci-infrastructure': 'l\'operatore',
         'actor_ci-unverified': 'il supervisore',
+        'actor_ci-queued': 'l\'operatore',
         'exit_capacity': ('nessun lavoro ammesso aspetta più il limite, o il limite non lo ferma '
                           'più; una sola partenza non è la fine'),
         'exit_ci': ('nessuna PR aspetta più per quella causa (la sua CI riparte) e nessun lavoro '
@@ -477,20 +497,42 @@ def capacity_held(snapshot, cfg):
     return found
 
 
+def ci_queued(pr):
+    """Whether the CI of the head of ``pr`` only waits in the queue of GitHub Actions (#1156):
+    its checks pending (``checks``), as the snapshot read them (``check_details``, read with a
+    ledger), each check still pending in a state of ``QUEUED``, none running. False when they
+    were not read: a CI not known is no block."""
+    details = getattr(pr, 'check_details', None)
+    if getattr(pr, 'checks', '') != 'pending' or not details:
+        return False
+    waiting = [c for c in details if c.get('bucket') == 'pending']
+    return bool(waiting) and all(c.get('conclusion') in QUEUED for c in waiting)
+
+
 def ci_block(pr):
-    """The cause of ``CAUSES`` of the CI escalation ``pr`` waits on (``ci_block``), '' none."""
-    return CI_CAUSES.get(getattr(pr, 'ci_block', '') or '', '')
+    """The cause of ``CAUSES`` of the CI ``pr`` waits on, '' none: that of the escalation it
+    still waits on (``PullRequest.ci_block``), else ``CI_QUEUED`` for a CI only queued
+    (``ci_queued``). '' once its escalation resumes because its CI runs again
+    (``PullRequest.ci_resumed``)."""
+    if getattr(pr, 'ci_resumed', ''):
+        return ''
+    return CI_CAUSES.get(getattr(pr, 'ci_block', '') or '', '') or (CI_QUEUED if ci_queued(pr)
+                                                                     else '')
 
 
 def stuck(pr, cfg):
     """Whether ``pr``, one devloop works on (not ``parked``), does not move on (#1156): a label
-    holds it (``hold_labels``) or it waits on a CI cause (``ci_block``)."""
-    return not parked(pr, cfg) and bool(hold_labels(pr.labels, cfg) or ci_block(pr))
+    holds it (``hold_labels``) or it waits on a CI cause (``ci_block``); never once its
+    escalation resumes because its CI runs again (``PullRequest.ci_resumed``)."""
+    if parked(pr, cfg) or getattr(pr, 'ci_resumed', ''):
+        return False
+    return bool(hold_labels(pr.labels, cfg) or ci_block(pr))
 
 
-def saturation(snapshot, cfg):
+def saturation(snapshot, cfg, kept=()):
     """The common blocks that impede admitted work of ``snapshot`` (#1156), by their cause
     (``CAUSES``): ``{cause: {'issues', 'prs', 'held', 'limit', 'holders'}}``, numbers sorted.
+    ``kept``: the causes whose block is already counted or open (``QueueNotices._kept``).
 
     - The ready issues that a capacity limit does not let start (``capacity_held``): by
       ``max_parked_prs``, held by the parked PRs; by ``max_open_prs`` only when the PRs that do
@@ -498,11 +540,14 @@ def saturation(snapshot, cfg):
       the open PRs move on (a review, a fix, a CI). The cause is the CI cause the PRs that hold
       the limit all share, when they share one (``ci_block``), else the limit.
     - The PRs that wait on a CI cause (``ci_block``): the cause of their escalation, the artifact
-      quota and the infrastructure verified, a log missing to verify.
+      quota and the infrastructure verified, a log missing to verify; or a CI only in the queue
+      of GitHub Actions (``ci_queued``), which does not move on.
 
-    A block counts when it impedes a ready issue, or at least two PRs: a single PR that waits is
-    its own escalation, not a saturation of the queue. A PR whose CI runs, or waits in the queue
-    of GitHub Actions, is neither impeded nor movement: it does not end the block of the others.
+    A block begins when it impedes a ready issue, or at least two PRs: a single PR that waits is
+    its own escalation, not a saturation of the queue. Once begun (``kept``) it lasts while any
+    work stays impeded by the same cause, a single PR too: a single start or restart does not
+    end it. A PR whose CI runs is neither impeded nor movement: it does not end the block of the
+    others; nor is one whose escalation resumes because its CI runs again.
     """
     held = capacity_held(snapshot, cfg)
     parked_prs = [pr for pr in snapshot.prs if parked(pr, cfg)]
@@ -530,13 +575,14 @@ def saturation(snapshot, cfg):
         found['holders'] |= {pr.number for pr in holders[limit]}
     for pr in snapshot.prs:
         cause = ci_block(pr)
-        if cause:
+        # A PR parked waits for a person, not for its CI in the queue.
+        if cause and not (cause == CI_QUEUED and parked(pr, cfg)):
             found = block(cause, None)
             found['prs'].append(pr.number)
             found['holders'].add(pr.number)
     return {cause: dict(found, prs=sorted(found['prs']), holders=sorted(found['holders']))
             for cause, found in blocks.items()
-            if found['issues'] or len(found['prs']) >= 2}
+            if found['issues'] or len(found['prs']) >= 2 or cause in kept and found['prs']}
 
 
 def subjects(found):
@@ -629,11 +675,12 @@ class QueueNotices:
         moving = (active or any(n not in waiting for n in snapshot.working_issues)
                   or any(n not in held for n in startable(snapshot, cfg))
                   or any(not held_pr(pr, cfg) for pr in snapshot.prs))
+        threshold = cfg.notify.queue_stopped_minutes * 60
         # A block the saturation of the queue tells, urgent (#1156), is not told twice.
-        saturated = not (moving or intentional) and bool(saturation(snapshot, cfg))
+        saturated = not (moving or intentional) and bool(
+            saturation(snapshot, cfg, self._saturation_kept(now, threshold)))
         items = ([] if moving or intentional or saturated
                  else blocked_backlog(snapshot, cfg, escalated(), waiting))
-        threshold = cfg.notify.queue_stopped_minutes * 60
         t = TEXTS.texts(cfg.language)
         out = []
         with self._lock:
@@ -715,46 +762,55 @@ class QueueNotices:
         resolution once told. The work of an open episode changes without a new episode nor a
         new start: a single start or restart is no end. An episode ends when its block impedes
         no work any more, or with the pause or the maintenance; an episode open at midnight is
-        not told again."""
+        not told again. A block begun lasts while any work stays impeded by its cause
+        (``saturation``, ``kept``). The lines of the stream that could not be written are
+        written again at the next ticks, in their order (``_flush``)."""
         now = self.clock()
-        blocks = {} if intentional else saturation(snapshot, cfg)
         threshold = cfg.notify.queue_stopped_minutes * 60
         t = TEXTS.texts(cfg.language)
         out = []
         with self._lock:
             st = self._load()[QUEUE_SATURATED]
             causes = st.get('causes') if isinstance(st.get('causes'), dict) else {}
-            if not blocks and not any(isinstance(sub, dict) and (sub.get('since') is not None
-                                                                 or sub.get('open'))
-                                      for sub in causes.values()):
-                return
-            st['causes'] = causes
-            for cause in CAUSES:
-                sub = causes.get(cause) if isinstance(causes.get(cause), dict) else {}
-                found = blocks.get(cause)
-                if found is None:
-                    if sub.get('since') is None and not sub.get('open'):
+            blocks = {} if intentional else saturation(snapshot, cfg,
+                                                       self._kept(causes, now, threshold))
+            if blocks or any(isinstance(sub, dict) and (sub.get('since') is not None
+                                                        or sub.get('open'))
+                             for sub in causes.values()):
+                st['causes'] = causes
+                for cause in CAUSES:
+                    sub = causes.get(cause) if isinstance(causes.get(cause), dict) else {}
+                    found = blocks.get(cause)
+                    if found is None:
+                        if sub.get('since') is None and not sub.get('open'):
+                            continue
+                        causes[cause] = sub
+                        out += self._saturated_ended(sub, cause, t,
+                                                     'why_intentional' if intentional
+                                                     else 'why_cleared')
+                        sub['since'] = sub['seen'] = None
                         continue
                     causes[cause] = sub
-                    out += self._saturated_ended(sub, cause, t,
-                                                 'why_intentional' if intentional
-                                                 else 'why_cleared')
-                    sub['since'] = sub['seen'] = None
-                    continue
-                causes[cause] = sub
-                since = self._lasts(sub, now, threshold)
-                sub['items'] = subjects(found)  # the work changes, the episode stays
-                if sub.get('open'):
-                    if sub.get('told'):  # told, and open on this UTC day too
-                        self._told_today(st, cause, day_of(now))
-                    continue
-                if now - since < threshold:
-                    continue
-                out += self._saturated_opened(st, sub, cause, found, since, now, t, cfg)
-            self._save()
+                    since = self._lasts(sub, now, threshold)
+                    sub['items'] = subjects(found)  # the work changes, the episode stays
+                    if sub.get('open'):
+                        if sub.get('told'):  # told, and open on this UTC day too
+                            self._told_today(st, cause, day_of(now))
+                        continue
+                    if now - since < threshold:
+                        continue
+                    out += self._saturated_opened(st, sub, cause, found, since, now, t, cfg)
+                if self.publish is not None and out:
+                    # Recorded before they are written: one that fails is written again.
+                    st['unpublished'] = self._unpublished(st) + [line for _, _, line in out]
+                self._save()
+            pending = self.publish is not None and bool(self._unpublished(st))
         for notice, text, line in out:
             self._send(notice, text)
-            self._publish(line)
+            if self.publish is None:
+                self.log(f'queue notices: no stream of the events: {line}')
+        if pending:
+            self._flush()
 
     def _saturated_ended(self, sub, cause, t, why):
         """The open episode of the saturation by ``cause`` of ``sub`` closed (under the lock):
@@ -817,17 +873,63 @@ class QueueNotices:
         st['told_causes'] = {today: causes + [cause] if fresh else causes}
         return fresh
 
-    def _publish(self, line):
-        """``line`` in the stream of the events (#1156), which the wake-up of the supervisor
-        reads: through ``publish`` (``events.Producer.publish`` in ``devloop run``), a line of
-        the log alone without it. A failure never stops the tick."""
-        if self.publish is None:
-            self.log(f'queue notices: no stream of the events: {line}')
-            return
-        try:
-            self.publish([line])
-        except Exception as exc:  # an event never stops the tick
-            self.log(f'queue notices: the event not written ({type(exc).__name__})')
+    @staticmethod
+    def _unpublished(st):
+        """The lines of the stream of the saturation of ``st`` not written yet, oldest first
+        (under the lock)."""
+        lines = st.get('unpublished')
+        return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
+
+    def _flush(self):
+        """The lines of the stream of the events not written yet (#1156, ``unpublished`` in the
+        state), which the wake-up of the supervisor reads, written in their order through
+        ``publish`` (``events.Producer.publish`` in ``devloop run``): an opening before its
+        resolution. The first one that cannot be written (``publish`` gives False, or raises)
+        stays with those after it, for the next tick; the notices of the mailbox are not sent
+        again. A failure never stops the tick."""
+        with self._lock:
+            lines = self._unpublished(self._load()[QUEUE_SATURATED])
+        written = 0
+        for line in lines:
+            try:
+                ok = self.publish([line]) is not False
+            except Exception as exc:  # an event never stops the tick
+                self.log(f'queue notices: the event not written ({type(exc).__name__})')
+                ok = False
+            if not ok:
+                self.log(f'queue notices: {len(lines) - written} events of the stream not '
+                         'written: again at the next tick')
+                break
+            written += 1
+        if written:
+            with self._lock:
+                st = self._load()[QUEUE_SATURATED]
+                st['unpublished'] = self._unpublished(st)[written:]
+                self._save()
+
+    def _kept(self, causes, now, threshold):
+        """The causes of ``causes``, the state of the saturation (under the lock), whose block
+        is begun at ``now``: an episode open, or a count that goes on (``_lasts``: seen in ticks
+        not farther apart than the longer of ``threshold`` and ``gap``). Their block lasts while
+        any work stays impeded by them (``saturation``)."""
+        gap = max(threshold, self.gap)
+        kept = set()
+        for cause, sub in causes.items():
+            if not isinstance(sub, dict):
+                continue
+            seen = sub.get('seen')
+            if (isinstance(sub.get('open'), str) and sub['open']
+                    or isinstance(sub.get('since'), (int, float))
+                    and isinstance(seen, (int, float)) and 0 <= now - seen <= gap):
+                kept.add(cause)
+        return kept
+
+    def _saturation_kept(self, now, threshold):
+        """``_kept`` of the state of the saturation, read under the lock."""
+        with self._lock:
+            st = self._load()[QUEUE_SATURATED]
+            causes = st.get('causes') if isinstance(st.get('causes'), dict) else {}
+            return self._kept(causes, now, threshold)
 
     def _lasts(self, st, now, threshold):
         """``now``, a tick that sees the condition of ``st`` (under the lock): the start of the
