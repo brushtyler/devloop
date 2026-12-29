@@ -685,6 +685,10 @@ A copy that reads `[prompts]` or `[tests]` from the project file still starts wh
 project file nor the overlay sets them, with its prompts or its test selection degraded: at the
 start of `tick` and `run`, and at each reload, devloop says so in the log and, once for each set
 of missing tables, on `[run].alert_issue` (#462, [Step on the host](guide.md#step-on-the-host)).
+For `[tests]` the warning names the local tests in use: with `local_tests = "full"` or `"none"`
+nothing changes for them, with `"changed"` the fallback to `"full"`, and what the CI logs lose
+(#1172); at a reload that removes `[tests]`, it also names the test modes still in use until
+the restart that applies those effects.
 
 **Facts of the repository.** The managed repository holds no file of devloop's configuration.
 Its facts are the files the agents already read in their worktree (`AGENTS.md`, the README,
