@@ -112,7 +112,7 @@ recorded, the dispatcher looks on the attempt's branch for a PR already publishe
 not to open a second PR of the same attempt
 ([Attempt identity](devloop/protocol.md#attempt-identity)). A retry that resumes the
 publication of an implementation (#1160) reads them too, so as not to open a second PR when the
-first was opened and its answer lost
+first was opened and its answer lost, nor when it was closed since
 ([Transient errors of the push](devloop/guide.md#transient-errors-of-the-push)).
 
 `CI` also has `commit_date` and `required_checks` (#263): the commit date of a head and the

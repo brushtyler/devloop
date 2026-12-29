@@ -67,7 +67,7 @@ Where a method went, when it was not obvious:
 - ``branch_prs`` (#384) is in ``CodeReview``: with ``attempt_identity``, before resuming an
   attempt without a recorded PR, the dispatcher looks on its branch for a PR already published
   for it, in any state; a retry that resumes the publication of an implementation (#1160)
-  looks there for the PR already open at the commit kept.
+  looks there for the PR already opened at the commit kept, open or closed since.
 - ``commit_prs`` (#473) is in ``CodeReview``: with ``[pin] auto``, before an auto-pin the
   dispatcher reads the PRs merged by each new commit of the base branch, so that a merge it did
   not make that declares a step on the host holds the pin as one of its own.

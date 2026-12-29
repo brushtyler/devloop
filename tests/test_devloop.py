@@ -2321,6 +2321,7 @@ class FakeWS:
         self.pushes = []
         self.auths = []
         self.pushed_commits = []
+        self.remote = {}  # branch -> the commit the pushes left it at (#1160)
         self.spans = []
         self.removed = []
         self.touched = False  # a reviewer wrote to the PR worktree
@@ -2498,10 +2499,17 @@ class FakeWS:
     def binary_files(self, path, since, until='HEAD'):
         return []  # the binary files of a commit (#627)
 
-    def push(self, path, branch, replace=False, auth=None, commit=None):
+    def push(self, path, branch, replace=False, auth=None, commit=None, lease=None):
+        if lease is not None and self.remote.get(branch, '') != lease:
+            raise WorkspaceError(f'git push --force-with-lease: ! [rejected] {branch} '
+                                 '(stale info)')
         self.pushes.append((branch, replace))
         self.auths.append(auth)
         self.pushed_commits.append(commit)
+        self.remote[branch] = commit or self._head
+
+    def remote_head(self, path, branch, auth=None):
+        return self.remote.get(branch, '')
 
     def diff_stat(self, path):
         return ' x.py | 2 +-'
@@ -3564,6 +3572,31 @@ class CredentialIsolationTests(unittest.TestCase):
                          ('x-agent[bot]', 'e@x'))
         ws.push('/wt', 'agent/issue-7')
         self.assertEqual(calls[-1], (['git', 'push', 'origin', 'HEAD:refs/heads/agent/issue-7'], None))
+
+    def test_push_under_a_lease_and_the_remote_head(self):
+        # #1160: the branch read on the remote, and a push that does not overwrite it when it
+        # moved since the read.
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, work = Path(tmp) / 'remote.git', Path(tmp) / 'work'
+            self.git('init', '-q', '--bare', str(remote), cwd=tmp)
+            self.git('init', '-q', str(work), cwd=tmp)
+            self.git('remote', 'add', 'origin', str(remote), cwd=work)
+            ident = ['-c', 'user.name=t', '-c', 'user.email=t@x']
+            self.git(*ident, 'commit', '-q', '--allow-empty', '-m', 'one', cwd=work)
+            ws = Workspace(work, '.state', 'main')
+            one = ws.head(work)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), '')
+            ws.push(work, 'agent/issue-7', replace=True, commit=one, lease='')
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), one)
+            self.git(*ident, 'commit', '-q', '--allow-empty', '-m', 'two', cwd=work)
+            two = ws.head(work)
+            with self.assertRaises(WorkspaceError):  # the branch exists: not at ''
+                ws.push(work, 'agent/issue-7', replace=True, commit=two, lease='')
+            with self.assertRaises(WorkspaceError):  # nor at another commit
+                ws.push(work, 'agent/issue-7', replace=True, commit=two, lease='f' * 40)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), one)
+            ws.push(work, 'agent/issue-7', replace=True, commit=two, lease=one)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), two)
 
     def test_push_refuses_a_url_that_git_rewrites(self):
         # insteadOf and pushInsteadOf could send the push over SSH with a personal key;

@@ -49,11 +49,13 @@ class PushWS(SupWS):
         self.errors = [git_error(e) if isinstance(e, str) else e for e in errors]
         self.copies = []
 
-    def push(self, path, branch, replace=False, auth=None, commit=None):
-        super().push(path, branch, replace, auth, commit)
+    def push(self, path, branch, replace=False, auth=None, commit=None, lease=None):
+        before = dict(self.remote)
+        super().push(path, branch, replace, auth, commit, lease)
         if self.errors:
             error = self.errors.pop(0)
             if error is not None:
+                self.remote = before  # a push that failed leaves the branch where it was
                 raise error
 
     def commit_copy(self, name, commit, branch=None):
@@ -437,7 +439,86 @@ class PublicationTests(Restart, Case):
                                       when=lambda: bool(self.ws.pushes))
         self.failed(d, pushes=1)
         self.retry()
-        self.opened(pushes=2)  # the same commit again: a branch at it does not move
+        self.opened(pushes=1)  # the branch is at the commit kept already: no new push
+        self.assertIn('agent/issue-7 is already at ' + SHA2[:12], '\n'.join(self.logs))
+
+    def test_a_branch_changed_after_the_push_stops_the_retry(self):
+        # #1160, R1-1: the push reached the branch, the PR did not open, and someone pushed to
+        # the branch during the wait: the retry does not overwrite it, nor opens a PR.
+        d = self.start()
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: HTTP 502'))
+        self.failed(d, pushes=1)
+        self.ws.remote['agent/issue-7'] = 'f' * 40
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'f' * 40)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        self.assertIn('is at ffffffffffff since the push of the commit kept',
+                      self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_branch_deleted_after_the_push_stops_the_retry(self):
+        d = self.start()
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: HTTP 502'))
+        self.failed(d, pushes=1)
+        del self.ws.remote['agent/issue-7']
+        self.retry()
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertIn('is deleted since the push', self.gh.threads[7][-1]['body'])
+
+    def test_the_branch_of_an_earlier_attempt_is_replaced_under_a_lease(self):
+        # Before the push of the step the branch may hold an earlier attempt: the retry
+        # replaces it, as the step does, only if it is still at the commit read.
+        d = self.start()
+        self.ws.remote['agent/issue-7'] = 'd' * 40
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        leases = []
+        push = self.ws.push
+
+        def leased(*args, **kwargs):
+            leases.append(kwargs.get('lease'))
+            return push(*args, **kwargs)
+        self.ws.push = leased
+        self.retry()
+        self.assertEqual(leases, ['d' * 40])
+        self.opened(pushes=1)
+
+    def test_a_first_attempt_under_a_lease_that_reached_the_branch_is_not_repeated(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        push = self.ws.push
+
+        def lost(*args, **kwargs):
+            push(*args, **kwargs)  # the branch got it, the answer was lost
+            raise TransientPushError(LOST)
+        self.ws.push = lost
+        self.retry()
+        self.opened(pushes=1)
+        self.assertIn('the first attempt of the push of agent/issue-7 had reached it',
+                      '\n'.join(self.logs))
+
+    def test_a_branch_moved_between_the_read_and_the_push_is_not_overwritten(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        read = self.ws.remote_head
+
+        def moved(*args, **kwargs):
+            head = read(*args, **kwargs)
+            self.ws.remote['agent/issue-7'] = 'f' * 40  # someone pushes meanwhile
+            return head
+        self.ws.remote_head = moved
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'f' * 40)
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.gh.created, [])
+        self.assertIn('stale info', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
 
     def test_an_answer_lost_after_the_pr_was_created_opens_no_second_pr(self):
         d = self.start()
@@ -455,6 +536,40 @@ class PublicationTests(Restart, Case):
         # No new push and no second PR: the PR open at the commit kept is recorded.
         self.opened(pushes=1)
         self.assertIn('PR #100 of agent/issue-7 is already open', '\n'.join(self.logs))
+
+    def test_the_pr_of_the_commit_closed_during_the_wait_is_not_opened_again(self):
+        # #1160, R1-2: the PR was created, its answer lost, and it was closed before the retry.
+        d = self.start()
+
+        def created(**kw):
+            self.gh.created.append(kw)
+            self.gh.any_prs = {100: {'number': 100, 'title': kw['title'], 'body': kw['body'],
+                                     'labels': [], 'headRefName': kw['head'],
+                                     'headRefOid': SHA2, 'author': {'login': 'brushtyler'},
+                                     'isCrossRepository': False, 'state': 'CLOSED'}}
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: timed out after 120s'),
+                                 first=created)
+        self.failed(d, pushes=1)
+        self.retry()
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        self.assertIn('PR #100 of the commit kept ' + SHA2[:12] + ' is closed',
+                      self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_closed_pr_of_an_earlier_attempt_does_not_stop_the_retry(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.ws.remote['agent/issue-7'] = 'e' * 40
+        self.gh.any_prs = {90: {'number': 90, 'title': 't', 'body': '', 'labels': [],
+                                'headRefName': 'agent/issue-7', 'headRefOid': 'e' * 40,
+                                'author': {'login': 'brushtyler'},
+                                'isCrossRepository': False, 'state': 'CLOSED'}}
+        self.retry()
+        self.opened(pushes=1)
 
     def test_a_pr_of_the_branch_at_another_head_stops_the_retry(self):
         d = self.start()

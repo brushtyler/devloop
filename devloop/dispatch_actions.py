@@ -393,8 +393,10 @@ PUSH_STEPS = ('implement', 'fix', 'sync')
 
 class PublicationConflict(GitHubError):
     """The branch of an implementation resumed by a retry (#1160) has an open devloop PR whose
-    head is not the commit kept: nothing is pushed nor opened, and the publication kept is
-    dropped, since a push would overwrite that head. To the operator, as a ``failure``."""
+    head is not the commit kept, or was changed by someone else after the push of that commit,
+    or the PR of that commit is no longer open: nothing is pushed nor opened, and the
+    publication kept is dropped, since a push would overwrite that head or publish again what
+    was closed. To the operator, as a ``failure``."""
 
 
 @dataclass
@@ -631,16 +633,19 @@ class ActionsMixin:
 
     push_retry_pause = PUSH_RETRY_PAUSE
 
-    def _push(self, path, branch, *, commit, replace=False, auth=None, check=None):
+    def _push(self, path, branch, *, commit, replace=False, auth=None, check=None, lease=None):
         """Push ``commit`` of worktree ``path`` to ``branch`` and record it (``_pushed``).
         Return True when pushed. A push that fails for a transient error of the remote
         (#645, ``TransientPushError``: a 5xx answer, a connection lost) is tried once more after
         ``push_retry_pause`` seconds, and the log records both attempts; a second transient error
         propagates, as does any other failure at once. ``check``, run again before the second
         attempt: when true it stopped the step (a veto of the conclave written during the pause,
-        which it handled), and nothing is pushed (False)."""
+        which it handled), and nothing is pushed (False). ``lease``: the commit the branch must
+        still be at on the remote (``Workspace.push``, #1160); a first attempt that reached it
+        anyway is not repeated, since the lease would refuse it."""
+        extra = {'lease': lease} if lease is not None else {}
         try:
-            self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
+            self.ws.push(path, branch, replace=replace, auth=auth, commit=commit, **extra)
         except TransientPushError as exc:
             self.log(f'  push of {branch} failed with a transient error of the remote ({exc}); '
                      f'second attempt in {self.push_retry_pause}s')
@@ -648,8 +653,12 @@ class ActionsMixin:
             if check is not None and check():
                 self.log(f'  second attempt of the push of {branch} not made: the step stopped')
                 return False
+            if lease is not None and self.ws.remote_head(path, branch, auth=auth) == commit:
+                self.log(f'  the first attempt of the push of {branch} had reached it')
+                self._pushed(commit)
+                return True
             try:
-                self.ws.push(path, branch, replace=replace, auth=auth, commit=commit)
+                self.ws.push(path, branch, replace=replace, auth=auth, commit=commit, **extra)
             except TransientPushError as again:
                 self.log(f'  second attempt of the push of {branch} failed too: {again}')
                 raise
@@ -695,13 +704,15 @@ class ActionsMixin:
         paths), whose GitHub errors keep it too; when one returns true it stopped the step, and
         nothing is pushed. Its veto check (``_push_vetoed``) runs again before a second attempt.
         ``resumed``: the push a retry repeats, for which an implementation first looks for the
-        PR its branch may have got already (``_open_pr``). ``auth``: the credentials of the
-        push; None takes them again from the app of ``pending.agent``, since a retry may come
-        after the token of the turn expired, or after a restart."""
+        PR its branch may have got already (``_open_pr``), then at its branch on the remote
+        (``_resumed_lease``). ``auth``: the credentials of the push; None takes them again from
+        the app of ``pending.agent``, since a retry may come after the token of the turn
+        expired, or after a restart."""
         with self._publication(pending):
             if before is not None and before():
                 return None
-            found = self._open_pr(pending) if resumed and not pending.pr else None
+            implementation = resumed and not pending.pr
+            found = self._open_pr(pending) if implementation else None
             if found is not None:
                 # The PR was opened, and its answer, or what follows it, lost (#1160): it is
                 # recorded, with no new push nor a second PR.
@@ -711,24 +722,55 @@ class ActionsMixin:
                                         pending.agent, pending.data['pr'], found=found)
             if auth is None:
                 auth = self._git_auth(pending.agent, IMPLEMENT)
+            lease = self._resumed_lease(pending, auth) if implementation else None
+            if lease == pending.commit:
+                self.log(f'  {pending.branch} is already at {pending.commit[:12]}: the PR '
+                         'opens without a new push')
+                return self._after_push(pending)
             pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
-                                auth=auth, commit=pending.commit,
+                                auth=auth, commit=pending.commit, lease=lease,
                                 check=lambda: (self._push_vetoed(pending)
                                                or self._push_protected(pending)))
             if not pushed:
                 return None
+            # What a retry finds on the branch after this push is its own (``_resumed_lease``).
+            pending.data['pushed'] = True
+            if not self.pending_pushes.put(pending):
+                self.log(f'  the push of {pending.commit[:12]} done is not written in state_dir')
             return self._after_push(pending)
+
+    def _resumed_lease(self, pending, auth):
+        """The commit the branch of ``pending``, an implementation a retry resumes, is at on the
+        remote (#1160), '' when it has none: the lease of the push that publishes it again, so
+        that an update of the branch between this read and the push is not overwritten. The
+        commit kept: the push reached the branch already. Before the push of the step the
+        branch may hold an earlier attempt, which the push replaces, as the step does; after
+        it, a branch at another commit, or gone, was changed by someone else meanwhile:
+        ``PublicationConflict``, nothing pushed nor opened."""
+        remote = self.ws.remote_head(Path(pending.path), pending.branch, auth=auth)
+        if remote != pending.commit and pending.data.get('pushed'):
+            where = f'at {remote[:12]}' if remote else 'deleted'
+            raise PublicationConflict(
+                f'the branch {pending.branch} is {where} since the push of the commit kept '
+                f'{pending.commit[:12]}: nothing is pushed over it nor opened')
+        return remote
 
     def _open_pr(self, pending):
         """The number of the open devloop PR of the issue of ``pending``, an implementation,
         from its branch, when its head is the commit kept (#1160): the PR is already published.
-        None when the branch has none. ``PublicationConflict`` when it has one at another
-        head."""
+        None when the branch has none. ``PublicationConflict`` when it has one open at another
+        head, or when the PR of the commit kept is no longer open (closed, merged): a closed PR
+        at another head is that of an earlier attempt, and does not count."""
         for raw in self.gh.branch_prs(pending.branch):
-            if (raw.get('state') or 'OPEN').upper() != 'OPEN':
-                continue
             pr = self._devloop_pr(dict(raw, headRefOid=raw.get('headRefOid') or ''))
             if pr is None or pr.issue != pending.number:
+                continue
+            state = (raw.get('state') or 'OPEN').upper()
+            if pr.head_sha == pending.commit and state != 'OPEN':
+                raise PublicationConflict(
+                    f'PR #{pr.number} of the commit kept {pending.commit[:12]} is '
+                    f'{state.lower()} since it was opened: nothing is pushed nor opened again')
+            if state != 'OPEN':
                 continue
             if pr.head_sha == pending.commit:
                 return pr.number

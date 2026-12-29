@@ -2319,9 +2319,15 @@ that changed), the blocks, the trust of the issue and the authorization of its `
 the veto, and the protected paths with the current policy over the spans checked by the turn.
 An implementation then looks at the PRs of its branch: one open at the commit kept is the PR
 already opened, whose answer was lost, and is only recorded, with no new push and no second PR;
-one open at another head stops the retry, as a `failure` to the operator, without pushing over
-it. Otherwise the commit is pushed again, a branch already at it does not move, and the PR
-opens. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
+one open at another head, or the PR of the commit kept closed or merged since, stops the retry,
+as a `failure` to the operator, without pushing nor opening a PR (a closed PR at another head is
+that of an earlier attempt, and does not count). Then it reads its branch on the remote: at the
+commit kept, the push had reached it, and the PR opens without a new push; at another commit,
+or gone, after the push of the step, someone changed it meanwhile, and the retry stops in the
+same way, without overwriting it. Before that push the branch may hold an earlier attempt,
+which the retry replaces, as the step does, under a lease (`--force-with-lease`) of the commit
+read: a branch that moves between the read and the push is not overwritten, and the retry
+stops. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
 then. A refusal of the push that is not transient (a rule of the branch) keeps nothing, as
 before.
 
