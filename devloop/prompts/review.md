@@ -335,6 +335,18 @@ implementation of an ADR and after a base realignment). Otherwise set `merge_res
 and `merge_reserved_reason: ""`. Do not rely on free prose in `summary` alone to reserve a
 merge.
 
+**A hold is not a merge reservation:** a request to keep the merge held until a condition is
+met (a new test or visual comparison on the head, an attestation, another PR on `main`), such
+as a `/devloop hold` or `/devloop hold-merge` or a comment of a trusted user that asks to keep
+the hold until a new check, does not reserve the merge to the operator. It follows the path of
+the hold: the supervisor or a trusted user releases it with `/devloop release` once the
+condition holds on the exact head, and devloop merges that head only if the review, the CI and
+every merge directive hold on it. For such a request set `merge_reserved: false`, and do not
+copy its text into `merge_reserved_reason`. When it is unclear whether a source asks for a hold
+or reserves the merge to the operator, set `merge_reserved: true` and cite it. A
+`merge_reserved: true` of an earlier round stays in force whatever you set now: the operator
+decides on it.
+
 Write every human-readable field in $language. Use `line: 0` and an empty `file` when a finding
 has no precise location. List in `checks_performed` what you actually ran or read.
 

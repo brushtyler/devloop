@@ -3346,6 +3346,16 @@ approval of the diff (`verdict: "approve"`) separate from automatic merge author
   in their content, SHA-256 digest and marker (recomputed on every promotion and after resyncs),
   `_do_merge` and `_delegated_merge` re-verify the sources right before merging, and the
   dispatcher records a `merge_reserved` ledger event with the sources and reasons.
+- **A hold is not a reservation (#1185):** a merge held until a condition is met (a test on
+  the head, an attestation, another PR on `main`) follows `/devloop hold-merge` or
+  `/devloop hold` and `/devloop release` on the exact head ([Holding a merge](guide.md#holding-a-merge)),
+  with every directive of the merge checked again on that head. The prompts ask the reviewers
+  and the readiness check not to record it as `merge_reserved`, and to record a reservation
+  when a text is ambiguous. A `/devloop release` never lifts a reservation: when one holds, or
+  the sources cannot be read, the release notice says so and lists it, read as the merge reads
+  it (a reservation kept only by the current receipt of the head included), and the lines of the
+  operator merge notice say that a release does not lift it. A reservation already recorded
+  stays until the operator decides.
 - **Prompts and redaction:** `devloop/prompts/preflight.md` and `devloop/prompts/review.md`
   instruct agents to populate `merge_reserved` and `merge_reserved_reason` instead of relying
   on free prose; `devloop/redact.py` redacts `merge_reserved_reason` in `review` and `preflight`
