@@ -387,7 +387,7 @@ does not load, the most common cause of a refused start, still has its channel; 
 ```text
 devloop notify [--key KEY] "<message>"     # exit 0: sent, within the interval, or no channel; 1: failed
 devloop notify --test                      # whatever the interval; exit 1 also without a channel
-devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
+devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service (#1175: the key of the stop)
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
 devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
 devloop notify --condition C [--issue N | --pr N] "<message>"  # under the key of devloop's episode (#1120); exit 3: no key shared, nothing sent
@@ -401,7 +401,8 @@ in the log: a notice lost is worse than one repeated. The text starts with `devl
 and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with a timeout of 15
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
-`run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
+`run-stopped:-:<episode>` and `service-failed:-:<episode|->` (#1175, *the episode of a stop*
+below), `run-refused`, `alert-issue:<N>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
 (#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
 `authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127), the episode being the time it began,
@@ -443,6 +444,23 @@ sends nothing, with exit code 0 and a line in the log.
 Without an open episode, with a backend other than `mailbox` or without `[notify]`, nothing is
 sent and the exit code is **3**: the supervisor uses its free path, `mailbox.sh send --to
 operator`, as before. `--condition` takes a message and neither `--key` nor `--require-channel`.
+
+**The episode of a stop** (#1175, `stopnotice`). The loop stopped by three failed ticks and the
+`OnFailure=` unit of its service tell the same stop, both urgent, under keys with the form of the
+identity, so that the reader of the mailbox keeps their class. The episode is the execution of
+`devloop run`: `<seconds>-<token>`, the seconds of the epoch of its start and a random token
+(two executions that begin in the same second have distinct episodes), recorded in
+`run-episode.json` of the state_dir when the loop starts or a start is refused, never the time
+of a send; a start refused because another dispatcher holds the lock of the state_dir leaves
+the record of that execution as it is. A restart is a new execution, so a new stop has a new
+key. The loop tells its stop under
+`run-stopped:-:<episode>` and records it, with whether its notice went. `devloop notify
+--service-failed` reads that record: after a stop told, it sends under the same key, with the
+condition `service-failed`, so within the interval nothing more (one notice) and after it the
+reader adds it to the same item; after a stop not told (a failed send) or an execution that did
+not stop so (a crash, a refused start), under `service-failed:-:<episode>`, its own item; without
+a record that can be read, under `service-failed:-:-`, once per interval. `--key` still replaces
+the key. A record that cannot be written is a line in the log, and the notices go all the same.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
 `sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
