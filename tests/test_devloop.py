@@ -30,6 +30,7 @@ if _TESTS_DIR not in sys.path:
 
 from helpers import devloop_project
 from helpers.devloop_fakes import META, SHA1, FakeGH, FakeIdentities, SnapshotGH
+from helpers.processes import wait_gone
 
 # The tests describe one action at a time (the default); parallel actions (#176) have their own
 # tests in test_devloop_parallel.py. The configuration is this repository's (ADR 0006, R3).
@@ -3479,39 +3480,21 @@ class CredentialIsolationTests(unittest.TestCase):
     def test_a_timeout_stops_the_whole_process_group(self):
         # Codex review of #75: when the test command timed out, the parallel runner's workers
         # kept running; an agent CLI's background commands would too.
-        import time
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / 'pid'
             command = f'sleep 60 & echo $! > {pid_file}; wait'
             passed, tail = Workspace(tmp, '.state', 'main').run_tests(tmp, command, 1)
             self.assertFalse(passed)
             self.assertIn('timed out', tail)
-            pid = int(pid_file.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
-                os.kill(pid, 9)
-                self.fail('the background child outlived the timeout')
+            wait_gone(self, int(pid_file.read_text()), 'the background child outlived the timeout')
             runner = agents.AgentRunner(Path(tmp) / 'logs', 1)
             agent = SimpleNamespace(key='x', kind='claude', model='m', effort='e', write_args=(),
                                     review_args=())
             with mock.patch.object(agents, 'build_command', return_value=(['bash', '-c', command], None)), \
                     self.assertRaisesRegex(agents.AgentError, 'timed out'):
                 runner.run(agent, 'write', 'p', 'implement', tmp, 'label')
-            pid = int(pid_file.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
-                os.kill(pid, 9)
-                self.fail('the agent background child outlived the timeout')
+            wait_gone(self, int(pid_file.read_text()),
+                      'the agent background child outlived the timeout')
 
     def test_a_timeout_does_not_wait_for_an_escaped_descendant(self):
         # Codex review of #75, round 2: a child in its own session keeps the pipes open after the
