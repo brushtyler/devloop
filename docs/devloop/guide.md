@@ -2350,6 +2350,36 @@ suspended (`conclave_veto`, [Veto](#veto)). A head
 that is neither the one the step started from nor the commit kept refuses the retry, as
 before.
 
+**A GitHub error during the publication** (#1160). The same record keeps a step whose turn,
+tests and commit are done when a call to GitHub fails between that commit and the end of its
+publication: a check before the push (a limit of the API on the comments of the veto), the read
+that completes the marker of the PR, the opening of the PR, its labels, the record of a fix or
+of a sync. The escalation keeps its class, `failure`, critical, to the operator, as any failed
+`gh`; its comment names the commit kept, and it records the step and the key of its input, so
+that `/devloop retry` of a trusted user resumes the publication without a new turn and without
+starting another model. Before resuming, the retry applies the checks of now, as for a push:
+the input of the step (a request changed since refuses the retry as superseded, with the field
+that changed), the blocks, the trust of the issue and the authorization of its `agent:ready`,
+the veto, and the protected paths with the current policy over the spans checked by the turn.
+An implementation then looks at the PRs of its branch: one open at the commit kept is the PR
+already opened, whose answer was lost, and is only recorded, with no new push and no second PR;
+one open at another head, or the PR of the commit kept closed or merged since, stops the retry,
+as a `failure` to the operator, without pushing nor opening a PR (a closed PR at another head is
+that of an earlier attempt, and does not count). The implementation reads its branch on the
+remote when its publication begins, before any check and any push, and keeps that commit with
+the record: an earlier attempt, or none, which its push replaces, as the step does, under a
+lease (`--force-with-lease`) of that commit. The retry reads the branch again: at the commit
+kept, a push had reached it, even one whose answer was lost and could not be read back, and the
+PR opens without a new push, with the push kept as confirmed before it opens; at the commit read when the publication began, the push is made
+again under the same lease; at any other commit, or gone, someone changed it meanwhile, and the
+retry stops in the same way, without overwriting it, as it does when the branch is no longer at
+the commit kept after a push confirmed, even back at the commit read when the publication
+began. A branch that moves between the read and the push is not
+overwritten either, and the retry stops. A record kept before this read takes the commit the
+retry reads as the earlier attempt. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
+then. A refusal of the push that is not transient (a rule of the branch) keeps nothing, as
+before.
+
 **Routing.** With `[merge].mode = "auto"` a non-critical escalation adds
 `agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`.
 With `[merge] supervisor_escalations = true` the same holds in `"off"` and `"strict"` too
@@ -6068,7 +6098,9 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   the turn again on the next one, the push of a branch ([Transient errors of the
   push](#transient-errors-of-the-push), #645) and a read of GitHub with `gh` that fails for a
   transient error of the server, repeated twice within the time of the step
-  ([reference](reference.md#github-identities), #1081). The uncommitted work of an implementation or a fix that timed out is saved, never
+  ([reference](reference.md#github-identities), #1081). A step whose publication a GitHub
+  error stops after its commit keeps that commit for the retry, which publishes it without a new
+  turn ([A GitHub error during the publication](#transient-errors-of-the-push), #1160). The uncommitted work of an implementation or a fix that timed out is saved, never
   committed, and given back to the retry of the same step
   ([Failed agent turns](protocol.md#failed-agent-turns)).
 - **Single host.** One dispatcher runs at a time. With `max_parallel_actions = 1` (the

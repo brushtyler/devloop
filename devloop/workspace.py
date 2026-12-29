@@ -1920,10 +1920,13 @@ class Workspace:
         self._git('commit', '-F', '-', cwd=path, stdin=message, env=_identity_env(author))
         return self.head(path)
 
-    def push(self, path, branch, *, replace=False, auth=None, commit=None):
+    def push(self, path, branch, *, replace=False, auth=None, commit=None, lease=None):
         """Push ``commit``, by default HEAD; ``replace`` overwrites a stale devloop branch left
         by an earlier attempt. The dispatcher passes the commit its checks verified (advisory
         GHSA-3xpr-v9h8-27jh), so that what it pushes is that commit whatever HEAD is.
+        ``lease``: the commit the branch must still be at on the remote, '' for a branch that
+        must not exist (``--force-with-lease``, #1160), read before with :meth:`remote_head`: a
+        branch that moved meanwhile is not overwritten, and the push fails.
 
         With ``auth`` (``{url, token}``) the push goes over HTTPS with that token only, and the
         token travels in the environment of this one command, never in a config file or on the
@@ -1933,19 +1936,45 @@ class Workspace:
 
         A push that fails for a transient error of the remote (``transient_push``, #645) raises
         ``TransientPushError``; any other failure a ``WorkspaceError``."""
-        env, unset, remote = None, (), 'origin'
-        if auth:
-            remote = auth['url']
-            self._refuse_rewrites(path, remote)
-            env, unset = app_auth_env(remote, auth['token']), APP_AUTH_UNSET
+        remote, env, unset = self._push_remote(path, auth)
+        force = ([f'--force-with-lease=refs/heads/{branch}:{lease}'] if lease is not None
+                 else ['--force'] if replace else [])
         try:
-            self._git('push', *(['--force'] if replace else []), remote,
-                      f'{commit or "HEAD"}:refs/heads/{branch}', cwd=path, env=env,
-                      unset=unset)
+            self._git('push', *force, remote, f'{commit or "HEAD"}:refs/heads/{branch}',
+                      cwd=path, env=env, unset=unset)
         except WorkspaceError as exc:
             if transient_push(exc):
                 raise TransientPushError(str(exc)) from exc
             raise
+
+    def remote_head(self, path, branch, *, auth=None):
+        """The commit of ``branch`` on the remote of the pushes, read from worktree ``path``
+        with the credentials of a push (``auth``, :meth:`push`), '' when the remote has no such
+        branch (#1160). A transient error of the remote raises ``TransientPushError``, any other
+        failure a ``WorkspaceError``."""
+        remote, env, unset = self._push_remote(path, auth)
+        ref = f'refs/heads/{branch}'
+        try:
+            out = self._git('ls-remote', remote, ref, cwd=path, env=env, unset=unset)
+        except WorkspaceError as exc:
+            if transient_push(exc):
+                raise TransientPushError(str(exc)) from exc
+            raise
+        for line in out.splitlines():
+            sha, _, name = line.partition('\t')
+            if name.strip() == ref:
+                return sha.strip()
+        return ''
+
+    def _push_remote(self, path, auth):
+        """``(remote, env, unset)`` of a git command that talks to the remote of the pushes:
+        ``origin``, or with ``auth`` its URL with that token only, after the refusal of the URL
+        rewrites that match it."""
+        if not auth:
+            return 'origin', None, ()
+        remote = auth['url']
+        self._refuse_rewrites(path, remote)
+        return remote, app_auth_env(remote, auth['token']), APP_AUTH_UNSET
 
     def _refuse_rewrites(self, path, url, action='push'):
         """A ``url.<base>.insteadOf`` or ``pushInsteadOf`` rule matching ``url`` could send the

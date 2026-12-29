@@ -393,6 +393,11 @@ TEXTS = Catalog(
                       '(`{commit}`): `/devloop retry` pushes them again, without a new turn, and '
                       'completes the step; on a PR whose branch got the push anyway, the retry '
                       'only completes it.'),
+        'publication_kept': ('\n\nThe turn and its tests are done, and its commit is kept '
+                             '(`{commit}`) with what the step publishes: `/devloop retry` '
+                             'resumes the publication without a new turn, after the checks of '
+                             'the veto and of the protected paths of now; a branch or a PR '
+                             'that GitHub got already is not published twice.'),
         'rounds_more': ' plus {granted} granted',
         'rounds_counted': 'Rounds counted against the limit ({count} of {limit}, '
                           '`max_review_rounds`{more}):',
@@ -722,6 +727,12 @@ TEXTS = Catalog(
                       'sono conservati (`{commit}`): `/devloop retry` li ripete con un nuovo '
                       'push, senza un nuovo turno, e completa il passo; su una PR il cui branch '
                       'ha ricevuto comunque il push, il retry si limita a completarlo.'),
+        'publication_kept': ('\n\nIl turno e i suoi test sono conclusi, e il suo commit è '
+                             'conservato (`{commit}`) con ciò che il passo pubblica: '
+                             '`/devloop retry` riprende la pubblicazione senza un nuovo turno, '
+                             'dopo i controlli attuali del veto e dei percorsi protetti; un '
+                             'branch o una PR già arrivati su GitHub non si pubblicano due '
+                             'volte.'),
         'rounds_more': ' più {granted} concessi',
         'rounds_counted': 'Round contati sul limite ({count} di {limit}, '
                           '`max_review_rounds`{more}):',
@@ -3811,8 +3822,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             reason += t('cli_state')
         if _content_refused(exc):  # the provider's message is in the failure (#777)
             reason += t('content_refused')
-        if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645)
-            reason += t('push_kept', commit=exc.kept_push[:12])
+        if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645, #1160)
+            reason += t('push_kept' if isinstance(exc, TransientPushError) else 'publication_kept',
+                        commit=exc.kept_push[:12])
         cls = ('configuration' if _cli_state_refused(exc)  # the CLIs' entries (#517)
                else PREPARE_FAILED if isinstance(exc, PrepareFailed)  # critical (#696)
                else PUSH_FAILED if isinstance(exc, TransientPushError)
