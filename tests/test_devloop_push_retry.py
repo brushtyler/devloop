@@ -502,6 +502,98 @@ class PublicationTests(Restart, Case):
         self.assertIn('the first attempt of the push of agent/issue-7 had reached it',
                       '\n'.join(self.logs))
 
+    def lost_then_unread(self, d):
+        """The push reaches the branch and its answer is lost; the read that would tell it
+        fails too: the outcome of the push stays unknown (#1160, R2-1)."""
+        push, read = self.ws.push, self.ws.remote_head
+
+        def lost(*args, **kwargs):
+            self.ws.push = push
+            push(*args, **kwargs)
+            raise TransientPushError(LOST)
+
+        def unread(*args, **kwargs):
+            if self.ws.push is push and self.ws.pushes:
+                self.ws.remote_head = read
+                raise TransientPushError(FIVE_XX)
+            return read(*args, **kwargs)
+        self.ws.push, self.ws.remote_head = lost, unread
+
+    def test_a_branch_changed_after_a_push_of_unknown_outcome_stops_the_retry(self):
+        # #1160, R2-1: an error before the push; the first retry's push reaches the branch, its
+        # answer and the read after it fail; someone pushes during the wait: the second retry
+        # does not overwrite it.
+        d = self.start()
+        self.ws.remote['agent/issue-7'] = 'd' * 40  # an earlier attempt
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.assertEqual(self.kept().get(7).data['lease'], 'd' * 40)
+        self.lost_then_unread(d)
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], SHA2)
+        kept = self.kept().get(7)
+        self.assertEqual((kept.data.get('pushed'), kept.data['lease']), (None, 'd' * 40))
+        self.ws.remote['agent/issue-7'] = 'f' * 40
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'f' * 40)
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        self.assertIn('is at ffffffffffff, and was at dddddddddddd when the publication',
+                      self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_branch_created_after_a_first_push_of_unknown_outcome_stops_the_retry(self):
+        # The same on the push of the step itself, on a branch that did not exist.
+        d = self.start()
+        self.lost_then_unread(d)
+        self.assertEqual(self.tick(d), [('implement', 7)])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'push_failed')
+        self.assertEqual(self.kept().get(7).data['lease'], '')
+        self.ws.remote['agent/issue-7'] = 'f' * 40
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'f' * 40)
+        self.assertEqual(self.gh.created, [])
+        self.assertIn('is at ffffffffffff, and was absent when the publication',
+                      self.gh.threads[7][-1]['body'])
+
+    def test_a_push_of_unknown_outcome_that_reached_the_branch_opens_the_pr(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.lost_then_unread(d)
+        self.retry()
+        self.retry()
+        self.opened(pushes=1)
+        self.assertIn('agent/issue-7 is already at ' + SHA2[:12], '\n'.join(self.logs))
+
+    def test_a_push_of_unknown_outcome_that_did_not_reach_the_branch_is_repeated(self):
+        d = self.start()
+        self.ws.remote['agent/issue-7'] = 'd' * 40
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.ws.errors = [git_error(FIVE_XX), git_error(FIVE_XX)]
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'd' * 40)
+        self.retry()
+        self.opened(pushes=3)
+
+    def test_a_branch_changed_before_any_push_stops_the_retry(self):
+        # The branch read when the publication began is kept: an update during the wait is
+        # not taken for the earlier attempt the step replaces.
+        d = self.start()
+        self.ws.remote['agent/issue-7'] = 'd' * 40
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.ws.remote['agent/issue-7'] = 'f' * 40
+        self.retry()
+        self.assertEqual(self.ws.remote['agent/issue-7'], 'f' * 40)
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.gh.created, [])
+        self.assertIn('is at ffffffffffff, and was at dddddddddddd',
+                      self.gh.threads[7][-1]['body'])
+
     def test_a_branch_moved_between_the_read_and_the_push_is_not_overwritten(self):
         d = self.start()
         d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
@@ -561,9 +653,9 @@ class PublicationTests(Restart, Case):
 
     def test_a_closed_pr_of_an_earlier_attempt_does_not_stop_the_retry(self):
         d = self.start()
+        self.ws.remote['agent/issue-7'] = 'e' * 40  # the branch of the earlier attempt
         d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
         self.failed(d, pushes=0)
-        self.ws.remote['agent/issue-7'] = 'e' * 40
         self.gh.any_prs = {90: {'number': 90, 'title': 't', 'body': '', 'labels': [],
                                 'headRefName': 'agent/issue-7', 'headRefOid': 'e' * 40,
                                 'author': {'login': 'brushtyler'},
@@ -857,8 +949,8 @@ class VetoTests(ResumeBase):
         cid = self.unanimous_issue(implemented(), diff=DIFF)
         errors, push = [git_error(FIVE_XX)], self.ws.push
 
-        def failing(path, branch, replace=False, auth=None, commit=None):
-            push(path, branch, replace, auth, commit)
+        def failing(path, branch, replace=False, auth=None, commit=None, lease=None):
+            push(path, branch, replace, auth, commit, lease)
             if errors:
                 raise errors.pop(0)
 

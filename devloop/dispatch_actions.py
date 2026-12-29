@@ -704,15 +704,22 @@ class ActionsMixin:
         paths), whose GitHub errors keep it too; when one returns true it stopped the step, and
         nothing is pushed. Its veto check (``_push_vetoed``) runs again before a second attempt.
         ``resumed``: the push a retry repeats, for which an implementation first looks for the
-        PR its branch may have got already (``_open_pr``), then at its branch on the remote
-        (``_resumed_lease``). ``auth``: the credentials of the push; None takes them again from
-        the app of ``pending.agent``, since a retry may come after the token of the turn
-        expired, or after a restart."""
+        PR its branch may have got already (``_open_pr``). An implementation reads its branch on
+        the remote (``_lease``) before its first check, or, resumed, after the PRs: the lease of
+        its push. ``auth``: the credentials of the push; None takes them again from the app of
+        ``pending.agent``, since a retry may come after the token of the turn expired, or after
+        a restart."""
         with self._publication(pending):
+            implementation, lease = not pending.pr, None
+            if implementation and not resumed:
+                # What the branch holds when the publication begins, kept before any push
+                # (#1160): a retry tells it from the commit kept, whatever the push did.
+                if auth is None:
+                    auth = self._git_auth(pending.agent, IMPLEMENT)
+                lease = self._lease(pending, auth)
             if before is not None and before():
                 return None
-            implementation = resumed and not pending.pr
-            found = self._open_pr(pending) if implementation else None
+            found = self._open_pr(pending) if implementation and resumed else None
             if found is not None:
                 # The PR was opened, and its answer, or what follows it, lost (#1160): it is
                 # recorded, with no new push nor a second PR.
@@ -722,7 +729,8 @@ class ActionsMixin:
                                         pending.agent, pending.data['pr'], found=found)
             if auth is None:
                 auth = self._git_auth(pending.agent, IMPLEMENT)
-            lease = self._resumed_lease(pending, auth) if implementation else None
+            if implementation and resumed:
+                lease = self._lease(pending, auth)
             if lease == pending.commit:
                 self.log(f'  {pending.branch} is already at {pending.commit[:12]}: the PR '
                          'opens without a new push')
@@ -733,26 +741,42 @@ class ActionsMixin:
                                                or self._push_protected(pending)))
             if not pushed:
                 return None
-            # What a retry finds on the branch after this push is its own (``_resumed_lease``).
+            # What a retry finds on the branch after this push is its own (``_lease``).
             pending.data['pushed'] = True
             if not self.pending_pushes.put(pending):
                 self.log(f'  the push of {pending.commit[:12]} done is not written in state_dir')
             return self._after_push(pending)
 
-    def _resumed_lease(self, pending, auth):
-        """The commit the branch of ``pending``, an implementation a retry resumes, is at on the
-        remote (#1160), '' when it has none: the lease of the push that publishes it again, so
-        that an update of the branch between this read and the push is not overwritten. The
-        commit kept: the push reached the branch already. Before the push of the step the
-        branch may hold an earlier attempt, which the push replaces, as the step does; after
-        it, a branch at another commit, or gone, was changed by someone else meanwhile:
-        ``PublicationConflict``, nothing pushed nor opened."""
+    def _lease(self, pending, auth):
+        """The commit the branch of ``pending``, an implementation, is at on the remote
+        (#1160), '' when it has none: the lease of its push, so that an update of the branch
+        between this read and the push is not overwritten. The first read is kept with
+        ``pending`` (``data['lease']``) before any push: an earlier attempt, which the push
+        replaces, as the step does. A retry accepts only that commit, or the commit kept, which
+        a push reached already, even when its answer was lost; a branch at another commit, or
+        gone, was changed by someone else meanwhile, as is one no longer at the commit kept
+        after a push confirmed: ``PublicationConflict``, nothing pushed nor opened. A record
+        without that read (before #1160) takes the commit read now."""
         remote = self.ws.remote_head(Path(pending.path), pending.branch, auth=auth)
-        if remote != pending.commit and pending.data.get('pushed'):
-            where = f'at {remote[:12]}' if remote else 'deleted'
+        if remote == pending.commit:
+            return remote
+        data, where = pending.data, f'at {remote[:12]}' if remote else 'deleted'
+        if data.get('pushed'):
             raise PublicationConflict(
                 f'the branch {pending.branch} is {where} since the push of the commit kept '
                 f'{pending.commit[:12]}: nothing is pushed over it nor opened')
+        read = data.get('lease')
+        if read is not None and remote != read:
+            was = f'at {read[:12]}' if read else 'absent'
+            raise PublicationConflict(
+                f'the branch {pending.branch} is {where}, and was {was} when the publication '
+                f'of the commit kept {pending.commit[:12]} began: nothing is pushed over it '
+                'nor opened')
+        if read is None:
+            data['lease'] = remote
+            if not self.pending_pushes.put(pending):
+                self.log(f'  the branch read for the push of {pending.commit[:12]} is not '
+                         'written in state_dir')
         return remote
 
     def _open_pr(self, pending):

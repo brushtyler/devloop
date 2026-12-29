@@ -2321,13 +2321,17 @@ An implementation then looks at the PRs of its branch: one open at the commit ke
 already opened, whose answer was lost, and is only recorded, with no new push and no second PR;
 one open at another head, or the PR of the commit kept closed or merged since, stops the retry,
 as a `failure` to the operator, without pushing nor opening a PR (a closed PR at another head is
-that of an earlier attempt, and does not count). Then it reads its branch on the remote: at the
-commit kept, the push had reached it, and the PR opens without a new push; at another commit,
-or gone, after the push of the step, someone changed it meanwhile, and the retry stops in the
-same way, without overwriting it. Before that push the branch may hold an earlier attempt,
-which the retry replaces, as the step does, under a lease (`--force-with-lease`) of the commit
-read: a branch that moves between the read and the push is not overwritten, and the retry
-stops. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
+that of an earlier attempt, and does not count). The implementation reads its branch on the
+remote when its publication begins, before any check and any push, and keeps that commit with
+the record: an earlier attempt, or none, which its push replaces, as the step does, under a
+lease (`--force-with-lease`) of that commit. The retry reads the branch again: at the commit
+kept, a push had reached it, even one whose answer was lost and could not be read back, and the
+PR opens without a new push; at the commit read when the publication began, the push is made
+again under the same lease; at any other commit, or gone, someone changed it meanwhile, and the
+retry stops in the same way, without overwriting it, as it does when the branch is no longer at
+the commit kept after a push confirmed. A branch that moves between the read and the push is not
+overwritten either, and the retry stops. A record kept before this read takes the commit the
+retry reads as the earlier attempt. The set of reviewers chosen on the issue joins the marker of the PR when it opens, read
 then. A refusal of the push that is not transient (a rule of the branch) keeps nothing, as
 before.
 
