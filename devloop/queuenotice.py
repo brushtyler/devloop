@@ -42,7 +42,10 @@ dispatcher, told with ``devloop notify`` and the envelope of the mailbox (``noti
   log missing kept apart as a cause to verify), with its own episode after
   ``queue_stopped_minutes``, counted as the stopped queue; at most one notice per UTC day for
   the same cause, and its activation and resolution are also lines of the stream of the events
-  (``publish``), which wakes the supervisor. The pause and the maintenance end it.
+  (``publish``), which wakes the supervisor. The pause and the maintenance end it. The action
+  of a limit offers, after the remedies of the PRs that hold it, its temporary raise
+  (``capacity_remedy``, #1180): ``/devloop capacity`` when the delegation is usable, else the
+  hot change of the overlay reserved to the operator, and whether the raise alone is enough.
 
 Each condition has **episodes**: an episode opens when the condition is told (its activation,
 or its reopening when the previous episode of the same condition began on the same UTC day),
@@ -86,6 +89,8 @@ CI_CAUSES = {'ci_artifact_quota': 'ci-artifact-quota', 'ci_infrastructure': 'ci-
 # (``ci_queued``): no movement, a cause of its own, read from the checks (#1156).
 CI_QUEUED = 'ci-queued'
 CAUSES = (MAX_PARKED, MAX_OPEN, *CI_CAUSES.values(), CI_QUEUED)
+# The keys of the capacity limits of the causes, those ``/devloop capacity`` takes (#1180).
+CAPACITY_KEYS = {MAX_PARKED: 'max_parked_prs', MAX_OPEN: 'max_open_prs'}
 # The states of a check run that waits to start (``github.normalize_checks`` keeps the status of
 # a check run not completed as its ``conclusion``): not ``in_progress``, nor the ``pending`` of a
 # commit status, which may be running.
@@ -211,6 +216,40 @@ TEXTS = Catalog(
                           'stops it; a single start is not the end'),
         'exit_ci': ('no PR waits on that cause any more (its CI runs again) and no admitted '
                     'work waits for the slots it holds; a single restart is not the end'),
+        'slots_max-parked-prs': ('the slots of the parked PRs (`max_parked_prs`, apart from those '
+                                 'of the PRs in progress)'),
+        'slots_max-open-prs': ('the slots of the PRs in progress (`max_open_prs`, apart from '
+                               'those of the parked PRs; the PRs that hold them stay where they '
+                               'are)'),
+        'remedy_delegated': ('or a temporary raise of {slots}: `/devloop capacity {setting} '
+                             '<value> <duration> <reason>` as the first line of a comment on '
+                             'the issue of the summary #{issue}, the value from {low} to {cap} '
+                             '(the cap of the delegation), the duration up to {hours}h from '
+                             'when it is written, with the analysis of the causes in the '
+                             'reason, within the daily cap of the grants ({grants}/{daily} '
+                             'today); at its end the next tick plans with the configured value '
+                             'again; {effect}'),
+        'remedy_operator': ('or, the delegation `capacity` not usable ({why}), a temporary raise '
+                            'of {slots} reserved to the operator: `{setting}` in the overlay, '
+                            'read again before each tick without a restart, to the least value '
+                            'that lets the work start ({low} at least) and for a time fixed in '
+                            'advance, then the previous value back at that time (the overlay '
+                            'has no expiry of its own); {effect}'),
+        'remedy_actor': '{actor}; for the raise: {who}',
+        'who_delegated': 'the supervisor or a trusted user',
+        'who_operator': 'the operator',
+        'unusable_off': '`[delegations] capacity` is off',
+        'unusable_mode': 'the merge mode is `{mode}`, not `auto`',
+        'unusable_cap': ('the least value that lets the work start, {low}, is over the cap of the '
+                         'delegation, {cap}'),
+        'unusable_daily': 'the grants of today reached the daily cap, {daily}',
+        'unusable_grants': 'the grants of today cannot be read',
+        'effect_enough': ('with it the impeded issues may start: no other limit nor block of the '
+                          'queue stops them now'),
+        'effect_short': 'alone it does not end the block: {others}',
+        'bottleneck_max-open-prs': ('the slots of the PRs in progress are full too '
+                                    '(`max_open_prs`, {held}/{limit})'),
+        'bottleneck_cause': 'the queue is saturated by `{cause}` too, which no raise removes',
     },
     it={
         'stopped_what': ('la coda: {count} issue pronte ({issues}) e nessun turno né PR in '
@@ -323,6 +362,41 @@ TEXTS = Catalog(
                           'più; una sola partenza non è la fine'),
         'exit_ci': ('nessuna PR aspetta più per quella causa (la sua CI riparte) e nessun lavoro '
                     'ammesso aspetta gli slot che tiene; una sola ripartenza non è la fine'),
+        'slots_max-parked-prs': ('dei posti delle PR parcheggiate (`max_parked_prs`, distinti da '
+                                 'quelli delle PR in corso)'),
+        'slots_max-open-prs': ('dei posti delle PR in corso (`max_open_prs`, distinti da quelli '
+                               'delle PR parcheggiate; le PR che li tengono restano dove sono)'),
+        'remedy_delegated': ('oppure un aumento temporaneo {slots}: `/devloop capacity '
+                             '{setting} <valore> <durata> <motivo>` come prima riga di un '
+                             'commento sull\'issue del riepilogo #{issue}, il valore da {low} a '
+                             '{cap} (il '
+                             'tetto della delega), la durata fino a {hours}h da quando è '
+                             'scritto, con l\'analisi delle cause nel motivo, entro il tetto '
+                             'giornaliero delle concessioni ({grants}/{daily} oggi); alla sua '
+                             'fine il tick successivo pianifica di nuovo con il valore '
+                             'configurato; {effect}'),
+        'remedy_operator': ('oppure, con la delega `capacity` non utilizzabile ({why}), un '
+                            'aumento temporaneo {slots} riservato all\'operatore: `{setting}` '
+                            'nell\'overlay, riletto prima di ogni tick senza riavvio, al valore '
+                            'minimo che fa partire il lavoro (almeno {low}) e per un tempo '
+                            'fissato prima, poi il valore precedente rimesso a quell\'ora '
+                            '(l\'overlay non ha una scadenza propria); {effect}'),
+        'remedy_actor': '{actor}; per l\'aumento: {who}',
+        'who_delegated': 'il supervisore o un utente fidato',
+        'who_operator': 'l\'operatore',
+        'unusable_off': '`[delegations] capacity` è spenta',
+        'unusable_mode': 'la modalità di merge è `{mode}`, non `auto`',
+        'unusable_cap': ('il valore minimo che fa partire il lavoro, {low}, supera il tetto della '
+                         'delega, {cap}'),
+        'unusable_daily': 'le concessioni di oggi hanno raggiunto il tetto giornaliero, {daily}',
+        'unusable_grants': 'le concessioni di oggi non si possono leggere',
+        'effect_enough': ('con esso le issue impedite possono partire: nessun altro limite né '
+                          'blocco della coda le ferma ora'),
+        'effect_short': 'da solo non chiude il blocco: {others}',
+        'bottleneck_max-open-prs': ('anche i posti delle PR in corso sono pieni '
+                                    '(`max_open_prs`, {held}/{limit})'),
+        'bottleneck_cause': ('la coda è saturata anche da `{cause}`, che nessun aumento '
+                             'toglie'),
     })
 
 
@@ -587,6 +661,45 @@ def saturation(snapshot, cfg, kept=()):
             if found['issues'] or len(found['prs']) >= 2 or cause in kept and found['prs']}
 
 
+def capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t):
+    """``(remedy, who)``, the temporary raise of the limit of ``cause`` (``CAPACITY_KEYS``) that
+    saturates the queue (#1180), in the texts ``t``, for ``found``, its block of ``saturation``
+    among ``blocks``, those of the tick, and who may take it. With ``[delegations] capacity``
+    usable (on, with ``[report] issue``, merge mode ``auto``, the least value that lets the
+    work start within ``capacity_cap``, and ``grants``, those of the UTC day in the journal,
+    None not known, below ``max_grants_per_day``), ``/devloop capacity`` as
+    ``_capacity_command`` takes it, to the supervisor or a trusted user; otherwise, with why, the
+    hot change of the overlay reserved to the operator (#278), with its value back at a time
+    fixed in advance. Either says whether the raise alone ends the block: not while the slots
+    of ``max_open_prs`` are full too, for ``max_parked_prs``, nor while another cause saturates
+    the queue. Only a text: nothing is granted nor changed."""
+    key = CAPACITY_KEYS[cause]
+    rules = cfg.delegations
+    cap = rules.capacity_cap(key)
+    low = max(found['held'], found['limit']) + 1
+    others = []
+    working = pr_counts(snapshot, cfg)[0]
+    if cause == MAX_PARKED and working >= cfg.max_open_prs:
+        others.append(t('bottleneck_' + MAX_OPEN, held=working, limit=cfg.max_open_prs))
+    others += [t('bottleneck_cause', cause=other) for other in CAUSES
+               if other in blocks and other != cause]
+    effect = t('effect_short', others='; '.join(others)) if others else t('effect_enough')
+    why = (t('unusable_off') if not rules.capacity or not cfg.report.issue
+           else t('unusable_mode', mode=cfg.merge.mode) if cfg.merge.mode != 'auto'
+           else t('unusable_cap', low=low, cap=cap) if low > cap
+           else t('unusable_grants') if grants is None
+           else t('unusable_daily', daily=rules.max_grants_per_day)
+           if grants >= rules.max_grants_per_day else '')
+    slots = t('slots_' + cause)
+    if why:
+        return (t('remedy_operator', why=why, slots=slots, setting=key, low=low, effect=effect),
+                t('who_operator'))
+    return (t('remedy_delegated', slots=slots, setting=key, issue=cfg.report.issue, low=low, cap=cap,
+              hours=rules.capacity_max_hours, grants=grants, daily=rules.max_grants_per_day,
+              effect=effect),
+            t('who_delegated'))
+
+
 def subjects(found):
     """``issue-N`` and ``pr-N`` of the work a block of ``saturation`` impedes."""
     return ([f'issue-{n}' for n in found['issues']] + [f'pr-{n}' for n in found['prs']])
@@ -755,9 +868,12 @@ class QueueNotices:
                    minutes=cfg.notify.queue_stopped_minutes))]
 
     # The saturation of the queue -------------------------------------------------------------
-    def saturated(self, snapshot, cfg, intentional=False):
+    def saturated(self, snapshot, cfg, intentional=False, grants=None):
         """At each tick (#1156), with its ``snapshot`` and whether the operator paused devloop or
-        the host is in maintenance (``intentional``): for each common block of ``saturation``,
+        the host is in maintenance (``intentional``), and ``grants``, the grants of the
+        delegations of the UTC day in the journal (None: not known), for the temporary raise of a
+        limit its notice names (``capacity_remedy``, #1180): for each common block of
+        ``saturation``,
         its own episode, identified by the project and the cause, after
         ``queue_stopped_minutes``; one urgent notice per episode, at most once per UTC day for
         the same cause, in the mailbox and in the stream of the events (``publish``), and its
@@ -801,7 +917,10 @@ class QueueNotices:
                         continue
                     if now - since < threshold:
                         continue
-                    out += self._saturated_opened(st, sub, cause, found, since, now, t, cfg)
+                    remedy = (capacity_remedy(cause, found, snapshot, cfg, blocks, grants, t)
+                              if cause in CAPACITY_KEYS else None)
+                    out += self._saturated_opened(st, sub, cause, found, since, now, t, cfg,
+                                                  remedy)
                 if self.publish is not None and out:
                     # Recorded before they are written: one that fails is written again.
                     st['unpublished'] = self._unpublished(st) + [line for _, _, line in out]
@@ -833,10 +952,11 @@ class QueueNotices:
                  t('saturated_event_resolved', notice=notice.key(), event=RESOLUTION, cause=cause,
                    why=t(why)))]
 
-    def _saturated_opened(self, st, sub, cause, found, since, now, t, cfg):
+    def _saturated_opened(self, st, sub, cause, found, since, now, t, cfg, remedy=None):
         """A new episode of the saturation by ``cause`` in ``sub`` (under the lock), for the
         block ``found`` of ``saturation`` that lasts since ``since``: its activation or
-        reopening, as a list, empty when that cause was told today already."""
+        reopening, as a list, empty when that cause was told today already. ``remedy``: the
+        ``(text, who)`` of ``capacity_remedy`` for a limit, an option after the first action."""
         episode = f'{cause}.{int(since)}'
         event = REOPENING if sub.get('day') == day_of(since) else ACTIVATION
         fresh = self._told_today(st, cause, day_of(now))
@@ -850,6 +970,10 @@ class QueueNotices:
         holders = listed(found['holders'], 'PR #') if found['holders'] else t('no_holders')
         verified = t('to_verify' if cause in UNVERIFIED else 'verified')
         action, actor = t('action_' + cause), t('actor_' + cause)
+        if remedy is not None:
+            action = f'{action}; {remedy[0]}'
+            if remedy[1] != actor:
+                actor = t('remedy_actor', actor=actor, who=remedy[1])
         exit_ = t('exit_capacity' if cause in (MAX_PARKED, MAX_OPEN) else 'exit_ci')
         count = len(found['issues']) + len(found['prs'])
         notice = Notice(condition=QUEUE_SATURATED, episode=episode, event=event, urgent=True,
