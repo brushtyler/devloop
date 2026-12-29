@@ -17,7 +17,9 @@ and ``devloop watch`` read the same file.
 
 ``until`` is the wait GitHub declares (``declared``), never shortened: the reset of the
 resources exhausted, read from ``GET /rate_limit`` for a primary limit, or the ``Retry-After``
-or ``X-RateLimit-Reset`` the answer carries. Without one, the pauses of ``PAUSES`` in turn
+the answer carries, or its ``X-RateLimit-Reset`` with no call left (``github.declared_wait``, on
+the headers ``gh api --include`` prints). A refusal within the wait makes it longer when it
+declares a later end (``hit``). Without one, the pauses of ``PAUSES`` in turn
 (``step``: those already taken in the episode), then the last one again until a call succeeds.
 The first call after ``until`` tries again: a refusal extends the same episode, a success ends
 it (``resumed_at``), and the next refusal opens a new one, from the first pause.
@@ -43,8 +45,9 @@ AMBIENT = 'gh-login'
 PRIMARY, SECONDARY = 'primary', 'secondary'
 KINDS = (PRIMARY, SECONDARY)
 # What ``Limits.hit`` did of the episode: opened, extended after a failed attempt, or neither
-# (another client refused within the same wait).
-OPENED, EXTENDED = 'opened', 'extended'
+# (another client refused within the same wait). ``LENGTHENED``: the client's name for the
+# latter when the answer declared a later end of the wait, which ``hit`` took.
+OPENED, EXTENDED, LENGTHENED = 'opened', 'extended', 'lengthened'
 
 
 @dataclass(frozen=True)

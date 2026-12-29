@@ -6,17 +6,21 @@ producer of the events that wait for its end without counting a failure."""
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+import devloop.__main__ as devloop_main
 from devloop import apilimit, events
-from devloop.apilimit import AMBIENT, EXTENDED, OPENED, PAUSES, Limits
+from devloop.apilimit import AMBIENT, EXTENDED, LENGTHENED, OPENED, PAUSES, Limits
 from devloop.apps import AppAuth, Identities
 from devloop.github import (GitHub, GitHubError, GitHubRateLimited, GitHubUncertain, api_limit,
-                            declared_wait, exhausted_reset, rate_limited)
+                            declared_wait, exhausted_reset, rate_limited, split_headers)
 from devloop.watch import ERROR_LINE, LIMITED, Watcher
 
+from helpers import devloop_project
 from test_devloop_run import LoopCase
 from test_devloop_watch import OPERATOR, TRUST, Clock, FakeGitHub, Gh246
 
@@ -40,6 +44,13 @@ class Wall:
 
     def __call__(self):
         return self.t
+
+
+def included(status, headers, body=''):
+    """An answer as `gh api --include` prints it on stdout (gh 2.46, ``processResponse``): the
+    status line, a ``Name: value`` line for each header, an empty line, then the body."""
+    return (f'HTTP/2.0 {status}\n' + ''.join(f'{name}: {value}\r\n' for name, value in headers)
+            + '\r\n' + body)
 
 
 def rate_limit(reset, remaining=0):
@@ -87,11 +98,31 @@ class ClassifyTests(unittest.TestCase):
 
     def test_the_wait_an_answer_declares(self):
         self.assertEqual(declared_wait('HTTP/2.0 403\nRetry-After: 120\n', T0), T0 + 120)
-        self.assertEqual(declared_wait('x-ratelimit-reset: 1798003600\n', T0), 1798003600)
+        self.assertEqual(declared_wait('x-ratelimit-remaining: 0\r\n'
+                                       'x-ratelimit-reset: 1798003600\r\n', T0), 1798003600)
+        # Every answer carries the reset of the hour: with calls left it declares no wait.
+        self.assertIsNone(declared_wait('X-Ratelimit-Remaining: 4000\r\n'
+                                        'X-Ratelimit-Reset: 1798003600\r\n', T0))
         self.assertIsNone(declared_wait(SECONDARY, T0))
         self.assertEqual(exhausted_reset(json.loads(rate_limit(T0 + 900))), T0 + 900)
         self.assertIsNone(exhausted_reset(json.loads(rate_limit(T0 + 900, remaining=12))))
         self.assertIsNone(exhausted_reset({'resources': 'none'}))
+
+    def test_the_headers_are_taken_out_of_the_output(self):
+        first = included('200 OK', [('Link', '<https://api.github.com/x?page=2>; rel="next"')])
+        last = included('403 Forbidden', [('Retry-After', '900')])
+        # A paginated read: the headers of each page, those of the last answer kept.
+        body, headers = split_headers(first + '{"id": 1}\n' + '\n' + last + '{"m": 2}', True)
+        self.assertEqual((body, headers), ('{"id": 1}\n\n{"m": 2}', last))
+        # One answer: only the headers at the start, whatever its body holds (a log, raw).
+        log = 'step 1\nHTTP/1.1 200 OK\r\nX: y\r\n\r\nstep 2\n'
+        self.assertEqual(split_headers(first + log), (log, first))
+        self.assertEqual(split_headers((first + 'PK\x03\x04').encode()),
+                         (b'PK\x03\x04', first))
+        # No answer (gh could not reach GitHub), or a runner without --include: as it is.
+        self.assertEqual(split_headers(''), ('', ''))
+        self.assertEqual(split_headers('[]', True), ('[]', ''))
+        self.assertEqual(split_headers(b'PK'), (b'PK', ''))
 
 
 class ClientTests(Case):
@@ -201,6 +232,98 @@ class ClientTests(Case):
         self.assertIsNone(self.limits.resume('app'))
         self.assertIsNotNone(self.limits.held('app'))
 
+    def test_the_retry_after_of_a_secondary_limit_comes_from_the_headers_of_gh(self):
+        """`gh` writes only the message of the error on stderr: the headers of the answer come
+        on stdout, before its body, and only with --include. The client asks for them, waits
+        the 900 s that the answer declares instead of its own 60, and gives its callers the
+        pages without them."""
+        state = {'limited': True}
+        hour = str(int(T0) + 3600)
+        page = included('200 OK', [('Link', '<https://api.github.com/x?page=2>; rel="next"'),
+                                   ('X-Ratelimit-Remaining', '4999'),
+                                   ('X-Ratelimit-Reset', hour)])
+        second = COMMENTS.replace('"id": 1', '"id": 2')
+
+        def answer(argv):
+            if argv[1] != 'api':
+                return 0, '[]', ''  # gh pr list: no --include, no headers
+            if state['limited']:
+                return 1, page + COMMENTS + '\n' + included(
+                    '403 Forbidden', [('Content-Type', 'application/json; charset=utf-8'),
+                                      ('Retry-After', '900'),
+                                      ('X-Ratelimit-Remaining', '4000'),
+                                      ('X-Ratelimit-Reset', hour)],
+                    '{"message": "You have exceeded a secondary rate limit."}'), SECONDARY
+            return 0, page + COMMENTS + '\n' + page.replace('4999', '4998') + second, ''
+        gh = self.client(answer)
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.pr_comments(7)
+        self.assertEqual((raised.exception.kind, raised.exception.left), ('secondary', 900))
+        self.assertEqual(self.calls[0][-1], '--include')
+        self.assertEqual(len(self.calls), 1)  # nothing else read
+        self.assertIn('declared by GitHub', self.logged[0])
+        self.assertEqual(self.limits.episode('dl-dispatcher').until, T0 + 900)
+        self.wall.t += 899
+        with self.assertRaises(GitHubRateLimited):
+            gh.pr_comments(7)
+        self.assertEqual(len(self.calls), 1)
+        self.wall.t += 1
+        state['limited'] = False
+        self.assertEqual([c['id'] for c in gh.pr_comments(7)], [1, 2])
+        self.assertEqual(gh.open_prs(), [])
+        self.assertNotIn('--include', self.calls[-1])
+
+    def test_a_read_repeated_after_a_transient_error_asks_the_wait_again(self):
+        """A wait opened by another client while this one pauses after a 503 stops the
+        repetition: it is not sent."""
+        other = Limits(self.tmp, clock=self.wall)
+        sent = []
+
+        def answer(argv):
+            sent.append(self.limits.held('dl-dispatcher') is not None)
+            if len(sent) == 1:
+                return 1, '', 'gh: Service Unavailable (HTTP 503)'
+            return 0, '[]', ''
+        gh = self.client(answer)
+        gh._sleep = lambda seconds: other.hit('dl-dispatcher', 'secondary', T0 + 600)
+        with self.assertRaises(GitHubRateLimited) as raised:
+            gh.open_prs()
+        self.assertEqual(sent, [False])
+        self.assertEqual(raised.exception.left, 600)
+        self.assertIn('devloop: not sent', str(raised.exception))
+        self.assertIsNone(self.limits.episode('dl-dispatcher').resumed_at)
+
+    def test_a_later_end_declared_within_the_wait_lengthens_it(self):
+        """A call sent before another client opened the wait, refused with a later Retry-After:
+        the episode takes that end, with no read of /rate_limit, and is logged once."""
+        other = Limits(self.tmp, clock=self.wall)
+
+        def answer(argv):
+            if argv[1:3] == ['api', 'rate_limit']:
+                return 0, rate_limit(T0 + 60), ''
+            other.hit('dl-dispatcher', 'primary', T0 + 600)  # while this call runs
+            return 1, included('403 Forbidden', [('Retry-After', '900')]), SECONDARY
+        with self.assertRaises(GitHubRateLimited) as raised:
+            self.client(answer).pr_comments(7)
+        self.assertEqual(raised.exception.left, 900)
+        self.assertEqual(len(self.calls), 1)
+        saved = json.loads((self.tmp / apilimit.FILE).read_text())
+        self.assertEqual(saved['identities']['dl-dispatcher']['until'], '2026-12-23T04:41:40Z')
+        self.assertEqual(Limits(self.tmp, clock=self.wall).held('dl-dispatcher').until, T0 + 900)
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn(f'{LENGTHENED}: ', self.logged[0])
+        # A refusal within the wait with an earlier end, or none, leaves it as it is, with no
+        # line and no read of /rate_limit.
+        self.wall.t += 10
+        gh = self.client(answer)
+        for headers in (included('403 Forbidden', [('Retry-After', '60')]), ''):
+            done = SimpleNamespace(returncode=1, stderr=PRIMARY_REST,
+                                   headers=split_headers(headers)[1])
+            gh._record_limit('api repos/o/r/issues', done)
+            self.assertEqual((done.limited.until, done.limited.left), (T0 + 900, 890))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.logged), 1)
+
     def test_a_refusal_of_a_permission_opens_no_wait(self):
         gh = self.client(lambda argv: (1, '', PERMISSION))
         for _ in range(2):
@@ -281,6 +404,33 @@ class SharedTests(Case):
         self.assertEqual(watcher.round(), [])
         self.assertTrue((self.tmp / 'watch-state.json').exists())
         self.assertIsNotNone(self.limits.episode('dl-dispatcher').resumed_at)
+
+    def test_watch_with_a_cursor_elsewhere_waits_in_the_state_dir_of_the_project(self):
+        """`devloop watch --state` in another directory moves only its cursor: the wait is the
+        one of the state_dir of the project, which `devloop run` opened."""
+        devloop_project.as_default(self)
+        project, cursor = self.tmp / 'project', self.tmp / 'elsewhere' / 's.json'
+        project.mkdir()
+        Limits(project).hit(AMBIENT, 'primary', time.time() + 600)
+        runner, built, rounds = Gh246(), [], []
+
+        def from_config(cfg, **kwargs):
+            built.append(kwargs['limits'])
+            return Identities('o/r', {}, run=runner.run, limits=kwargs['limits'])
+
+        def one_round(watcher):
+            rounds.append(watcher.round())
+            return 3
+        with mock.patch.object(devloop_main, 'state_path', return_value=project), \
+                mock.patch.object(Identities, 'from_config', side_effect=from_config), \
+                mock.patch.object(Watcher, 'run', one_round), mock.patch('sys.stderr'), \
+                self.assertRaises(SystemExit) as raised:
+            devloop_main.main(['watch', '--state', str(cursor)])
+        self.assertEqual(raised.exception.code, 3)
+        self.assertEqual(built[0].path, project / apilimit.FILE)
+        self.assertIs(rounds[0], LIMITED)
+        self.assertEqual(runner.calls, [])
+        self.assertFalse(cursor.exists())
 
     def test_identities_give_each_client_the_wait_of_its_identity(self):
         app = AppAuth(1, 'dl-dispatcher', self.tmp / 'none.pem', 'o/r')

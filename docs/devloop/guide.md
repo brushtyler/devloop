@@ -4314,6 +4314,7 @@ reads nothing either, and its reads stopped by the limit count as no failed read
 from another failure in `run.log`: a line `refused by the <kind> limit of the GitHub API; no
 call of <identity> until the end of the wait, opened: …` opens the episode, once, with its end
 and whether GitHub declared it; `extended` when the first call after the wait was refused again;
+`lengthened` when a call sent before the wait was refused with a later end declared by GitHub;
 `calls resumed after …` ends it. A refusal of a permission is a failed tick as before.
 
 **Lock.** The loop holds the dispatcher lock (`state_dir/dispatcher.lock`) for as long as it

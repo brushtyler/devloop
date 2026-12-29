@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
+from .apilimit import LENGTHENED
 from .ports import summarize_checks
 
 _RUN_ID = re.compile(r'/actions/runs/(\d+)')
@@ -103,10 +104,20 @@ _TRANSIENT = re.compile(r'No server is currently available to service your reque
 _SECONDARY_LIMIT = re.compile(r'\bsecondary rate limit|\babuse detection mechanism', re.I)
 _PRIMARY_LIMIT = re.compile(r'\bAPI rate limit (?:already )?exceeded\b|\bRATE_LIMITED\b'
                             r'|\bHTTP 429\b', re.I)
-# The wait an answer declares (#1159), when `gh` prints its headers: seconds, or the epoch of the
-# reset.
+# The wait an answer declares (#1159), in its headers: seconds, or the epoch of the reset once
+# no call is left.
 _RETRY_AFTER = re.compile(r'^\s*retry-after:\s*(\d+)\s*$', re.I | re.M)
 _RATE_RESET = re.compile(r'^\s*x-ratelimit-reset:\s*(\d+)\s*$', re.I | re.M)
+_RATE_REMAINING = re.compile(r'^\s*x-ratelimit-remaining:\s*(\d+)\s*$', re.I | re.M)
+# The headers of an answer as `gh api --include` prints them before its body (#1159), for each
+# page of a paginated read: the status line, then a ``Name: value`` line for each header, then
+# an empty line. ``_HEADERS_AT`` finds the first, at the start of the output; ``_PAGE_HEADERS``
+# those of the next pages, at the start of a line.
+_HEADER_BLOCK = (r'HTTP/\d+(?:\.\d+)? \d{3}[^\r\n]*\r?\n'
+                 r"(?:[!#$%&'*+\-.^_`|~0-9A-Za-z]+:[^\r\n]*\r?\n)*\r?\n")
+_HEADERS_AT = re.compile(_HEADER_BLOCK)
+_PAGE_HEADERS = re.compile(r'(?m)^' + _HEADER_BLOCK)
+_HEADERS_AT_BYTES = re.compile(_HEADER_BLOCK.encode())
 # The porcelain commands of `gh` that only read (#1081): any other one may write.
 _PORCELAIN_READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'list'), ('pr', 'view'),
                     ('label', 'list'), ('run', 'view')}
@@ -187,14 +198,41 @@ def api_limit(text):
     return None
 
 
-def declared_wait(text, now):
-    """The end of the wait an answer of GitHub declares (#1159), an epoch, or None: its
-    ``Retry-After`` seconds from ``now``, or its ``X-RateLimit-Reset``."""
-    retry = _RETRY_AFTER.search(text)
+def declared_wait(headers, now):
+    """The end of the wait an answer of GitHub declares in its ``headers`` (#1159), an epoch,
+    or None: its ``Retry-After`` seconds from ``now``, else its ``X-RateLimit-Reset`` when its
+    ``X-RateLimit-Remaining`` is 0, as GitHub documents them. Every answer carries the reset of
+    the hour: with calls still left it declares no wait (a secondary limit without
+    ``Retry-After``)."""
+    retry = _RETRY_AFTER.search(headers)
     if retry:
         return now + int(retry.group(1))
-    reset = _RATE_RESET.search(text)
-    return float(reset.group(1)) if reset else None
+    remaining, reset = _RATE_REMAINING.search(headers), _RATE_RESET.search(headers)
+    if remaining and reset and int(remaining.group(1)) == 0:
+        return float(reset.group(1))
+    return None
+
+
+def split_headers(out, paginated=False):
+    """``(body, headers)`` of the stdout ``out`` of a `gh api --include` (#1159): the output
+    without the headers `gh` printed before each answer, as the callers parse it, and the
+    headers of the last answer, the one that failed when the call failed ('' without any: `gh`
+    got no answer). ``out`` may be bytes (``binary``): its headers are decoded. The headers of
+    the first answer are looked for only at the start of the output; those of the next pages
+    of a ``paginated`` read at the start of a line, where its pages (the JSON lines of its
+    ``--jq``) never put an ``HTTP/`` line."""
+    if isinstance(out, bytes):
+        found = _HEADERS_AT_BYTES.match(out)
+        if not found:
+            return out, ''
+        return out[found.end():], found.group(0).decode('utf-8', 'replace')
+    found = _HEADERS_AT.match(out or '')
+    if not found:
+        return out, ''
+    if not paginated:
+        return out[found.end():], found.group(0)
+    blocks = [m.group(0) for m in _PAGE_HEADERS.finditer(out)]
+    return _PAGE_HEADERS.sub('', out), blocks[-1]
 
 
 def exhausted_reset(rate_limit):
@@ -394,16 +432,11 @@ class GitHub:
         opens or extends that wait, with the end GitHub declares when there is one, and raises
         ``GitHubRateLimited`` with ``check``; the first call that succeeds after the wait ends
         the episode. Each opening, extension and end is logged once, by the client that made
-        it."""
+        it. The wait is asked again before each repetition of a read: one opened during its
+        pause, by another client, stops it unsent."""
         hold = self.limit.held() if self.limit is not None else None
         if hold is not None:
-            done = subprocess.CompletedProcess(
-                ['gh', *args], 1, b'' if binary else '',
-                f'devloop: not sent: {hold.describe()} ({int(math.ceil(hold.left))}s left)')
-            done.limited, done.sent = hold, False
-            if check:
-                self._failed(args, done, write)
-            return done
+            return self._not_sent(args, hold, check, write, binary)
         reads = not write and _read_only(args)
         attempt = 1
         while True:
@@ -435,6 +468,9 @@ class GitHub:
                      f'({reason}); attempt {attempt + 1} in {pause}s')
             self._sleep(pause)
             attempt += 1
+            hold = self.limit.held() if self.limit is not None else None
+            if hold is not None:
+                return self._not_sent(args, hold, check, write, binary, attempts=attempt - 1)
         if attempt > 1:
             # For the callers that build their own error (``check=False``, ``failed_log``).
             done.attempts = attempt
@@ -442,6 +478,20 @@ class GitHub:
             self._limited(args, done)
         if check and done.returncode != 0:
             self._failed(args, done, write, attempts=attempt)
+        return done
+
+    def _not_sent(self, args, hold, check, write, binary, attempts=1):
+        """The result of the call with ``args`` not sent because the wait ``hold`` of
+        ``limit`` runs (#1159): a failure that names it, after the ``attempts`` already made
+        (more than one: a read repeated after a transient error), raised with ``check``."""
+        done = subprocess.CompletedProcess(
+            ['gh', *args], 1, b'' if binary else '',
+            f'devloop: not sent: {hold.describe()} ({int(math.ceil(hold.left))}s left)')
+        done.limited, done.sent = hold, False
+        if attempts > 1:
+            done.attempts = attempts
+        if check:
+            self._failed(args, done, write, attempts=attempts)
         return done
 
     def _limited(self, args, done):
@@ -464,27 +514,28 @@ class GitHub:
             return
         # Only stderr, where `gh` writes GitHub's message: the stdout of a paginated read that
         # failed holds the pages already read, whose texts may name a limit.
-        text = done.stderr or ''
-        kind = api_limit(text)
+        kind = api_limit(done.stderr or '')
         if kind is None:
             return
-        hold = self.limit.held()  # another client opened the wait meanwhile: the same episode
-        change = None
-        if hold is None:
-            hold, change = self.limit.hit(kind, self._declared(kind, text))
+        # Another client may have opened the wait meanwhile: the same episode, which the end
+        # this answer declares makes longer when later (``Limits.hit``), with no other call.
+        held = self.limit.held()
+        headers = getattr(done, 'headers', '')
+        declared = declared_wait(headers, self.limit.now())
+        if declared is None and held is None and kind == 'primary':
+            declared = self._exhausted_reset()
+        hold, change = self.limit.hit(kind, declared)
+        if change is None and held is not None and hold.until > held.until:
+            change = LENGTHENED
         done.limited = hold
         if change is not None:
             self.log(f'gh {call}: refused by the {kind} limit of the GitHub API; no call of '
                      f'{self.limit.key} until the end of the wait, {change}: {hold.describe()}')
 
-    def _declared(self, kind, text):
-        """The end of the wait GitHub declares for a refusal of ``kind`` that `gh` reported with
-        ``text`` (#1159), or None: ``declared_wait`` of the answer, else, for a primary limit,
-        the reset of the resources exhausted, read from ``GET /rate_limit``, which counts in no
-        limit; a failed read of it declares nothing."""
-        declared = declared_wait(text, self.limit.now())
-        if declared is not None or kind != 'primary':
-            return declared
+    def _exhausted_reset(self):
+        """The end of the wait of a primary limit whose answer declared none (#1159): the
+        reset of the resources exhausted, read from ``GET /rate_limit``, which counts in no
+        limit, or None; a failed read of it declares nothing."""
         try:
             done = self._attempt(('api', 'rate_limit'), None, False, False)
             if done.returncode != 0:
@@ -494,7 +545,10 @@ class GitHub:
             return None
 
     def _attempt(self, args, stdin, write, binary):
-        """One run of the `gh` of ``_gh``, its result whatever its exit code."""
+        """One run of the `gh` of ``_gh``, its result whatever its exit code. With ``limit``
+        (#1159) a `gh api` runs with ``--include``: its stdout loses the headers of the
+        answers (``split_headers``), and ``headers`` holds those of the last one, where GitHub
+        declares the wait of a limit; the other commands of `gh` cannot print them ('')."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -511,6 +565,10 @@ class GitHub:
         if left is not None:
             timeout = min(timeout, left)
         command = ['gh', *args]
+        included = self.limit is not None and bool(args) and args[0] == 'api'
+        if included:
+            # Last, so that the command reads as without it.
+            command.append('--include')
         if held:
             command = ['timeout', '-k', str(self.KILL_AFTER), str(max(1, math.ceil(timeout))),
                        *command]
@@ -529,6 +587,8 @@ class GitHub:
                                   f'{max(1, math.ceil(timeout))}s (exit {done.returncode})')
         if binary and isinstance(done.stderr, bytes):
             done.stderr = done.stderr.decode('utf-8', 'replace')
+        if included:
+            done.stdout, done.headers = split_headers(done.stdout, '--paginate' in args)
         return done
 
     @staticmethod

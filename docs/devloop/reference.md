@@ -3795,25 +3795,31 @@ once, with nothing written (`GitHubRateLimited`, never an uncertain outcome), an
 caller goes on without it (a log of the CI) is missing as when GitHub cannot give it. The end of
 the wait:
 
-- is the one GitHub declares, never shortened: the `Retry-After` or `X-RateLimit-Reset` of the
-  answer when `gh` prints them, or, for a primary limit, the latest reset of the resources that
-  `GET /rate_limit` reports exhausted (that read counts in no limit);
+- is the one GitHub declares, never shortened: the `Retry-After` of the answer, or its
+  `X-RateLimit-Reset` when its `X-RateLimit-Remaining` is 0, or, for a primary limit without
+  them, the latest reset of the resources that `GET /rate_limit` reports exhausted (that read
+  counts in no limit). Each `gh api` of a client with the wait runs with `--include`: devloop
+  reads the headers of the answer that refused the call, and takes them out of the output
+  before its callers parse it. The other commands of `gh` (`gh pr list`, `gh issue view`, …)
+  cannot print them: for those, a secondary limit has no declared wait;
 - without one, pauses of 60, 300 and then 1800 seconds, the 1800 again at each further refusal,
   until a call succeeds.
 
 The first call after the wait tries again: a refusal extends the same episode (`extended`), a
 success ends it, and records when (`resumed_at`); the next refusal opens a new episode, from the
 first pause. A refusal that arrives while the wait runs (a call sent before it began) leaves the
-wait as it is, or makes it longer when GitHub declares a later end. `run.log` (stderr for `devloop
-watch`) records the opening and each extension, with the call, the kind, the end and whether
+wait as it is, or makes it longer when GitHub declares a later end (`lengthened`), without
+reading `GET /rate_limit`. A read repeated after a transient error asks for the wait again
+after its pause: one opened meanwhile, by another client, stops it unsent. `run.log` (stderr
+for `devloop watch`) records the opening and each extension, with the call, the kind, the end and whether
 GitHub declared it, and the end of the episode, each once, by the client that made it; never the
 token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
 repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
 run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
 next round, without counting a failed round and without moving its state past the latest
-complete round ([guide](guide.md#continuous-loop)). The wait in `devloop watch` is the one of the
-directory of its state: the `state_dir` by default, the same as the loop's; a `--state` in
-another directory has a wait of its own. A file that cannot be read holds nothing; one that cannot
+complete round ([guide](guide.md#continuous-loop)). The wait in `devloop watch` is always the one
+of the `state_dir` of the project, the same as the loop's: `--state` moves only its cursor, the
+state of its rounds. A file that cannot be read holds nothing; one that cannot
 be written is logged, and the refusal fails as a call without the wait.
 
 ### Clone and fetch of the managed repository
