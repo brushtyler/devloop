@@ -359,7 +359,27 @@ esac''')
         if (self.tmux_dir / f'{session}.meta').exists():
             (self.tmux_dir / f'{session}.pane').write_text('› \n? for shortcuts\n')
 
-    def run_wait(self, proj, *args, role_session=None, start_id=None, tmux_pane=None):
+    # The longest confirmation window of role-wait.sh (DELIVER_CONFIRM_TIMEOUT): the tests that
+    # count the retries of Enter use it, not a short --delivery-timeout (#1176).
+    RETRY_WINDOW = '10'
+
+    def fast_retry_ops(self):
+        """A copy of ops/ whose role-wait.sh retries Enter on a stuck draft after every poll, not
+        every DELIVER_RETRY_POLLS polls (#1176): with the production interval a retry takes about
+        2s of real time, and a loaded host fits none in a short window. Only the interval changes:
+        the number of retries, the window and the classification are those of the script."""
+        copy = self.tmp / 'ops-fast-retry'
+        if not copy.exists():
+            (copy / 'host').mkdir(parents=True)
+            shutil.copy(OPS / 'lib.sh', copy / 'lib.sh')
+            text = (OPS / 'host/role-wait.sh').read_text()
+            self.assertIn('\nDELIVER_RETRY_POLLS=5\n', text)
+            self.assertIn(f'\nDELIVER_CONFIRM_TIMEOUT={self.RETRY_WINDOW}\n', text)
+            (copy / 'host/role-wait.sh').write_text(
+                text.replace('\nDELIVER_RETRY_POLLS=5\n', '\nDELIVER_RETRY_POLLS=1\n'))
+        return copy
+
+    def run_wait(self, proj, *args, role_session=None, start_id=None, tmux_pane=None, ops=OPS):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), HOME=str(self.role_home), LC_ALL='C.UTF-8')
         env.pop('DEVLOOP_ROLE_SESSION', None)
@@ -372,7 +392,7 @@ esac''')
         if tmux_pane is not None:
             env['TMUX_PANE'] = tmux_pane
         return subprocess.run(
-            [BASH, str(OPS / 'host/role-wait.sh'), '--role', 'supervisor',
+            [BASH, str(ops / 'host/role-wait.sh'), '--role', 'supervisor',
              '--params', str(proj['params']), *args],
             capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60,
         )
@@ -985,16 +1005,18 @@ esac''')
         delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
         cursor_path = proj['mine'] / 'events.cursor'
 
-        # Case A: Stuck in draft permanently (exact Sicurgest 03:38-03:40 UTC failure).
+        # Case A: Stuck in draft permanently (exact Sicurgest 03:38-03:40 UTC failure). The
+        # retries are counted: fast retry interval and the longest window (#1176).
         self.set_behavior(session, 'draft_stuck')
         before_cursor = cursor_path.read_text()
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '3',
-                             role_session=session, start_id='start-1121-a')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-1121-a',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append(['issue #1121 labels +agent:ready'])
         self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
-                   'stuck draft recorded delivery-failed')
+                   'stuck draft recorded delivery-failed', seconds=60)
         self.assertIn('bozza-non-inviata', failed_marker.read_text())
         self.assertFalse(delivery_ok.exists())
         self.assertFalse(delivered.exists())
@@ -1025,8 +1047,9 @@ esac''')
         self.set_behavior(session, 'retry_once')
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '6',
-                             role_session=session, start_id='start-1121-a')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-1121-a',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append(['PR #1121 CI pass @abcdef1'])
         self.wait_delivered(proj, 'retry_once delivered after 2nd Enter')
@@ -1196,18 +1219,20 @@ esac''')
         cursor_path = proj['mine'] / 'events.cursor'
 
         # Stuck draft whose title contains "Working (12s)" -> must send Enter retries, fail with
-        # bozza-non-inviata, restore cursor, and NEVER write delivery-ok.
+        # bozza-non-inviata, restore cursor, and NEVER write delivery-ok. The retries are counted:
+        # fast retry interval and the longest window (#1176).
         self.set_behavior(session, 'draft_stuck')
         before_cursor = cursor_path.read_text()
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '3',
-                             role_session=session, start_id='start-r2-1')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-r2-1',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append([
             'new issue #123 [agent:ready] Correggere Working (12s) nel pannello',
         ])
         self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
-                   'draft with Working ( in title failed as bozza-non-inviata')
+                   'draft with Working ( in title failed as bozza-non-inviata', seconds=60)
         keys = self.sent_keys(session)
         self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
         self.assertGreaterEqual(sum(1 for k in keys if k == 'KEY:Enter'), 2, keys)
