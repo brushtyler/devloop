@@ -170,6 +170,16 @@ TEXTS = Catalog(
                                '(`default_available`): the supervisor may accept them with '
                                '`/devloop {accept}`, or decide otherwise with `/devloop {decide} '
                                '<decisions>`.'),
+        # #1184: a readiness check whose gaps are all tools not available, a technical
+        # impediment; its evidence, the gaps, follows.
+        'preflight_tool': ('Technical impediment: the readiness check could not complete, '
+                           'because a tool, an access or a resource is not available '
+                           '(`tool_unavailable` gaps only). It is not a decision: the '
+                           'implementation stays stopped, and the other work goes on. What the '
+                           'check reported:\n\n{gaps}\n\nOnce the tool is back, a retry of the '
+                           'step `preflight` runs the check again, within the limits of the '
+                           'retries; a gap of product, trust or explicit requirements in the '
+                           'new outcome goes to the operator as any other.'),
         # #672: a missing prerequisite named without the number of its issue.
         'prerequisite_preflight': ('The readiness check found only missing prerequisites, and '
                                    'not the number of the issue of each: {listed}.'),
@@ -614,6 +624,15 @@ TEXTS = Catalog(
                                'proposto (`default_available`): il supervisore può accettarli '
                                'con `/devloop {accept}`, o decidere diversamente con `/devloop '
                                '{decide} <decisioni>`.'),
+        'preflight_tool': ('Impedimento tecnico: il controllo di prontezza non è riuscito a '
+                           'concludersi, perché uno strumento, un accesso o una risorsa non è '
+                           'disponibile (solo lacune `tool_unavailable`). Non è una decisione: '
+                           'l\'implementazione resta ferma, e gli altri lavori proseguono. Il '
+                           'riscontro del controllo:\n\n{gaps}\n\nQuando lo strumento è di '
+                           'nuovo disponibile, un retry del passo `preflight` ripete il '
+                           'controllo, entro i limiti dei retry; una lacuna di prodotto, di '
+                           'fiducia o di requisiti espliciti nel nuovo esito va all\'operatore '
+                           'come ogni altra.'),
         'prerequisite_preflight': ('Il controllo di prontezza ha trovato solo prerequisiti '
                                    'mancanti, e non il numero dell\'issue di ciascuno: '
                                    '{listed}.'),

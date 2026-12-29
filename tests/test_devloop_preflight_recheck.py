@@ -496,7 +496,7 @@ class RerouteTests(Case):
         """Issue #7 blocked by a critical check, then checked again on a recheck of the
         operator's with ``gaps``."""
         d = self.make()
-        self.blocked(d, gap('tool_unavailable'))
+        self.blocked(d, gap('operator_decision'))
         self.assertEqual(self.escalations(), [])
         self.gh.say(7, 'brushtyler', '/devloop recheck')
         self.assertEqual(self.planned(d), [('preflight', 7)])
@@ -544,7 +544,7 @@ class RerouteTests(Case):
 
     def test_a_block_someone_else_added_stays_with_the_operator(self):
         d = self.make()
-        self.blocked(d, gap('tool_unavailable'))
+        self.blocked(d, gap('operator_decision'))
         self.gh.label_log[(7, HUMAN)].append('brushtyler')
         self.runner.outputs.append(checked(False, [gap('default_available', 'JSON')]))
         d._do_preflight(7)

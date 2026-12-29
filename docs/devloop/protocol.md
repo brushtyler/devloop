@@ -542,6 +542,17 @@ dispatcher writes a `notice` escalation with `to: supervisor` after it, adds
 `agent:needs-supervisor` and then removes `agent:needs-operator`. Otherwise the record stays
 `blocked` and the block stays with the operator.
 
+A failed outcome whose gaps are all `tool_unavailable`, none `repository_dependent` nor with a
+`prerequisite`, and with no split, records `class` `tool_failure` (#1184,
+[Tools not available](guide.md#tools-not-available)): the record is never `blocked`, and the
+dispatcher writes after it a `notice` escalation of class `tool_failure` with `step`
+`preflight` and the `key` of the check's input (`base` and `request`), to the supervisor or to
+the operator as `_supervised` routes it; routed to the supervisor, a block the check owned
+goes. Its comment ends with how a retry runs the check again, not with the resume of a block
+of the check. A reused outcome (`preflight_block`) escalates the same way, with the `base` of
+its record, or to the operator with no `step` when it has none. A block someone else set keeps
+the outcome as it is, with no escalation.
+
 On a request of a person (#468), `/devloop recheck` from a trusted user or `agent:ready` added
 again by one of the issue's admitters, the check runs; the coordinator's `agent:ready` (#528)
 counts no more since #963, nor its `/devloop recheck` since #964
