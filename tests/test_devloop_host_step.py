@@ -1117,6 +1117,57 @@ class ProjectTablesTests(unittest.TestCase):
         self.assertEqual(seen[-1], ['prompts'], self.logs)
         self.assertEqual(len(seen), 2)
 
+    def test_a_reload_without_tests_tells_the_modes_still_in_use(self):
+        # #1172: [tests] removed while `run` turns: local_tests, ci_rerun_unrelated and [tests]
+        # wait for a restart, so the warning tells the effects to come from the modes in use.
+        project = self.tmp / 'project.toml'
+        project.write_text('test_cmd = "python3 -m unittest"\n\n[tests]\n'
+                           'selection = "python-unittest-modules"\nci_log_format = "run-tests"\n',
+                           encoding='utf-8')
+        local = self.tmp / 'config.local.toml'
+
+        def overlay(modes):
+            local.write_text(modes + 'repo = "acme/widget"\ntrusted_users = ["acme-operator"]\n'
+                             + devloop_project.toml_text(
+                                 {'apps': devloop_project.identity()['apps']})
+                             + '\n', encoding='utf-8')
+
+        overlay('local_tests = "changed"\nci_rerun_unrelated = true\n')
+        cfg = config.load_config(None, local, project)
+        warn = cli.project_tables_warning(ALERT_ISSUE, self.tmp, self.gh, out=self.logs.append)
+        reloader = config.Reloader(cfg, None, local, project, log=self.logs.append,
+                                   notice=cli.tables_notice(warn, cfg))
+        reloader.refresh()
+        self.assertEqual(len(self.comments), 1)  # [prompts] only
+        self.assertFalse(any('after a restart' in line for line in self.logs), self.logs)
+        overlay('local_tests = "full"\n')
+        project.write_text('test_cmd = "python3 -m unittest"\n', encoding='utf-8')
+        running = reloader.refresh()
+        # The behaviour of the reload stays: the modes in use are those of the start.
+        self.assertEqual((running.local_tests, running.ci_rerun_unrelated,
+                          running.tests.selection, running.tests.ci_log_format),
+                         ('changed', True, 'python-unittest-modules', 'run-tests'))
+        self.assertIn('config: without [tests] the local tests do not change: local_tests = '
+                      '"full" runs the whole test_cmd, which needs no selection', self.logs)
+        self.assertIn('config: these effects of [tests] apply only after a restart: until then '
+                      'the running values stay in use, local_tests = "changed", '
+                      'ci_rerun_unrelated = true, [tests] selection = "python-unittest-modules", '
+                      '[tests] ci_log_format = "run-tests", as for every key that needs a '
+                      'restart', self.logs)
+        self.assertTrue(any(line.startswith('config: local_tests, ci_rerun_unrelated, tests')
+                            and 'the change applies only after a restart' in line
+                            for line in self.logs), self.logs)
+        _, body = self.comments[-1]
+        self.assertIn('- these effects of `[tests]` apply only after a restart: until then the '
+                      'running values stay in use, `local_tests = "changed"`', body)
+        # After the restart the modes in use are those of the warning: no restart line.
+        self.logs.clear()
+        restarted = config.load_config(None, local, project)
+        self.assertEqual((restarted.local_tests, restarted.ci_rerun_unrelated), ('full', False))
+        warn(config.missing_project_tables(reloader._data),
+             config.requested_tests(reloader._data), config.tests_in_use(restarted))
+        self.assertFalse(any('after a restart' in line for line in self.logs), self.logs)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6007,7 +6007,11 @@ The copy still starts. The effects tell what is degraded from what is not (#1172
   lines; with it already off, only the summary.
 
 The modes named are those the configuration asks for: the fallbacks, and the thresholds and
-checks of the merge, are the same as without the warning.
+checks of the merge, are the same as without the warning. At a reload of `run` these effects
+are those of the next start: `local_tests`, `ci_rerun_unrelated` and `[tests]` change only
+after a restart. When the modes in use differ from them (for example `[tests]` removed while
+`local_tests = "changed"` runs with its selection), one more line says that the effects apply
+only after a restart and names the values still in use until then.
 
 devloop may import only the Python standard library, itself and the `core` package, and a test
 enforces this (`tests/test_devloop_boundary.py`). [ADR 0001](../adr/0001-prodotto-unico-fasi-su-tracker.md) kept

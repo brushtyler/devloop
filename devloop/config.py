@@ -3301,10 +3301,8 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
     # ADR 0006, R5: without a selection ``changed`` is ``full``, a project without a strategy
     # loses no test; without a format of the CI logs and a selection nothing tells the failed
     # modules or their pertinence, so a CI failure is never re-run without a round.
-    if local_tests == 'changed' and not tests.selection:
-        local_tests = 'full'
-    ci_rerun = ci_rerun and bool(tests.ci_log_format) and bool(tests.selection)
-    prepare = parse_prepare(data.get('prepare', {}))
+    local_tests, ci_rerun = effective_tests(local_tests, ci_rerun, tests)
+    prepare =parse_prepare(data.get('prepare', {}))
     test_cost = parse_test_cost(data.get('test_cost', {}))
     quota_thresholds = parse_quota(data.get('quota', {}))
     playwright_browsers = parse_playwright(data.get('playwright', {}))
@@ -3711,6 +3709,21 @@ def requested_tests(data):
     with them what changes, and what does not (#1172)."""
     return (data.get('local_tests', Config.local_tests),
             data.get('ci_rerun_unrelated', Config.ci_rerun_unrelated) is True)
+
+
+def effective_tests(local_tests, ci_rerun, tests):
+    """``(local_tests, ci_rerun_unrelated)`` as they run with the ``Tests`` ``tests``: the
+    fallbacks of ADR 0006, R5 (``parse_config``)."""
+    if local_tests == 'changed' and not tests.selection:
+        local_tests = 'full'
+    return local_tests, ci_rerun and bool(tests.ci_log_format) and bool(tests.selection)
+
+
+def tests_in_use(cfg):
+    """The test modes the configuration ``cfg`` runs with: ``(local_tests, ci_rerun_unrelated,
+    selection, ci_log_format)``. ``Reloader`` keeps them until a restart, so on a reload they
+    can differ from those of the files just read (#1172)."""
+    return cfg.local_tests, cfg.ci_rerun_unrelated, cfg.tests.selection, cfg.tests.ci_log_format
 
 
 def _check_project(table, schema, overlay, where=''):
