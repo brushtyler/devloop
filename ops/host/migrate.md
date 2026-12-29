@@ -5914,18 +5914,35 @@ aggiunto allo stesso utente) vale solo per un server nuovo. La casella fra i ruo
 sessione senza quel gruppo non legge la sua casella né scrive il battito, e prima di #1169 lo si
 sapeva solo al limite dell'avvio (`--startup-timeout`, 300 secondi per default).
 
-Con #1169 `ops/host/start-role.sh`, prima di avviare la sessione del supervisore, legge i gruppi
-del processo del server tmux già attivo dell'utente del ruolo (`ops_tmux_stale_groups` di
-`ops/lib.sh`, da `/proc/<pid>/status`) e li confronta con quelli configurati (`id -G`). Se il
-server non ha `COORDINATION_GROUP` e la configurazione dell'utente lo ha, si ferma subito, con
-codice 1, **senza avviare la sessione**: dice che il server ha i gruppi di quando è partito, quanti
-gruppi configurati mancano al processo (fra cui `$COORDINATION_GROUP`), quanti ne ha il processo
-non più configurati, quante sessioni ha il server, e rimanda a questa sezione. Il testo ha solo
-nomi di parametri e numeri: né l'utente, né i nomi dei gruppi, né il pid, né percorsi dell'host
-(#583). Senza server tmux dell'utente (la ripartenza ordinaria) la sessione nasce in un server
-nuovo con i gruppi configurati, e l'avvio è quello di prima; se i gruppi del processo non si
-leggono, l'avvio prosegue con un `ATTENZIONE`. `role start`, `role boot`, `role restart` e
-`resume`, che eseguono `start-role.sh` del checkout dell'operatore, si fermano allo stesso modo.
+Con #1169 `ops/host/start-role.sh`, prima di avviare la sessione del supervisore, verifica
+l'accesso effettivo della sessione nuova alla sua casella (`$COORDINATION_DIR/to-supervisor`, in
+lettura) e alla directory del battito (`$COORDINATION_DIR/$COORDINATION_HEARTBEAT`, in scrittura)
+nel contesto in cui la sessione nascerà (`ops_role_session_access` di `ops/lib.sh`): nel server
+tmux già attivo dell'utente del ruolo, se c'è, con `tmux run-shell`, che esegue la sonda in un
+processo figlio del server, con le sue credenziali (i gruppi di quando è partito, e le ACL); senza
+server, come l'utente con `sudo`, il contesto del server nuovo. Ogni sonda ha un limite di 10
+secondi e non cambia permessi, gruppi né sessioni. Con un accesso negato lo script si ferma subito,
+con codice 1, **senza avviare la sessione**, e dice gli accessi negati; per spiegarli legge i
+gruppi del processo del server (`ops_tmux_stale_groups`, da `/proc/<pid>/status`) e li confronta
+con quelli configurati (`id -G`):
+
+- se il server non ha `COORDINATION_GROUP` e la configurazione dell'utente lo ha, dice che il
+  server ha i gruppi di quando è partito, quanti gruppi configurati mancano al processo (fra cui
+  `$COORDINATION_GROUP`), quanti ne ha il processo non più configurati, quante sessioni ha il
+  server, e rimanda a [il rimedio](#il-rimedio);
+- altrimenti (il server ha il gruppo, o non c'è un server) dice che i gruppi non spiegano il
+  diniego, o che non si leggono, e rimanda a [un accesso negato con i
+  gruppi](#un-accesso-negato-con-i-gruppi).
+
+Un accesso concesso non si rifiuta per i gruppi: con un'ACL che dà la casella all'utente, il server
+senza il gruppo avvia la sessione. Se la sonda nel server non dà esito (`run-shell` senza risposta,
+oltre il limite, o con un'uscita che non è quella della verifica), decide il confronto dei gruppi: senza il gruppo lo script si ferma come sopra;
+con i gruppi che non si leggono l'avvio prosegue con un `ATTENZIONE`. Il testo ha solo nomi di
+parametri e numeri: né l'utente, né i nomi dei gruppi, né il pid, né percorsi dell'host (#583).
+Senza server tmux dell'utente e con gli accessi (la ripartenza ordinaria) la sessione nasce in un
+server nuovo con i gruppi configurati, e l'avvio è quello di prima. `role start`, `role boot`,
+`role restart` e `resume`, che eseguono `start-role.sh` del checkout dell'operatore, si fermano
+allo stesso modo.
 
 Questa è la prima tranche: la diagnosi e l'avviso prima del limite dell'avvio. Nessuna correzione
 strutturale (un socket tmux per progetto, il riavvio automatico delle sessioni degli altri
@@ -5961,6 +5978,24 @@ dallo stesso utente: chiuderle li ferma, quindi lo decide l'operatore. Come root
 
 4. **il riavvio**, prima del progetto che si è fermato sulla diagnosi, poi degli altri dello stesso
    utente: `devloop --project <progetto> role start supervisor`, che aspetta il primo battito.
+
+### Un accesso negato con i gruppi
+
+Quando `start-role.sh` si ferma perché la sessione nuova non accede alla casella o al battito, ma i
+gruppi non lo spiegano (il server ha `COORDINATION_GROUP`, o non c'è un server), sono i permessi
+della casella fra i ruoli: `start-role.sh` non li cambia. Come root, con la manutenzione del
+progetto aperta:
+
+1. **la diagnosi**, in sola lettura: `sudo bash <checkout>/ops/host/start-role.sh --params
+   <parametri> --check-helpers supervisor` e `sudo bash <checkout>/ops/host/check-host.sh --params
+   <parametri> --no-apps`, che dicono gli accessi da fare;
+2. **i permessi previsti per il ruolo**, prima con `--dry-run`: `sudo bash
+   <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run`, poi senza, che rimette
+   la casella `root:COORDINATION_GROUP` 2770 e il gruppo dell'utente. Un'azione inattesa ferma il
+   passo per chiedere all'operatore; un'ACL o un permesso diverso da quelli del setup lo decide
+   l'operatore;
+3. **il riavvio**: `devloop --project <progetto> role start supervisor`, che aspetta il primo
+   battito.
 
 ### Comandi
 
@@ -6006,6 +6041,17 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
    ```bash
    sudo bash -c '. <checkout>/ops/lib.sh; PARAMS_FILE=$1; ops_load_params
        ops_tmux_stale_groups "$SUPERVISOR_USER" "$COORDINATION_GROUP" && echo "uscita: 0" || echo "uscita: $?"' _ <parametri>
+   ```
+
+   Poi l'accesso effettivo della sessione nuova alla casella e al battito, con la sonda che usa
+   `start-role.sh` (nel server tmux già attivo, se c'è; altrimenti come l'utente): esce con 0 se
+   gli accessi ci sono, con 1 e le righe `da fare:` se uno è negato (con il gruppo mancante, [il
+   rimedio](#il-rimedio); altrimenti [un accesso negato con i
+   gruppi](#un-accesso-negato-con-i-gruppi)), con 2 se la sonda non dà esito:
+
+   ```bash
+   sudo bash -c '. <checkout>/ops/lib.sh; PARAMS_FILE=$1; ops_load_params
+       ops_role_session_access supervisor "$SUPERVISOR_USER" && echo "uscita: 0" || echo "uscita: $?"' _ <parametri>
    ```
 
    La prova del caso reale, un server tmux già attivo e poi un progetto aggiunto allo stesso

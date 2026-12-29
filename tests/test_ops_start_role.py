@@ -112,6 +112,15 @@ case $1 in
         [ "$2 $3" = '-F #{pid}' ] || exit 2
         printf '%s\\n' "$OPS_TEST_TMUX_PID" "$OPS_TEST_TMUX_PID"
         exit 0 ;;
+    run-shell)
+        # #1169: the command, with the formats of tmux (## is a #), in a child of the server,
+        # here with the credentials of the user of the tests; its output is that of the client.
+        # With .run-shell-silent, a tmux that gives no output.
+        [ -n "${OPS_TEST_TMUX_PID:-}" ] && [ $# -eq 2 ] || exit 1
+        [ ! -e "$OPS_TEST_CALLS.run-shell-silent" ] || exit 0
+        command=$(printf '%s' "$2" | sed 's/##/#/g')
+        /bin/sh -c "$command"
+        exit 0 ;;
     new-session)
         echo "$size" >> "$OPS_TEST_CALLS.tmux-size"
         shift

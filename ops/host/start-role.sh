@@ -40,10 +40,12 @@
 # Per host dichiara solo la creazione della sessione: l'agent dell'host non scrive battiti, e il
 # suo avvio non si verifica.
 #
-# Prima di avviare il supervisore, se l'utente del ruolo ha già un server tmux (#1169), confronta i
-# gruppi del processo del server, che la sessione nuova eredita, con quelli configurati: senza il
-# gruppo della casella fra i ruoli, che l'utente ha ricevuto dopo l'avvio del server, si ferma
-# subito, senza avviare la sessione, con la differenza e il rimedio di ops/host/migrate.md.
+# Prima di avviare il supervisore (#1169) verifica l'accesso effettivo della sessione nuova alla
+# sua casella e al battito, nel contesto in cui nascerà: il server tmux già attivo dell'utente del
+# ruolo, se c'è (con tmux run-shell), o il server nuovo. Con un accesso negato si ferma subito,
+# senza avviare la sessione: se il processo del server non ha il gruppo della casella fra i ruoli,
+# che l'utente ha ricevuto dopo l'avvio del server, con la differenza fra i gruppi configurati e
+# quelli del processo; in ogni caso con il rimedio di ops/host/migrate.md.
 #
 # Con --check (#753) non avvia nulla: verifica che la CLI del ruolo (quella di [roles.<ruolo>], o
 # quella di --cli) sia pronta per l'utente del ruolo, con ops_cli_readiness di ops/lib.sh
@@ -575,23 +577,45 @@ if [ "$DRY_RUN" != 1 ]; then
     if [ -n "$PROJECT" ] && "${AS_ROLE[@]}" tmux has-session -t "=devloop-$ROLE" >/dev/null 2>&1; then
         die "la sessione devloop-$ROLE di $ROLE_USER, con il nome di prima di #629, esiste già: chiuderla prima (sudo -u $ROLE_USER -H tmux kill-session -t =devloop-$ROLE), o entrarci (sudo -u $ROLE_USER -H tmux attach -t devloop-$ROLE)"
     fi
-    # I gruppi del server tmux già attivo dell'utente del ruolo (#1169): la sessione nuova nasce in
-    # quel server e ne ha i gruppi, di quando è partito. Senza il gruppo della casella, che la
-    # configurazione dell'utente ha ricevuto dopo (un progetto aggiunto allo stesso utente, #643),
-    # il ruolo non leggerebbe la sua casella né scriverebbe il battito, e lo si saprebbe solo al
-    # limite dell'avvio: lo script si ferma prima di avviare la sessione, con la differenza fra i
-    # gruppi e il rimedio. Il testo ha solo nomi di parametri e numeri (#583). Senza server, la
-    # sessione nasce in un server nuovo con i gruppi configurati: la ripartenza ordinaria.
+    # L'accesso effettivo della sessione nuova alla casella e al battito (#1169), nel contesto in
+    # cui nascerà: il server tmux già attivo dell'utente del ruolo, se c'è, di cui eredita le
+    # credenziali di quando è partito (ops_role_session_access, con tmux run-shell); senza, il
+    # server nuovo, con i gruppi configurati. Un accesso negato si saprebbe solo al limite
+    # dell'avvio: lo script si ferma prima di avviare la sessione. I gruppi del processo del server
+    # confrontati con quelli configurati (ops_tmux_stale_groups) spiegano il diniego: senza il
+    # gruppo della casella, che la configurazione dell'utente ha ricevuto dopo (un progetto
+    # aggiunto allo stesso utente, #643), il rimedio è un server nuovo; con il gruppo, sono i
+    # permessi della casella. Quando la sonda non dà esito, decide il confronto dei gruppi. Un
+    # accesso concesso (per esempio da un'ACL) non si rifiuta per i gruppi. Lo script non cambia
+    # permessi né sessioni; il testo ha solo nomi di parametri e numeri (#583).
     if [ "$ROLE" != host ]; then
-        stale_rc=0
-        stale=$(ops_tmux_stale_groups "$ROLE_USER" "$COORDINATION_GROUP") || stale_rc=$?
+        access_rc=0
+        access=$(ops_role_session_access "$ROLE" "$ROLE_USER") || access_rc=$?
+        stale_rc=1
+        if [ "$access_rc" != 0 ]; then
+            stale_rc=0
+            stale=$(ops_tmux_stale_groups "$ROLE_USER" "$COORDINATION_GROUP") || stale_rc=$?
+        fi
+        denied=''
+        [ -z "$access" ] || denied="
+Accessi negati alla sessione nuova:
+$access"
         if [ "$stale_rc" = 0 ]; then
             read -r stale_missing stale_extra stale_sessions <<<"$stale"
-            die "il server tmux già attivo di \$SUPERVISOR_USER ha i gruppi di quando è partito: non ha \$COORDINATION_GROUP, il gruppo della casella fra i ruoli, che la configurazione dell'utente gli dà. La sessione nuova nascerebbe in quel server, e il $ROLE non leggerebbe la sua casella (\$COORDINATION_DIR/to-$ROLE) né scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.
+            die "il server tmux già attivo di \$SUPERVISOR_USER ha i gruppi di quando è partito: non ha \$COORDINATION_GROUP, il gruppo della casella fra i ruoli, che la configurazione dell'utente gli dà. La sessione nuova nascerebbe in quel server, e il $ROLE non leggerebbe la sua casella (\$COORDINATION_DIR/to-$ROLE) né scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.$denied
 Gruppi configurati che il processo del server non ha: $stale_missing, fra cui \$COORDINATION_GROUP; gruppi del processo non più configurati: $stale_extra; sessioni aperte nel server: $stale_sessions.
 Rimedio: ops/host/migrate.md, «I gruppi del server tmux all'avvio del supervisore (#1169)»: il server esce con la sua ultima sessione, e il server nuovo che avvia start-role.sh ha i gruppi configurati."
-        elif [ "$stale_rc" = 2 ]; then
-            warn "non leggo i gruppi del processo del server tmux già attivo di \$SUPERVISOR_USER: la sessione nuova ne avrà i gruppi, non verificati (#1169)"
+        elif [ "$access_rc" = 1 ]; then
+            if [ "$stale_rc" = 2 ]; then
+                groups_note="I gruppi del processo del server tmux già attivo di \$SUPERVISOR_USER non si leggono: il diniego non si attribuisce ai gruppi."
+            else
+                groups_note="I gruppi non spiegano il diniego: il server tmux di \$SUPERVISOR_USER, se c'è, ha \$COORDINATION_GROUP, o la configurazione dell'utente non lo ha (lo dice start-role.sh --check-helpers)."
+            fi
+            die "la sessione nuova del $ROLE non leggerebbe la sua casella o non scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.$denied
+$groups_note
+Rimedio: ops/host/migrate.md, «I gruppi del server tmux all'avvio del supervisore (#1169)», «Un accesso negato con i gruppi»: setup-$ROLE.sh rimette i permessi della casella fra i ruoli."
+        elif [ "$access_rc" = 2 ] && [ "$stale_rc" = 2 ]; then
+            warn "non verifico l'accesso della sessione nuova alla casella e al battito nel server tmux già attivo di \$SUPERVISOR_USER, né ne leggo i gruppi: la sessione nuova ne avrà le credenziali, non verificate (#1169)"
         fi
     fi
 fi
