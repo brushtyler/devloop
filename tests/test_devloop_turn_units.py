@@ -791,6 +791,14 @@ class HelperScriptTests(unittest.TestCase):
             # A kill extraneous to the unit: another unit, another slice, the whole host.
             'another unit': ('oom-kill', [kernel_oom(other, other),
                                           kernel_oom(unit_b, unit_b)], a, 'unknown'),
+            # A kill of the shared limit, but of another turn only: the result of the unit is
+            # oom-kill, yet no line of the kernel attributes the limit to it.
+            'shared, another turn only': ('oom-kill', [kernel_oom(unit_b, SLICE),
+                                                       kernel_oom(other, SLICE)], a, 'unknown'),
+            # A line of another unit comes first: the limit is that of the line of the unit.
+            'turn, after another victim': ('oom-kill', [kernel_oom(unit_b, SLICE, pid=1),
+                                                        kernel_oom(unit_a, unit_a, pid=2)], a,
+                                           'turn'),
             'the whole host': ('oom-kill', [kernel_oom(unit_a)], a, 'unknown'),
             'another limit': ('oom-kill', [kernel_oom(unit_a, '/devloop.slice')], a, 'unknown'),
             'no line': ('oom-kill', [], a, 'unknown'),
