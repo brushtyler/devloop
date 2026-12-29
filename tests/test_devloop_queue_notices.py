@@ -23,12 +23,14 @@ from unittest import mock
 import test_devloop_prerequisites as prerequisites
 import test_devloop_supervisor_authorization as auth_tests
 from devloop import __main__ as main
-from devloop import config, notify, queuenotice, runloop
+from devloop import config, notify, queuenotice, runloop, sharednotice
 from devloop.config import ConfigError, NotifyPolicy
 from devloop.planning import Snapshot, plan
 from devloop.queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
 from helpers import devloop_project
 from test_devloop import CFG
+from test_devloop import pr as planned_pr
+from test_devloop import ready as planned_ready
 from test_devloop_notify import envelope_lines
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +245,20 @@ class StoppedQueueTests(Base):
                 main.run_loop(CFG, self.state, dispatcher, 1200)
         self.assertEqual(self.notices.gap, 2400)
 
+    def test_run_gives_the_stream_of_the_events_to_the_notices(self):
+        """#1156: the saturation of the queue goes to the stream the supervisor reads too, through
+        the producer of the loop, the one writer of its numbers."""
+        dispatcher = types.SimpleNamespace(queue_notices=self.notices, identities=None, gh=None)
+        with mock.patch.object(main.watch.Trust, 'from_config'), \
+                mock.patch.object(main.report, 'build', return_value=None), \
+                mock.patch.object(main.watch, 'Watcher'), \
+                mock.patch.object(main.events, 'Stream') as stream:
+            stream.return_value.alert_issue.side_effect = RuntimeError('stop here')
+            with self.assertRaises(RuntimeError):
+                main.run_loop(CFG, self.state, dispatcher, 1200)
+        self.assertIsInstance(self.notices.publish.__self__, main.events.Producer)
+        self.assertEqual(self.notices.publish.__func__, main.events.Producer.publish)
+
     def test_a_state_that_cannot_be_read_starts_again(self):
         (self.state / queuenotice.STATE_FILE).write_text('not json')
         self.tick()
@@ -251,9 +267,11 @@ class StoppedQueueTests(Base):
         self.assertEqual(len(self.notifier.sent), 1)
 
 
-def pr(number, *labels):
-    """An open PR with ``labels``, whose merge mode devloop does not know."""
-    return types.SimpleNamespace(number=number, labels=set(labels), merge_mode=None)
+def pr(number, *labels, issue=0, ci_block=''):
+    """An open PR with ``labels``, whose merge mode devloop does not know, of ``issue``, waiting
+    on the CI cause ``ci_block`` of its escalation (#1156)."""
+    return types.SimpleNamespace(number=number, labels=set(labels), merge_mode=None,
+                                 issue=issue or 1000 + number, ci_block=ci_block)
 
 
 class BlockedBacklogTests(Base):
@@ -489,6 +507,316 @@ class BlockedBacklogTests(Base):
         self.assertIn('#9 (in escalation, agent:needs-operator)', notice.stopped)
 
 
+def parked_prs(count, first=20):
+    """``count`` PRs parked in agent:needs-operator (``planning.parked``), as the snapshot reads
+    them."""
+    return [planned_pr(first + i, issue=40 + i, labels=('agent:needs-operator',))
+            for i in range(count)]
+
+
+def ci_blocked(number, cause='ci_artifact_quota', label='agent:needs-supervisor'):
+    """A PR escalated ``ci_infrastructure`` whose head waits on ``cause`` (``ci_block``)."""
+    found = planned_pr(number, issue=60 + number, labels=(label,), checks='fail')
+    found.ci_block = cause
+    return found
+
+
+class SaturationTests(Base):
+    """#1156: admitted work that would start or move on without a common block of capacity or
+    of CI, impeded by it for ``queue_stopped_minutes``: one urgent notice per block, in the
+    mailbox and in the stream of the events, with its start, its work, its cause, the first next
+    authorized action and when it ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = dataclasses.replace(CFG, language='English', max_open_prs=3,
+                                       max_parked_prs=3)
+        self.published = []
+        self.notices.publish = self.published.extend
+
+    def fresh(self):
+        notices = super().fresh()
+        notices.publish = getattr(self, 'published', []).extend
+        return notices
+
+    def tick(self, snap, after=0, intentional=False, active=False):
+        self.clock.now += after
+        self.notices.queue(snap, self.cfg, active)
+        self.notices.blocked(snap, self.cfg, active, dict, intentional)
+        self.notices.saturated(snap, self.cfg, intentional)
+
+    def saturated(self):
+        return self.events(queuenotice.QUEUE_SATURATED)
+
+    def key(self, cause, since=DAY):
+        return f'queue-saturated:-:{cause}.{int(since)}'
+
+    def stopped(self, issues=(7,), prs=5, extra=()):
+        return Snapshot(prs=parked_prs(prs) + list(extra),
+                        ready_issues=[planned_ready(n) for n in issues], working_issues=[])
+
+    def test_five_parked_prs_over_three_with_a_normal_issue_ready(self):
+        snap = self.stopped()
+        self.assertFalse([a for a in plan(snap, self.cfg) if a.number == 7])  # it cannot start
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR - 60)
+        self.assertEqual(self.notifier.sent, [])
+        self.tick(snap, after=60)
+        for _ in range(4):  # only the age grows
+            self.tick(snap, after=HOUR)
+        ((event, key, text, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', self.key('max-parked-prs')))
+        self.assertEqual(notice.kind(), notify.URGENT)
+        self.assertEqual(notice.since, DAY)
+        self.assertEqual(notice.stopped, (
+            'the queue: 1 admitted items impeded by the limit `max_parked_prs` (5/3 PRs parked) '
+            '(#7); held by PR #20, PR #21, PR #22, PR #23, PR #24'))
+        self.assertIn('merge or close the parked PRs', notice.action)
+        self.assertEqual(notice.actor, 'the operator')
+        for part in ('URGENT: since 2026-12-09T10:00:00Z', 'Cause (verified)',
+                     'First next authorized action', 'It ends when no admitted work waits',
+                     'a single start is not the end', '`priority:high`'):
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+        self.assertNotIn('@', text)
+        # One urgent notice: neither the blocked backlog nor the stopped queue tells it too.
+        self.assertEqual(self.events(QUEUE_BLOCKED), [])
+        self.assertEqual(self.events(QUEUE_STOPPED), [])
+        # The same episode in the stream of the events, for the supervisor.
+        (line,) = self.published
+        self.assertTrue(line.startswith(f'{self.key("max-parked-prs")} (activation) urgent '
+                                        'since 2026-12-09T10:00:00Z'), line)
+        self.assertIn('next: merge or close the parked PRs', line)
+
+    def test_a_priority_high_issue_starts_by_the_exception(self):
+        snap = Snapshot(prs=parked_prs(5), working_issues=[],
+                        ready_issues=[planned_ready(7, priority='high')])
+        (action,) = [a for a in plan(snap, self.cfg) if a.number == 7]
+        self.assertIn('priority high', action.reason)
+        self.assertEqual(queuenotice.capacity_held(snap, self.cfg), {})
+        self.tick(snap)
+        self.tick(snap, after=3 * HOUR)
+        self.assertEqual(self.saturated(), [])
+        # Beside it, a normal issue is still impeded: only that one.
+        both = Snapshot(prs=parked_prs(5), working_issues=[],
+                        ready_issues=[planned_ready(7, priority='high'), planned_ready(8)])
+        self.assertEqual(queuenotice.saturation(both, self.cfg)['max-parked-prs']['issues'], [8])
+
+    def test_one_common_block_of_the_artifact_quota(self):
+        # Three PRs wait on the artifact quota and hold the slots of max_open_prs.
+        snap = Snapshot(prs=[ci_blocked(n) for n in (20, 21, 22)], working_issues=[],
+                        ready_issues=[planned_ready(7)])
+        self.assertFalse([a for a in plan(snap, self.cfg) if a.number == 7])
+        self.assertEqual(list(queuenotice.saturation(snap, self.cfg)), ['ci-artifact-quota'])
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR)
+        ((event, key, text, notice),) = self.notifier.sent  # one block, one notice
+        self.assertEqual((event, key), ('activation', self.key('ci-artifact-quota')))
+        self.assertIn('4 admitted items impeded by the artifact storage quota of GitHub '
+                      'Actions', notice.stopped)
+        self.assertIn('#7, PR #20, PR #21, PR #22', notice.stopped)
+        self.assertIn('`/devloop retry`', notice.action)
+        self.assertIn('Cause (verified)', text)
+        # Two PRs on the same cause are a common block, a single one is its own escalation.
+        two = Snapshot(prs=[ci_blocked(20), ci_blocked(21)], ready_issues=[], working_issues=[])
+        self.assertEqual(queuenotice.saturation(two, self.cfg)['ci-artifact-quota']['prs'],
+                         [20, 21])
+        one = Snapshot(prs=[ci_blocked(20)], ready_issues=[], working_issues=[])
+        self.assertEqual(queuenotice.saturation(one, self.cfg), {})
+
+    def test_a_pr_with_a_healthy_ci_in_progress(self):
+        healthy = planned_pr(30, issue=50, labels=('agent:review',), checks='pending')
+        self.tick(self.stopped())
+        # A PR whose CI runs halfway: it is not impeded, and the others still count.
+        snap = self.stopped(extra=[healthy])
+        self.tick(snap, after=HOUR, active=True)
+        self.tick(snap, after=HOUR, active=True)
+        ((event, key, _, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', self.key('max-parked-prs')))
+        self.assertNotIn('PR #30', notice.stopped)
+        # A single PR with a healthy CI, nothing else impeded: no urgency.
+        self.notifier.sent.clear()
+        alone = Snapshot(prs=[healthy], ready_issues=[], working_issues=[])
+        self.tick(alone, after=60)
+        self.tick(alone, after=3 * HOUR)
+        self.assertEqual([e for e, _ in self.saturated()], ['resolution'])
+        # Nor are the slots of max_open_prs taken by PRs that move on: the issue waits for them.
+        busy = Snapshot(prs=[planned_pr(n, issue=50 + n) for n in (30, 31, 32)],
+                        ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertEqual(queuenotice.capacity_held(busy, self.cfg), {7: 'max-open-prs'})
+        self.assertEqual(queuenotice.saturation(busy, self.cfg), {})
+
+    def test_a_partial_turnover_leaves_the_rest_stopped(self):
+        self.tick(self.stopped(issues=(7, 8)))
+        # One parked PR merged and one issue started before the threshold: the count goes on.
+        self.tick(self.stopped(issues=(8,), prs=4), after=HOUR)
+        self.tick(self.stopped(issues=(8,), prs=4), after=HOUR)
+        ((event, key, _, notice),) = self.notifier.sent
+        self.assertEqual((event, key), ('activation', self.key('max-parked-prs')))
+        self.assertEqual(notice.since, DAY)
+        # Another one moves on after the notice: the work changes, the episode stays.
+        self.tick(self.stopped(issues=(8, 9), prs=3), after=HOUR)
+        self.tick(self.stopped(issues=(9,), prs=3), after=HOUR)
+        self.assertEqual(len(self.notifier.sent), 1)
+        state = json.loads((self.state / queuenotice.STATE_FILE).read_text())
+        sub = state[queuenotice.QUEUE_SATURATED]['causes']['max-parked-prs']
+        self.assertEqual((sub['open'], sub['items']), (f'max-parked-prs.{int(DAY)}', ['issue-9']))
+        # The limit no longer stops it: the reentry, once, in the mailbox and in the stream.
+        self.tick(self.stopped(issues=(9,), prs=2), after=60)
+        self.assertEqual(self.saturated(), [('activation', self.key('max-parked-prs')),
+                                            ('resolution', self.key('max-parked-prs'))])
+        self.assertIn('is over (no work is impeded by that block any more',
+                      self.notifier.sent[-1][2])
+        self.assertEqual(self.notifier.sent[-1][3].kind(), notify.URGENT)
+        self.assertEqual(len(self.published), 2)
+        self.assertTrue(self.published[1].startswith(f'{self.key("max-parked-prs")} '
+                                                     '(resolution)'), self.published)
+
+    def test_the_deliberate_pause(self):
+        snap = self.stopped()
+        self.tick(snap, intentional=True)
+        self.tick(snap, intentional=True, after=3 * HOUR)
+        self.assertEqual(self.notifier.sent, [])
+        self.tick(snap, after=HOUR)
+        self.tick(snap, after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation'])
+        # The pause or the maintenance that begins ends the episode.
+        self.tick(snap, intentional=True, after=60)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation', 'resolution'])
+        self.assertIn('the pause of the operator or the maintenance', self.notifier.sent[-1][2])
+
+    def test_the_same_block_once_per_utc_day_and_its_reentry(self):
+        snap, free = self.stopped(), self.stopped(issues=())
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR)
+        # An episode open across midnight is not told again.
+        for _ in range(16):
+            self.tick(snap, after=HOUR)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation'])
+        self.tick(free, after=60)  # its reentry, the next UTC day
+        self.tick(snap, after=60)
+        again = self.clock.now
+        # The same block, open earlier on this UTC day: not told again.
+        self.tick(snap, after=2 * HOUR)
+        self.tick(free, after=60)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation', 'resolution'])
+        self.assertTrue(any(f'queue-saturated:max-parked-prs.{int(again)} (activation): not '
+                            'sent, the same block' in line for line in self.lines), self.lines)
+        self.assertTrue(any(f'queue-saturated:max-parked-prs.{int(again)} (resolution): not '
+                            'sent' in line for line in self.lines), self.lines)
+        self.assertEqual(len(self.published), 2)
+        # Another cause the same day is another block, told.
+        other = Snapshot(prs=[ci_blocked(30), ci_blocked(31)], ready_issues=[],
+                         working_issues=[])
+        self.tick(other, after=60)
+        self.tick(other, after=2 * HOUR)
+        self.assertEqual(self.saturated()[-1][1].split('.')[0],
+                         'queue-saturated:-:ci-artifact-quota')
+        # The first block the next UTC day: told again, after a restart too.
+        self.tick(free, after=60)
+        self.notices = self.fresh()
+        self.tick(snap, after=86400)
+        self.tick(snap, after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.saturated()],
+                         ['activation', 'resolution', 'activation', 'resolution',
+                          'activation'])
+
+    def test_a_reopening_the_same_day_is_a_new_episode_not_told(self):
+        snap, free = self.stopped(), self.stopped(issues=())
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR)
+        self.tick(free, after=60)
+        self.tick(snap, after=60)
+        again = self.clock.now
+        self.tick(snap, after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.saturated()], ['activation', 'resolution'])
+        self.assertTrue(any(f'queue-saturated:max-parked-prs.{int(again)} (reopening): not '
+                            'sent, the same block' in line for line in self.lines), self.lines)
+        state = json.loads((self.state / queuenotice.STATE_FILE).read_text())
+        sub = state[queuenotice.QUEUE_SATURATED]['causes']['max-parked-prs']
+        self.assertEqual((sub['open'], sub['event'], sub['told']),
+                         (f'max-parked-prs.{int(again)}', 'reopening', False))
+        # Its episode is not admitted to the supervisor's message either.
+        self.assertFalse(sharednotice.notice_of(self.state, queuenotice.QUEUE_SATURATED)[1])
+
+    def test_a_cause_to_verify_is_kept_apart(self):
+        snap = Snapshot(prs=[ci_blocked(20, 'ci_log_missing'), ci_blocked(21, 'ci_log_missing'),
+                             ci_blocked(22), ci_blocked(23)],
+                        ready_issues=[], working_issues=[])
+        self.assertEqual(sorted(queuenotice.saturation(snap, self.cfg)),
+                         ['ci-artifact-quota', 'ci-unverified'])
+        self.tick(snap)
+        self.tick(snap, after=2 * HOUR)
+        texts = {key.split(':')[2].split('.')[0]: text
+                 for _, key, text, _ in self.notifier.sent}
+        self.assertIn('Cause (to verify): a CI failure whose log is missing',
+                      texts['ci-unverified'])
+        self.assertIn('Cause (verified)', texts['ci-artifact-quota'])
+        # The CI holders that do not share one cause leave the limit as the cause.
+        mixed = Snapshot(prs=[ci_blocked(20, 'ci_log_missing'), ci_blocked(21),
+                              planned_pr(22, issue=52, labels=('agent:needs-supervisor',))],
+                         ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertEqual(queuenotice.saturation(mixed, self.cfg)['max-open-prs']['issues'], [7])
+
+    def test_the_envelope_and_the_key_shared_with_the_supervisor(self):
+        sent = []
+
+        class Mailbox:
+            ENVELOPE = True
+
+            def __init__(self, policy):
+                pass
+
+            def send(self, text):
+                sent.append(text)
+
+        policy = NotifyPolicy(backend='mailbox', mailbox='/x/host/mailbox.sh')
+        notifier = notify.Notifier(policy, self.state, repo='o/r', log=self.lines.append,
+                                   clock=self.clock, channels={'mailbox': Mailbox})
+        notices = QueueNotices(self.state, notifier, log=self.lines.append, clock=self.clock)
+        for _ in range(2):
+            notices.saturated(self.stopped(), self.cfg)
+            self.clock.now += 2 * HOUR
+        (message,) = sent
+        head, body = envelope_lines(message)
+        self.assertEqual((head['event'], head['class'], head['condition'], head['episode']),
+                         ('activation', 'urgent', 'queue-saturated', f'max-parked-prs.{int(DAY)}'))
+        self.assertEqual(head['since'], '2026-12-09T10:00:00Z')
+        self.assertIn('#7', head['stopped'])
+        self.assertEqual(head['unblock-by'], 'the operator')
+        # Without a stream of the events, a line of the log.
+        self.assertTrue(any('no stream of the events: queue-saturated:' in line
+                            for line in self.lines), self.lines)
+        # The supervisor's message about it takes the same key and class.
+        found, told = sharednotice.notice_of(self.state, queuenotice.QUEUE_SATURATED)
+        self.assertTrue(told)
+        self.assertEqual((found.key(), found.kind()),
+                         (self.key('max-parked-prs'), notify.URGENT))
+
+    def test_the_blocked_backlog_a_candidate_held_by_a_limit_is_no_movement(self):
+        # A ready issue that no slot lets start, with no block that saturates the queue: the
+        # escalated issue is told as the blocked backlog, the ready one is no movement.
+        self.cfg = dataclasses.replace(self.cfg, max_open_prs=0)
+        snap = Snapshot(prs=[], ready_issues=[planned_ready(7)], working_issues=[])
+        self.assertEqual(queuenotice.saturation(snap, self.cfg), {})
+        for after in (0, 2 * HOUR):
+            self.clock.now += after
+            self.notices.blocked(snap, self.cfg, False, lambda: {9: {'agent:needs-operator'}})
+        ((event, key, _, notice),) = self.notifier.sent
+        self.assertEqual(key, f'queue-blocked:-:{int(DAY)}')
+        self.assertIn('#9 (escalated, agent:needs-operator)', notice.stopped)
+
+    def test_the_texts_in_italian(self):
+        self.cfg = dataclasses.replace(self.cfg, language='italiano')
+        self.tick(self.stopped())
+        self.tick(self.stopped(), after=2 * HOUR)
+        (_, _, text, notice), = self.notifier.sent
+        self.assertIn('impediti da il limite `max_parked_prs` (5/3 PR parcheggiate)',
+                      notice.stopped)
+        self.assertIn('Prima prossima azione autorizzata', text)
+        self.assertIn('prossima azione:', self.published[0])
+
+
 class CapTests(Base):
     def refuse(self, number, after=0):
         self.clock.now += after
@@ -708,6 +1036,24 @@ class DispatcherTests(auth_tests.OwnCase):
         # The labels of the escalated issue are left as they were.
         self.assertNotIn(9, self.gh.labels)
 
+    def test_a_tick_with_a_saturated_queue(self):
+        # The configuration of the plan (the temporary capacity limits, #412) is the one read.
+        d = self.make()
+        cfg = dataclasses.replace(auth_tests.CFG, max_open_prs=3, max_parked_prs=3)
+        snap = Snapshot(prs=parked_prs(5), ready_issues=[planned_ready(7)], working_issues=[])
+        d._queue_notices(snap, False, cfg)
+        self.now += 2 * HOUR
+        d._queue_notices(snap, False, cfg)
+        ((event, key, _, notice),) = self.recorder.sent
+        self.assertEqual((event, key),
+                         ('activation', f'queue-saturated:-:max-parked-prs.{int(auth_tests.DAY)}'))
+        self.assertEqual(notice.kind(), notify.URGENT)
+        # In maintenance it ends.
+        d.rest = types.SimpleNamespace(paused=lambda: None, maintenance=lambda: (1, None, 'x'),
+                                       apply=lambda actions, snap=None: actions)
+        d._queue_notices(snap, False, cfg)
+        self.assertEqual([e for e, _, _, _ in self.recorder.sent], ['activation', 'resolution'])
+
     def test_no_blocked_backlog_in_maintenance(self):
         d = self.make()
         self.escalate()
@@ -790,14 +1136,17 @@ class DocsTests(unittest.TestCase):
                      'once per UTC day', '`authorization_cap_notices_per_day`',
                      'midnight UTC', '`queue-blocked`', 'blocked backlog',
                      'at most once per UTC day for the same block',
-                     'the pause of the operator nor the maintenance of the host'):
+                     'the pause of the operator nor the maintenance of the host',
+                     '`queue-saturated`', '**urgent**', 'at most once per UTC day for the same '
+                     'cause', 'a single start or restart is no end', '`ci-unverified`',
+                     'stream of the'):
             with self.subTest(text=text):
                 self.assertIn(text, section)
         reference = (ROOT / 'docs/devloop/reference.md').read_text()
         for key in ('`[notify] queue_stopped_minutes`',
                     '`[notify] authorization_cap_notices_per_day`',
                     '`queue-stopped:-:<episode>`', '`authorization-cap:-:<episode>`',
-                    '`queue-blocked:-:<episode>`'):
+                    '`queue-blocked:-:<episode>`', '`queue-saturated:-:<cause>.<since>`'):
             with self.subTest(key=key):
                 self.assertIn(key, reference)
 

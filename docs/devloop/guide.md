@@ -3731,18 +3731,19 @@ word of the operator, the table `[notify]` with `backend = "mailbox"` and `mailb
 
 ### The notices of the queue
 
-The dispatcher tells the operator three conditions of the queue by itself (#1051, #1127, [decision of
+The dispatcher tells the operator four conditions of the queue by itself (#1051, #1127, #1156, [decision of
 the operator](https://github.com/brushtyler/devloop/issues/1048#issuecomment-7627640636)), in
 the mailbox only (`[notify] backend = "mailbox"`), with the contract of the message of the
-[mailbox channel](#the-mailbox-channel); both of the class ordinary, without mentions nor
-external channels: with `telegram` each event is a line in the log of the loop alone, and
-without `[notify]` too.
+[mailbox channel](#the-mailbox-channel); the first three of the class ordinary, the saturation of
+the queue urgent, without mentions nor external channels: with `telegram` each event is a line
+in the log of the loop alone, and without `[notify]` too.
 
 | Condition | When | Threshold (overlay, `[notify]`) | Unblocks by itself |
 |---|---|---|---|
 | **The stopped queue** (`queue-stopped`) | ready issues that nothing blocks (admitted; without `blocked_labels`, `agent:needs-operator`, `agent:needs-supervisor` or `agent:working`, an open prerequisite, a dependency cycle or a merged PR) and no turn nor PR in progress (no action planned or running, no issue being worked on, no open PR) | **2 hours**, `queue_stopped_minutes` (default `120`) | not known: the notice names the ready issues and asks to find the cause (`devloop status`, the log of the loop) |
 | **The cap of the authorizations of the supervisor** (`authorization-cap`) | an issue the supervisor opened and authorized refused because its authorizations of the UTC day reached `[delegations] max_authorizations_per_day` ([above](#authorization-by-the-supervisor)) | **once per UTC day** and project, `authorization_cap_notices_per_day` (default `1`), however many issues are refused | yes, at midnight UTC; before it, `agent:ready` of a trusted user on the refused issue, or the operator raises the cap |
 | **The blocked backlog** (`queue-blocked`, #1127) | no turn in progress (no action planned or running, no issue being worked on but the implementations that wait, no PR but those on hold) and no ready issue that may start, while admitted work waits blocked: ready issues held by a label, an open prerequisite, a dependency cycle or a merged PR; implementations in `agent:working` that wait for their prerequisites or for the base branch, or that a label holds; issues in `agent:needs-operator` or `agent:needs-supervisor`; PRs in `agent:needs-operator`, `agent:needs-supervisor` or `agent:merge-hold`, or ready for a merge devloop does not do. Not an empty queue, not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes` (the default accepted on #1127); **at most once per UTC day for the same block** | not known: the notice names the blocked work, each item with its reason, for the supervisor to split out the independent work or unblock it |
+| **The saturation of the queue** (`queue-saturated`, #1156), **urgent** | admitted work that would start or move on without a common block is impeded by it: ready issues that `max_parked_prs` does not let start (a `priority:high` issue, which starts past it, is not impeded), or that `max_open_prs` does not let start while PRs that do not move on (in `agent:needs-supervisor` or `agent:merge-hold`, or waiting on a CI cause) hold its slots; and PRs that wait on the same CI cause of their `ci_infrastructure` escalation, such as the artifact quota of #1146. A PR whose CI runs, or waits in the queue of GitHub Actions, is neither impeded nor movement; a single PR that waits, alone, is its own escalation. Not the pause of the operator nor the maintenance of the host | **2 hours**, the same `queue_stopped_minutes`; **at most once per UTC day for the same cause** | not known: the notice gives the start, the work impeded, the cause (verified, or to verify), the first next authorized action and who takes it, and when it ends |
 
 - **Episodes.** A condition is told once per episode: the activation, then nothing while the
   state does not change (its age alone never repeats the notice), then the **resolution**, a
@@ -3768,7 +3769,24 @@ without `[notify]` too.
   lasted. The blocked backlog never changes labels, priorities, decisions nor the admission:
   the escalated issues are read from GitHub (`agent:needs-operator`, `agent:needs-supervisor`)
   only at the ticks when nothing else moves. A ready issue that may start stays the stopped
-  queue, as before.
+  queue, as before; one that a capacity limit does not let start is no movement (#1156).
+- **The saturation of the queue** (the decision of the supervisor on #1156, on the request of
+  the operator) is a block per project and **cause**: `max-parked-prs`, `max-open-prs`, or the CI
+  cause of the escalations, `ci-artifact-quota` and `ci-infrastructure` verified, `ci-unverified`
+  (a log missing, #1055) kept apart as a cause to verify. The ready issues a limit holds count
+  under the CI cause when every PR that holds the limit waits on that same cause, else under
+  the limit. Each cause has its own episode, `queue-saturated:-:<cause>.<since>`: while work stays
+  impeded by it the work may change (a PR merged, an issue started, another ready), and the
+  episode and its start stay the same: a single start or restart is no end. It ends, with its
+  resolution, when no work is impeded by it any more, when the limit no longer stops it, or with
+  the pause or the maintenance. A cause told, or open, on a UTC day is not told again that day:
+  its reopening is a new episode with a line in the log alone, and an episode open at midnight
+  is not repeated. A block the saturation tells is not told as the blocked backlog too. The
+  activation and the resolution told are also lines of the [stream of the
+  events](reference.md#the-stream-of-the-events), with the same key and the next action, which
+  wake the supervisor. devloop changes no limit, review, CI, label nor decision: the independent
+  work and the remedy of the cause enter the queue by the policy in force (a `priority:high`
+  issue starts past `max_parked_prs`, #274).
 - **The state** is `queue-notices.json` in the state_dir, so that a restart of the dispatcher
   neither repeats nor forgets an episode, nor tells the same block twice in a day. The two
   thresholds are read again by `devloop run`
@@ -4108,6 +4126,7 @@ comment text are cut short and control characters removed. What it reports:
 | Comment of the [app of the control plane](reference.md#the-control-plane-app) (#937), only with `[apps.control-plane]` in the overlay: a trusted provenance, never a request of the operator, and none of its commands counts but its [retry, resume, grant-round, fix and recheck](#retry-of-the-control-plane) with `[delegations] control_plane` (#953, #954, #976) and its [decide](#delegated-decisions-of-the-assistant) with `[delegations] control_plane_decisions` (#1063) | `issue #N control-plane comment by <slug>[bot]: first line` |
 | The archive of a day of the [daily summary](#daily-summary) (#682): its `report` record, from the dispatcher's identity only; the same text from anyone else is a comment as the others. The update of the body of the summary issue is no event | `issue #N report by brushtyler-devloop-dispatcher[bot]: first line` |
 | An issue in `agent:ready` blocked by an open issue nobody is doing, once per pair ([orphan prerequisites](#dependencies-between-issues), #671) | `issue #N orphan prerequisite #M: open, without agent:ready, agent:working or an open PR` |
+| The opening and the end of an urgent [saturation of the queue](#the-notices-of-the-queue) (#1156), written by the ticks of `devloop run` in the stream alone, not by `devloop watch`, with the key of its notice, in the language of the project | `queue-saturated:-:max-parked-prs.1796810400 (activation) urgent since 2026-12-09T10:00:00Z: 1 items impeded by max-parked-prs (verified): #7; next: … (the operator); ends when …` |
 
 The [ledger](protocol.md#evidence-and-telemetry) records (`## devloop ledger`, or `## Registro devloop`
 in Italian, whatever the [language](reference.md#language-of-the-texts) of the project today) are not

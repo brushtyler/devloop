@@ -286,6 +286,11 @@ class PullRequest:
     # ``ci``, the link to the CI of that commit once all its checks succeeded, else '' (#497):
     # the PR escalates ``host_tests``.
     base_broken: dict = None
+    # The cause of the ``ci_infrastructure`` escalation of the current head that the PR still
+    # waits on (#1156, ``Dispatcher._ci_escalation``), as the snapshot read it from the thread
+    # of a PR in agent:needs-supervisor or agent:needs-operator: ``ci_artifact_quota``,
+    # ``ci_log_missing``, ``ci_infrastructure`` for one of #879 without a cause; '' without one.
+    ci_block: str = ''
     # Login of who opened the PR (from ``open_prs``), for checking whether supervisor labels
     # (``grade:*``, ADR 0010, D-G) count on it.
     author: str = ''

@@ -104,6 +104,9 @@ class Stream:
         self.max_bytes = max_bytes
         self._now = now
         self._seq = None
+        # The producer's thread and the ticks of the loop (#1156, ``Producer.publish``) append
+        # to the same stream: one at a time, so that the numbers stay in order.
+        self._lock = threading.Lock()
 
     @property
     def current(self):
@@ -168,7 +171,11 @@ class Stream:
     def append(self, lines):
         """Each of ``lines`` as an event, with its number and the time; ``open`` first, once,
         and again after a write that failed: it removes a half-written line that could not be
-        cut back, and takes the number of the last event written."""
+        cut back, and takes the number of the last event written. One writer at a time."""
+        with self._lock:
+            self._append(lines)
+
+    def _append(self, lines):
         if self._seq is None:
             self.open()
         stamp = self._now().strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -346,6 +353,15 @@ class Producer:
                      f'({type(exc).__name__})')
             return False
         return True
+
+    def publish(self, lines):
+        """``lines`` of the dispatcher appended to the stream (#1156: the urgent saturation of
+        the queue, ``queuenotice``), for the wake-up of the supervisor; logged as news. They do
+        not wake the loop: the tick that wrote them is the loop. False, logged, when they cannot
+        be written."""
+        for line in lines:
+            self.log(f'news: {line}')
+        return self._write(lines)
 
     # The wait of the loop ----------------------------------------------------
     def wait(self, seconds, sleep, check):

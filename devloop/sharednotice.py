@@ -23,7 +23,9 @@ the dispatcher uses for it:
   tells it. An episode whose notice a daily limit suppressed (the cap, or the same block told
   the same UTC day) sends nothing: no notice beyond the cadences already approved; nor does an
   episode of the cap or of the blocked backlog written before #1120, which does not say whether
-  its notice went.
+  its notice went;
+- ``queue-saturated`` (``queuenotice``, #1156): the same, of the class urgent as the
+  dispatcher's; with more causes saturating the queue at once, the episode that began first.
 
 The time of the send is never the episode. Without an open episode, a state that cannot be read
 or a backend other than the mailbox (the dispatcher's notices of these conditions go there
@@ -38,13 +40,14 @@ from pathlib import Path
 from . import notify
 from .i18n import ENGLISH
 from .notify import ACTIVATION, REOPENING, Notice
-from .queuenotice import AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_STOPPED, QueueNotices
+from .queuenotice import (AUTHORIZATION_CAP, QUEUE_BLOCKED, QUEUE_SATURATED, QUEUE_STOPPED,
+                          URGENT, QueueNotices)
 from .waits import (CHANNEL, ESCALATION, HOST_STEP, TEXTS, TOLD_LOCK, Episodes, record_told,
                     subject_key, told_lock, wait_notice)
 
 # The conditions with a key shared with the dispatcher, and the subjects each takes.
 CONDITIONS = {ESCALATION: ('issue', 'pr'), HOST_STEP: ('pr',), QUEUE_STOPPED: (),
-              AUTHORIZATION_CAP: (), QUEUE_BLOCKED: ()}
+              AUTHORIZATION_CAP: (), QUEUE_BLOCKED: (), QUEUE_SATURATED: ()}
 # The exit code of ``devloop notify --condition`` when no key is shared: nothing was sent.
 NOT_SHARED = 3
 
@@ -67,8 +70,8 @@ def notice_of(state_dir, condition, issue=0, pull=0, language=ENGLISH, log=print
     if opened is None:
         return None
     episode, since, event, told = opened
-    return Notice(condition=condition, episode=episode, event=event, urgent=False,
-                  since=since), told
+    return Notice(condition=condition, episode=episode, event=event,
+                  urgent=condition in URGENT, since=since), told
 
 
 def send(notifier, message, condition, issue=0, pull=0, language=ENGLISH, log=print):

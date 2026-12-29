@@ -163,8 +163,9 @@ What goes where is in [Notices to the operator](../guide.md#notices-to-the-opera
   a block that devloop also tells in the mailbox, the control plane must see one item, not two:
   an escalation in `agent:needs-operator` (`operator-escalation`, with `--issue N` or `--pr N`),
   a step on the host that holds the auto-pin (`host-step-pending`, `--pr N`), the stopped queue
-  (`queue-stopped`), the cap of your authorizations (`authorization-cap`) or the blocked backlog
-  (`queue-blocked`). When `devloop status` shows `notify: mailbox`, send it first with
+  (`queue-stopped`), the cap of your authorizations (`authorization-cap`), the blocked backlog
+  (`queue-blocked`) or the urgent saturation of the queue (`queue-saturated`, from #1156). When
+  `devloop status` shows `notify: mailbox`, send it first with
   `sudo -u <devloop user> <launcher> notify --condition <condition> [--issue N | --pr N]
   "<message>"`: devloop reads the open episode of that block from its own state and sends your
   text with the envelope and the key of its own notices for it (the episode is the start of the
@@ -537,6 +538,15 @@ for every project devloop serves.
   the same issues and pull requests stopped) do not send it again, at a wake-up or a periodic
   check. When it changes (another cause, other issues or pull requests stopped), send a new
   message, which says what changed. Note each message in the journal, with the block it reports.
+- **The saturation of the queue reaches you in the stream** (from #1156). devloop tells it, urgent,
+  in the mailbox of the operator, and writes its opening and its end in the stream of the events
+  with the same key: `queue-saturated:-:<cause>.<since> (activation) urgent since …; next: …`,
+  then `… (resolution)`. It means that a common block (a capacity limit held by PRs that do not
+  move on, or the same CI cause, such as the artifact quota) impedes admitted work. Take the
+  next action the line names when it is yours; split out the independent work, or the remedy of
+  the cause as a `priority:high` issue, which starts past `max_parked_prs`, only within your
+  delegations and the policy in force; and send your message about it with `notify --condition
+  queue-saturated`, never a second free one.
 - **No rest while the operator can unblock.** While work waits that the operator can unblock,
   you do not rest (Rest): use the usual wake-up, without `--rest`, so that you act as soon as
   they do, and queue again on your own what the limit lets through when it resets.

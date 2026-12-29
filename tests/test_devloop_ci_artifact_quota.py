@@ -151,6 +151,17 @@ class QuotaTests(Case):
         (review,) = self.reviews()
         self.assertEqual(review['round'], 1)  # the round count did not change
 
+    def test_the_snapshot_reads_the_cause_the_pr_waits_on(self):
+        """#1156: the cause of the escalation of the head, read from the thread the snapshot
+        reads already, for the saturation of the queue; gone once the PR resumes."""
+        d = self.make()
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [''])
+        self.tick(d)
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [CI_ARTIFACT_QUOTA])
+        self.gh.details = [check(2, name=VISUAL, conclusion='success', bucket='pass')]
+        self.tick(d)  # the CI of the same head runs again: it resumes
+        self.assertEqual([pr.ci_block for pr in d.snapshot().prs], [''])
+
     def test_a_concurrent_red_test_is_a_ci_finding(self):
         d = self.make()
         self.gh.details = [check(1, name=VISUAL), check(2)]
