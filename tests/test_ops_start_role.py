@@ -60,14 +60,13 @@ esac
 '''
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
-class StartRoleTests(OpsTestCase):
-    """ops/host/start-role.sh (#531): the session of a role in tmux, as the role's user, with the
-    CLI and the model of its table of ``[roles]`` (for host, the operator's choice) and its
-    runbook as the first message. It runs from a copy of the checkout, so that the session of the
-    agent of the host, which starts in the checkout, writes there. The host is simulated:
-    ``sudo`` and ``tmux`` run the command they get, and each CLI is a fake in the role user's
-    ``~/.local/bin`` that records what it received."""
+class StartRoleCase(OpsTestCase):
+    """The host of the tests of ops/host/start-role.sh, without tests of its own, so that
+    tests/test_ops_tmux_groups.py (#1169) reuses it without running those of ``StartRoleTests``
+    twice. It runs from a copy of the checkout, so that the session of the agent of the host,
+    which starts in the checkout, writes there. The host is simulated: ``sudo`` and ``tmux`` run
+    the command they get, and each CLI is a fake in the role user's ``~/.local/bin`` that records
+    what it received."""
 
     OVERLAY = ('[roles.supervisor]\nname = "claude-supervisor"\nkind = "claude"\n'
                'provider = "anthropic"\nmodel = "claude-opus-5-5"\n\n'
@@ -105,6 +104,13 @@ case $1 in
         target=${4#=}
         grep -qxF -- "${target%:}" "$OPS_TEST_CALLS.sessions" 2>/dev/null || exit 1
         cat "$OPS_TEST_CALLS.pane" 2>/dev/null
+        exit 0 ;;
+    list-sessions)
+        # #1169: the server of the user, with OPS_TEST_TMUX_PID, has two sessions; without, no
+        # server, as tmux says it.
+        [ -n "${OPS_TEST_TMUX_PID:-}" ] || { echo 'no server running' >&2; exit 1; }
+        [ "$2 $3" = '-F #{pid}' ] || exit 2
+        printf '%s\\n' "$OPS_TEST_TMUX_PID" "$OPS_TEST_TMUX_PID"
         exit 0 ;;
     new-session)
         echo "$size" >> "$OPS_TEST_CALLS.tmux-size"
@@ -159,14 +165,17 @@ echo "$2:x:1000:"''')
         for name in ('heartbeat', 'rest'):
             (self.box / name).mkdir(parents=True)
 
-    def start(self, *args, sudo_user=None, session='', cli='beat', close=False):
+    def start(self, *args, sudo_user=None, session='', cli='beat', close=False, tmux_pid=None):
         """start-role.sh with ``args``; ``session``, the names of the sessions tmux has; ``cli``,
-        what the role does at its start (FAKE_CLI); ``close``, the session closes at once."""
+        what the role does at its start (FAKE_CLI); ``close``, the session closes at once;
+        ``tmux_pid``, the pid of the tmux server the user already has (#1169), whose status is
+        under ``host_root``."""
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                    OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_CLI=cli,
                    OPS_TEST_BOX=str(self.box))
         for name in ('SUDO_USER', 'OPS_TEST_SESSION', 'OPS_TEST_AS', 'OPS_TEST_CLOSE',
+                     'OPS_TEST_TMUX_PID', 'OPS_HOST_ROOT',
                      'CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP'):
             env.pop(name, None)
         if sudo_user is not None:
@@ -175,6 +184,9 @@ echo "$2:x:1000:"''')
             env['OPS_TEST_SESSION'] = session
         if close:
             env['OPS_TEST_CLOSE'] = '1'
+        if tmux_pid is not None:
+            env['OPS_TEST_TMUX_PID'] = str(tmux_pid)
+            env['OPS_HOST_ROOT'] = str(self.host_root)
         return subprocess.run([BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
                                str(self.params_file), *args], capture_output=True, text=True,
                               env=env, stdin=subprocess.DEVNULL, timeout=120)
@@ -199,6 +211,13 @@ echo "$2:x:1000:"''')
     def launches(self):
         """The sessions tmux started."""
         return [c for c in self.mutating_calls() if c.startswith('tmux new-session')]
+
+
+@unittest.skipIf(BASH is None, 'bash is not installed')
+class StartRoleTests(StartRoleCase):
+    """ops/host/start-role.sh (#531): the session of a role in tmux, as the role's user, with the
+    CLI and the model of its table of ``[roles]`` (for host, the operator's choice) and its
+    runbook as the first message."""
 
     def test_check_verifies_the_cli_without_starting_anything(self):
         # #753: --check, for devloop role, says whether the CLI of the table, or of --cli, is

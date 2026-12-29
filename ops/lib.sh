@@ -2962,6 +2962,49 @@ ops_role_helpers_ready() {
     return "$failed"
 }
 
+# ops_tmux_stale_groups USER GROUP: i gruppi del server tmux già attivo di USER (#1169). Una
+# sessione nuova di USER nasce nel suo server tmux, se c'è, e ne eredita i gruppi: quelli di quando
+# il server è partito, non quelli che la configurazione degli utenti dà a USER dopo (per esempio il
+# gruppo della casella di un progetto aggiunto allo stesso utente, #643). La casella fra i ruoli è
+# root:GROUP 2770 (ensure_coordination): senza GROUP il processo non legge la casella né scrive il
+# battito. Confronta i gruppi configurati (id -G USER) con quelli del processo del server (Gid e
+# Groups di /proc/<pid>/status, sotto OPS_HOST_ROOT nei test). Torna 0, e stampa "<mancanti> <in
+# più> <sessioni>", quando GROUP è fra i gruppi configurati ma non fra quelli del processo:
+# <mancanti> sono i gruppi configurati che il processo non ha, <in più> quelli del processo non più
+# configurati, <sessioni> le sessioni aperte nel server. Torna 1 senza server, con GROUP nel
+# processo o con GROUP fuori dalla configurazione (lo dice il controllo degli helper); 2 se i
+# gruppi del processo non si leggono. Stampa solo numeri: né nomi né identificativi dell'host
+# (#583).
+ops_tmux_stale_groups() {
+    local user=$1 group=$2 gid='' pid='' sessions='' status='' line='' real='' g
+    local missing=0 extra=0 count=0
+    local -a as_user=() configured=() process=()
+    [ "$(id -un)" = "$user" ] || as_user=(sudo -u "$user" -H --)
+    sessions=$("${as_user[@]}" tmux list-sessions -F '#{pid}' 2>/dev/null) || return 1
+    pid=${sessions%%$'\n'*}
+    [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    count=$(printf '%s\n' "$sessions" | grep -c .) || count=0
+    gid=$(getent group "$group" 2>/dev/null | cut -d: -f3) || gid=''
+    [[ $gid =~ ^[0-9]+$ ]] || return 1
+    read -ra configured <<<"$(id -G "$user" 2>/dev/null || true)"
+    [[ " ${configured[*]} " == *" $gid "* ]] || return 1
+    status=$(host_path "/proc/$pid/status")
+    line=$(grep -m1 '^Gid:' "$status" 2>/dev/null) || return 2
+    read -r _ real _ <<<"$line"
+    [[ $real =~ ^[0-9]+$ ]] || return 2
+    line=$(grep -m1 '^Groups:' "$status" 2>/dev/null) || return 2
+    read -ra process <<<"${line#Groups:}"
+    [[ " ${process[*]} " == *" $real "* ]] || process+=("$real")
+    [[ " ${process[*]} " != *" $gid "* ]] || return 1
+    for g in "${configured[@]}"; do
+        [[ " ${process[*]} " == *" $g "* ]] || missing=$((missing + 1))
+    done
+    for g in "${process[@]}"; do
+        [[ " ${configured[*]} " == *" $g "* ]] || extra=$((extra + 1))
+    done
+    printf '%s %s %s\n' "$missing" "$extra" "$count"
+}
+
 # ops_pane_text_busy_reason TESTO: stampa il motivo se le ultime righe non vuote del pannello
 # tmux mostrano una domanda interattiva/approvazione o un turno attivo, e torna 0; 1 se pronto
 # (#1101).

@@ -5903,6 +5903,121 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 Il passo non cambia nessun file di sistema dell'host; le voci eventualmente scritte in
 `<STATE_DIR>/quota-state.json` sono ignorate dalle versioni precedenti.
 
+## I gruppi del server tmux all'avvio del supervisore (#1169)
+
+Un utente di ruolo può servire più progetti (un utente per insieme di app, [#643](#utenti-dei-ruoli-per-insieme-di-app-643)),
+e le sue sessioni tmux, di tutti i progetti, girano in **un solo server tmux**, quello dell'utente.
+Il server ha i gruppi di quando è partito, e ogni sessione nuova nasce in esso e li eredita:
+l'appartenenza a un gruppo data dopo (`usermod -aG`, da `setup-supervisor.sh` di un progetto
+aggiunto allo stesso utente) vale solo per un server nuovo. La casella fra i ruoli del progetto è
+`root:COORDINATION_GROUP` 2770 ([#543](#casella-fra-i-ruoli-e-sveglia-del-coordinatore-543)): una
+sessione senza quel gruppo non legge la sua casella né scrive il battito, e prima di #1169 lo si
+sapeva solo al limite dell'avvio (`--startup-timeout`, 300 secondi per default).
+
+Con #1169 `ops/host/start-role.sh`, prima di avviare la sessione del supervisore, legge i gruppi
+del processo del server tmux già attivo dell'utente del ruolo (`ops_tmux_stale_groups` di
+`ops/lib.sh`, da `/proc/<pid>/status`) e li confronta con quelli configurati (`id -G`). Se il
+server non ha `COORDINATION_GROUP` e la configurazione dell'utente lo ha, si ferma subito, con
+codice 1, **senza avviare la sessione**: dice che il server ha i gruppi di quando è partito, quanti
+gruppi configurati mancano al processo (fra cui `$COORDINATION_GROUP`), quanti ne ha il processo
+non più configurati, quante sessioni ha il server, e rimanda a questa sezione. Il testo ha solo
+nomi di parametri e numeri: né l'utente, né i nomi dei gruppi, né il pid, né percorsi dell'host
+(#583). Senza server tmux dell'utente (la ripartenza ordinaria) la sessione nasce in un server
+nuovo con i gruppi configurati, e l'avvio è quello di prima; se i gruppi del processo non si
+leggono, l'avvio prosegue con un `ATTENZIONE`. `role start`, `role boot`, `role restart` e
+`resume`, che eseguono `start-role.sh` del checkout dell'operatore, si fermano allo stesso modo.
+
+Questa è la prima tranche: la diagnosi e l'avviso prima del limite dell'avvio. Nessuna correzione
+strutturale (un socket tmux per progetto, il riavvio automatico delle sessioni degli altri
+progetti, un'altra gestione dei permessi della casella): resta a un cambio a parte. Le parti
+dell'host che cambiano sono `host/start-role.sh` e `lib.sh` eseguiti dal checkout, e le copie di
+root di `lib.sh` (`SUPERVISOR_OPS_DIR` e `WATCHDOG_OPS_DIR`), che il pin non aggiorna. Nessuna
+unità systemd, utente, sudoers, ACL, parametro o chiave nuova dell'overlay o del file del
+progetto.
+
+### Il rimedio
+
+Quando `start-role.sh` si ferma con la diagnosi, il server tmux dell'utente va fatto ripartire: esce
+quando si chiude la sua ultima sessione, e il server che avvia poi `start-role.sh` ha i gruppi
+configurati. Le sessioni del server possono essere dei supervisori di **altri progetti** serviti
+dallo stesso utente: chiuderle li ferma, quindi lo decide l'operatore. Come root, con
+`<utente>` l'utente del supervisore (`SUPERVISOR_USER` dei parametri):
+
+1. **le sessioni del server**, in sola lettura:
+
+   ```bash
+   sudo -u <utente> -H tmux list-sessions -F '#{session_name}'
+   ```
+
+2. **lo stop dei supervisori di quelle sessioni**, progetto per progetto (`<progetto>` dal nome
+   della sessione `devloop-supervisor-<progetto>`), con l'accordo dell'operatore:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Gruppi del server tmux (#1169)"
+   ```
+
+3. **il server chiuso**: `sudo -u <utente> -H tmux list-sessions` deve uscire con un errore (nessun
+   server). Se restano sessioni che non sono di devloop, fermarsi e chiedere all'operatore;
+
+4. **il riavvio**, prima del progetto che si è fermato sulla diagnosi, poi degli altri dello stesso
+   utente: `devloop --project <progetto> role start supervisor`, che aspetta il primo battito.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1169), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "I gruppi del server tmux
+   all'avvio del supervisore (#1169)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh` e `WATCHDOG_OPS_DIR/lib.sh` (le righe `systemctl
+   enable --now` di watchdog e sentinella ci sono a ogni esecuzione). Un'altra azione inattesa
+   ferma il passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+6. **la verifica reale**, in sola lettura, senza chiudere né avviare sessioni: i gruppi del server
+   tmux già attivo dell'utente del supervisore confrontati con quelli configurati, con la stessa
+   funzione che usa `start-role.sh`. Esce con 1 se non c'è un server, o se il server ha
+   `COORDINATION_GROUP`; con 0, e tre numeri, se il server non lo ha: il prossimo avvio del
+   supervisore di un progetto di quell'utente si fermerà sulla diagnosi, e serve [il
+   rimedio](#il-rimedio), deciso dall'operatore:
+
+   ```bash
+   sudo bash -c '. <checkout>/ops/lib.sh; PARAMS_FILE=$1; ops_load_params
+       ops_tmux_stale_groups "$SUPERVISOR_USER" "$COORDINATION_GROUP" && echo "uscita: 0" || echo "uscita: $?"' _ <parametri>
+   ```
+
+   La prova del caso reale, un server tmux già attivo e poi un progetto aggiunto allo stesso
+   utente, si fa alla prossima aggiunta di un progetto a un utente di ruolo condiviso: il primo
+   `role start supervisor` del progetto nuovo deve fermarsi subito con la diagnosi, senza aspettare
+   il limite dell'avvio, e dopo il rimedio avviarsi con `Sessione avviata`. Nei testi pubblicati si
+   riportano l'esito e i numeri della diagnosi, senza utenti, gruppi o percorsi dell'host.
+
+**Rollback**: dal checkout della versione precedente, `setup-supervisor.sh --params <parametri>`
+(che rimette le copie di `lib.sh` precedenti) e il pin della versione precedente; `start-role.sh`
+torna ad avviare la sessione e ad aspettare il limite dell'avvio.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

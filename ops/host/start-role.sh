@@ -40,6 +40,11 @@
 # Per host dichiara solo la creazione della sessione: l'agent dell'host non scrive battiti, e il
 # suo avvio non si verifica.
 #
+# Prima di avviare il supervisore, se l'utente del ruolo ha già un server tmux (#1169), confronta i
+# gruppi del processo del server, che la sessione nuova eredita, con quelli configurati: senza il
+# gruppo della casella fra i ruoli, che l'utente ha ricevuto dopo l'avvio del server, si ferma
+# subito, senza avviare la sessione, con la differenza e il rimedio di ops/host/migrate.md.
+#
 # Con --check (#753) non avvia nulla: verifica che la CLI del ruolo (quella di [roles.<ruolo>], o
 # quella di --cli) sia pronta per l'utente del ruolo, con ops_cli_readiness di ops/lib.sh
 # (installata, login, fiducia nella directory di lavoro, modo di approvazione ammesso), e stampa
@@ -558,6 +563,8 @@ SESSION=$(ops_role_session "$ROLE")
 # Come l'utente del ruolo (sudo -u … -H), o direttamente se lo script gira già come lui.
 AS_ROLE=()
 [ "$(id -un)" = "$ROLE_USER" ] || AS_ROLE=(sudo -u "$ROLE_USER" -H --)
+# Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
+BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
 step "Sessione tmux $SESSION"
 if [ "$DRY_RUN" != 1 ]; then
     if "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1; then
@@ -567,6 +574,25 @@ if [ "$DRY_RUN" != 1 ]; then
     # ruolo, e due sessioni del ruolo non girano insieme.
     if [ -n "$PROJECT" ] && "${AS_ROLE[@]}" tmux has-session -t "=devloop-$ROLE" >/dev/null 2>&1; then
         die "la sessione devloop-$ROLE di $ROLE_USER, con il nome di prima di #629, esiste già: chiuderla prima (sudo -u $ROLE_USER -H tmux kill-session -t =devloop-$ROLE), o entrarci (sudo -u $ROLE_USER -H tmux attach -t devloop-$ROLE)"
+    fi
+    # I gruppi del server tmux già attivo dell'utente del ruolo (#1169): la sessione nuova nasce in
+    # quel server e ne ha i gruppi, di quando è partito. Senza il gruppo della casella, che la
+    # configurazione dell'utente ha ricevuto dopo (un progetto aggiunto allo stesso utente, #643),
+    # il ruolo non leggerebbe la sua casella né scriverebbe il battito, e lo si saprebbe solo al
+    # limite dell'avvio: lo script si ferma prima di avviare la sessione, con la differenza fra i
+    # gruppi e il rimedio. Il testo ha solo nomi di parametri e numeri (#583). Senza server, la
+    # sessione nasce in un server nuovo con i gruppi configurati: la ripartenza ordinaria.
+    if [ "$ROLE" != host ]; then
+        stale_rc=0
+        stale=$(ops_tmux_stale_groups "$ROLE_USER" "$COORDINATION_GROUP") || stale_rc=$?
+        if [ "$stale_rc" = 0 ]; then
+            read -r stale_missing stale_extra stale_sessions <<<"$stale"
+            die "il server tmux già attivo di \$SUPERVISOR_USER ha i gruppi di quando è partito: non ha \$COORDINATION_GROUP, il gruppo della casella fra i ruoli, che la configurazione dell'utente gli dà. La sessione nuova nascerebbe in quel server, e il $ROLE non leggerebbe la sua casella (\$COORDINATION_DIR/to-$ROLE) né scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.
+Gruppi configurati che il processo del server non ha: $stale_missing, fra cui \$COORDINATION_GROUP; gruppi del processo non più configurati: $stale_extra; sessioni aperte nel server: $stale_sessions.
+Rimedio: ops/host/migrate.md, «I gruppi del server tmux all'avvio del supervisore (#1169)»: il server esce con la sua ultima sessione, e il server nuovo che avvia start-role.sh ha i gruppi configurati."
+        elif [ "$stale_rc" = 2 ]; then
+            warn "non leggo i gruppi del processo del server tmux già attivo di \$SUPERVISOR_USER: la sessione nuova ne avrà i gruppi, non verificati (#1169)"
+        fi
     fi
 fi
 # Il primo messaggio non passa dalla riga di comando di tmux, che rifiuta un comando oltre circa
@@ -617,8 +643,6 @@ LAUNCH=("${AS_ROLE[@]}" tmux new-session -d -s "$SESSION" -c "$ROLE_DIR"
 if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run]'; else printf '  +'; fi
 printf ' %q' "${LAUNCH[@]}"
 printf ' <istruzioni: %s>\n' "$RUNBOOK"
-# Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
-BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
 if [ "$DRY_RUN" = 1 ]; then
     if [ "$ROLE" != host ]; then
         say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
