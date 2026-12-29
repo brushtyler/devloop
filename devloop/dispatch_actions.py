@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
@@ -391,6 +391,12 @@ def failed_jobs(details):
 PUSH_STEPS = ('implement', 'fix', 'sync')
 
 
+class PublicationConflict(GitHubError):
+    """The branch of an implementation resumed by a retry (#1160) has an open devloop PR whose
+    head is not the commit kept: nothing is pushed nor opened, and the publication kept is
+    dropped, since a push would overwrite that head. To the operator, as a ``failure``."""
+
+
 @dataclass
 class PendingPush:
     """The push of a step's branch (#645): ``step`` (``PUSH_STEPS``) of issue or PR ``number``,
@@ -401,7 +407,8 @@ class PendingPush:
     (``_after_push``) together with what its veto check reads (``_push_vetoed``). Every field is
     JSON, so that the push survives a restart (``PendingPushes``). A push that fails twice for a
     transient error of the remote is kept until a retry of the same step and key ``armed`` it,
-    or the step runs again."""
+    or the step runs again; so is a publication that a GitHub error stops between the commit
+    tested and the end of what the step publishes after the push (#1160)."""
     step: str
     number: int
     key: dict
@@ -650,36 +657,85 @@ class ActionsMixin:
         self._pushed(commit)
         return True
 
-    def _push_step(self, pending, auth=None):
-        """Push the commit of ``pending`` (``PendingPush``, #645), then publish what its step
-        prepared for after the push (``_after_push``). Its veto check (``_push_vetoed``) runs
-        again before a second attempt. When the push fails twice for a transient error of the
-        remote, the dispatcher keeps ``pending`` (``pending_pushes``, in ``state_dir``) for a
-        retry of the step (``_arm_pending_push``) and the error propagates: escalated as
-        ``push_failed``, with the key of an implementation (``exc.key``) so that the escalation
-        records the step to retry. ``auth``: the credentials of the push; None takes them again
-        from the app of ``pending.agent``, since a retry may come after the token of the turn
-        expired, or after a restart."""
-        self.pending_pushes.drop(pending.number)
-        if auth is None:
-            auth = self._git_auth(pending.agent, IMPLEMENT)
+    @contextmanager
+    def _publication(self, pending):
+        """Keep ``pending`` (``PendingPush``) in ``pending_pushes``, not armed, while the block
+        publishes it (#1160): from the first check that reads GitHub after the commit tested to
+        the end of what its step publishes after the push. A transient error of the push
+        (#645) or a GitHub error (a limit of the API on a check, the PR created but its answer
+        lost, its labels) leaves it there for a retry of the same step and key
+        (``_arm_pending_push``) and propagates, with the commit kept (``exc.kept_push``) and the
+        key of an implementation (``exc.key``), so that the escalation records the step to
+        retry, in its class: ``push_failed`` for the push, ``failure`` otherwise. Any other
+        outcome drops it: published, stopped by a check, refused (a rule of the branch, a
+        ``PublicationConflict``); a stop of the process leaves it, as a restart finds it."""
+        pending.armed = False
+        if not self.pending_pushes.put(pending):
+            self.log(f'  the push of {pending.commit[:12]} kept is not written in state_dir: '
+                     'a restart loses it, and a retry then runs the step again')
         try:
-            pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
-                                auth=auth, commit=pending.commit,
-                                check=lambda: (self._push_vetoed(pending)
-                                               or self._push_protected(pending)))
-        except TransientPushError as exc:
-            pending.armed = False
-            if not self.pending_pushes.put(pending):
-                self.log(f'  the push of {pending.commit[:12]} kept is not written in state_dir: '
-                         'a restart loses it, and a retry then runs the step again')
+            yield
+        except (TransientPushError, GitHubError) as exc:
+            if isinstance(exc, PublicationConflict):
+                self.pending_pushes.drop(pending.number)
+                raise
             if not pending.pr:
                 exc.key = pending.key
             exc.kept_push = pending.commit
             raise
-        if not pushed:
-            return None
-        return self._after_push(pending)
+        except Exception:
+            self.pending_pushes.drop(pending.number)
+            raise
+        self.pending_pushes.drop(pending.number)
+
+    def _push_step(self, pending, auth=None, before=None, resumed=False):
+        """Push the commit of ``pending`` (``PendingPush``, #645), then publish what its step
+        prepared for after the push (``_after_push``), keeping it meanwhile for a retry
+        (``_publication``, #1160). ``before``: the checks before the push (a veto, protected
+        paths), whose GitHub errors keep it too; when one returns true it stopped the step, and
+        nothing is pushed. Its veto check (``_push_vetoed``) runs again before a second attempt.
+        ``resumed``: the push a retry repeats, for which an implementation first looks for the
+        PR its branch may have got already (``_open_pr``). ``auth``: the credentials of the
+        push; None takes them again from the app of ``pending.agent``, since a retry may come
+        after the token of the turn expired, or after a restart."""
+        with self._publication(pending):
+            if before is not None and before():
+                return None
+            found = self._open_pr(pending) if resumed and not pending.pr else None
+            if found is not None:
+                # The PR was opened, and its answer, or what follows it, lost (#1160): it is
+                # recorded, with no new push nor a second PR.
+                self.log(f'  PR #{found} of {pending.branch} is already open at '
+                         f'{pending.commit[:12]}: recorded, without a new push nor a new PR')
+                return self._publish_pr(pending.number, pending.name, pending.branch,
+                                        pending.agent, pending.data['pr'], found=found)
+            if auth is None:
+                auth = self._git_auth(pending.agent, IMPLEMENT)
+            pushed = self._push(Path(pending.path), pending.branch, replace=pending.replace,
+                                auth=auth, commit=pending.commit,
+                                check=lambda: (self._push_vetoed(pending)
+                                               or self._push_protected(pending)))
+            if not pushed:
+                return None
+            return self._after_push(pending)
+
+    def _open_pr(self, pending):
+        """The number of the open devloop PR of the issue of ``pending``, an implementation,
+        from its branch, when its head is the commit kept (#1160): the PR is already published.
+        None when the branch has none. ``PublicationConflict`` when it has one at another
+        head."""
+        for raw in self.gh.branch_prs(pending.branch):
+            if (raw.get('state') or 'OPEN').upper() != 'OPEN':
+                continue
+            pr = self._devloop_pr(dict(raw, headRefOid=raw.get('headRefOid') or ''))
+            if pr is None or pr.issue != pending.number:
+                continue
+            if pr.head_sha == pending.commit:
+                return pr.number
+            raise PublicationConflict(
+                f'the branch {pending.branch} has PR #{pr.number} open at {pr.head_sha[:12]}, '
+                f'not at the commit kept {pending.commit[:12]}: nothing is pushed nor opened')
+        return None
 
     def _push_vetoed(self, pending, remove=()):
         """Whether a veto of the conclave decision whose resolution the turn of ``pending`` had
@@ -767,13 +823,14 @@ class ActionsMixin:
         (``_landed_push``, #645): what it prepared for after the push is published, with no new
         push and no new turn. A veto of the resolution its turn had, written since, publishes
         nothing and suspends the step (``_push_vetoed``), removing also the labels ``remove``:
-        those the retry gave back to the PR."""
-        self.pending_pushes.drop(pending.number)
-        if self._push_vetoed(pending, remove):
-            return None
-        self.log(f'  the push of {pending.commit[:12]} had already reached {pending.branch}: '
-                 'the step is recorded, without a new push nor a new turn')
-        return self._after_push(pending)
+        those the retry gave back to the PR. A GitHub error keeps it again (``_publication``,
+        #1160)."""
+        with self._publication(pending):
+            if self._push_vetoed(pending, remove):
+                return None
+            self.log(f'  the push of {pending.commit[:12]} had already reached {pending.branch}: '
+                     'the step is recorded, without a new push nor a new turn')
+            return self._after_push(pending)
 
     def _take_pending_push(self, number, head=None):
         """The push kept for issue or PR ``number`` that a retry armed (#645), taken, or None. A
@@ -801,8 +858,10 @@ class ActionsMixin:
     def _resume_push(self, pending, head=None):
         """Push again the commit of ``pending``, armed by a retry (#645), without a new turn: in
         its worktree, recreated at that commit when it is gone or moved (a restart, a cleanup),
-        after its veto check. A PR whose ``head`` is that commit already got it: the step is only
-        recorded (``_complete_landed``)."""
+        after its veto check and that of the protected paths, with the current policy. A PR
+        whose ``head`` is that commit already got it: the step is only recorded
+        (``_complete_landed``); an implementation whose branch has its PR open at that commit
+        already is only recorded too, without a second PR (``_open_pr``, #1160)."""
         if pending.pr and head == pending.commit:
             return self._complete_landed(pending)
         try:
@@ -811,11 +870,11 @@ class ActionsMixin:
             moved = True
         if moved:
             pending.path = str(self.ws.commit_copy(pending.name, pending.commit))
-        if self._push_vetoed(pending) or self._push_protected(pending):
-            return None
         self.log(f'  retry of the push: {pending.commit[:12]} to {pending.branch}, the commits '
                  'of the turn already done')
-        return self._push_step(pending)
+        return self._push_step(pending, resumed=True,
+                               before=lambda: (self._push_vetoed(pending)
+                                               or self._push_protected(pending)))
 
     def _do_implement(self, number):
         cfg, lb = self.cfg, self.cfg.labels
@@ -1018,9 +1077,10 @@ class ActionsMixin:
             return self._escalate_protected(number, protected, remove=[lb.working],
                                             operator_step=result.get('operator_step') or '')
         generated = self._generated(path, start, commit, tested)
-        # The PR is prepared before the push, and kept with the commit when the push fails
-        # twice for a transient error of the remote: a retry pushes it again and opens the PR,
-        # without a new turn, after a restart too (#645).
+        # The PR is prepared before the push, without reading GitHub, and kept with the commit
+        # when the push fails twice for a transient error of the remote (#645), or a GitHub
+        # error stops its publication (#1160): a retry pushes it again and opens the PR, without
+        # a new turn, after a restart too.
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
             {'conclave': decision, 'checked': [branch_base],
@@ -1029,10 +1089,9 @@ class ActionsMixin:
                                     generated, chosen_from, visual=recorded, grade=grade_record)},
             replace=True)
         # Nothing produced with a vetoed resolution is published (#142): checked again before
-        # a second attempt of the push, and before the push a retry repeats (#645).
-        if self._push_vetoed(pending):
-            return
-        self._push_step(pending, auth=auth)
+        # a second attempt of the push, and before the push a retry repeats (#645). The check
+        # reads GitHub, so the publication is kept already (#1160).
+        self._push_step(pending, auth=auth, before=lambda: self._push_vetoed(pending))
 
     def _implement_prerequisite(self, number, result, key, name):
         """An implementer that stopped as ``blocked`` for a missing ``prerequisite`` (#672):
@@ -1067,9 +1126,11 @@ class ActionsMixin:
 
     def _pr_request(self, number, agent, used, result, local, decision, attempt, generated,
                     chosen_from='', visual=None, grade=None):
-        """The PR of the implementation of issue ``number``, with the marker and the body of its
-        turn: ``{title, body, attempt}`` (``attempt``: the id of the attempt to bind the PR to,
-        or None), all JSON, for ``_publish_pr`` after the push. ``chosen_from``: the source of
+        """The PR of the implementation of issue ``number``, with the marker and the text of its
+        turn: ``{title, text, meta, attempt}`` (``attempt``: the id of the attempt to bind the PR
+        to, or None), all JSON, for ``_publish_pr`` after the push, prepared without reading
+        GitHub (#1160): the set of reviewers chosen on the issue joins the marker when the PR
+        opens (``_pr_body``). ``chosen_from``: the source of
         the choice of the implementer at the takeover (``implementer_decision``), recorded with
         its scope in the marker for ``devloop status`` (ADR 0012, P12-1). ``visual``: the
         record of the visual reference of the turn (#1061), which the fixes read."""
@@ -1100,11 +1161,6 @@ class ActionsMixin:
         if grade is not None:
             # ADR 0010, §5.5 (Q10-5, #1103): grade assigned to the implementer at takeover.
             meta['grade'] = grade
-        # The set of reviewers chosen on the issue passes to the PR when it opens (ADR 0012,
-        # P12-3): its rounds choose their reviewers among it, until a choice on the PR.
-        reviewers = self._issue_reviewer_set(number)
-        if reviewers is not None:
-            meta[REVIEWER_CHOICE_FIELD] = reviewers
         if decision is not None:
             meta['conclave'] = decision  # the resolution its prompt had (#142)
         if visual is not None:
@@ -1124,23 +1180,42 @@ class ActionsMixin:
             # Pointed out, not left out (#627): a tracked file may be wanted. Informative only.
             meta.update(generated_record(generated))
         language = cfg.language
-        body = publishable(self.runner.header(used) + '\n' + result['pr_body'].strip()
-                           + (('\n\n' + render_step(step, language)) if step else '')
-                           + (('\n\n' + render_operator_step(operator_step, language))
-                              if operator_step else '')
-                           + (('\n\n' + render_generated(generated, language))
-                              if generated else '')
-                           + '\n\n' + render_map(result['acceptance_map'], language)
-                           + f'\n\nCloses #{number}', 'pr', meta)
-        return {'title': result['pr_title'], 'body': body,
+        text = (self.runner.header(used) + '\n' + result['pr_body'].strip()
+                + (('\n\n' + render_step(step, language)) if step else '')
+                + (('\n\n' + render_operator_step(operator_step, language))
+                   if operator_step else '')
+                + (('\n\n' + render_generated(generated, language)) if generated else '')
+                + '\n\n' + render_map(result['acceptance_map'], language)
+                + f'\n\nCloses #{number}')
+        return {'title': result['pr_title'], 'text': text, 'meta': meta,
                 'attempt': attempt['attempt'] if attempt is not None else None}
 
-    def _publish_pr(self, number, name, branch, agent_key, request):
+    def _pr_body(self, number, request):
+        """The body of the PR ``request`` (``_pr_request``) of issue ``number``, with its marker.
+        The set of reviewers chosen on the issue passes to the PR when it opens (ADR 0012,
+        P12-3), read now: its rounds choose their reviewers among it, until a choice on the PR.
+        A ``request`` kept with its ``body`` already (before #1160) is opened as it is."""
+        if 'body' in request:
+            return request['body']
+        meta = dict(request['meta'])
+        reviewers = self._issue_reviewer_set(number)
+        if reviewers is not None:
+            meta[REVIEWER_CHOICE_FIELD] = reviewers
+        return publishable(request['text'], 'pr', meta)
+
+    def _publish_pr(self, number, name, branch, agent_key, request, found=None):
         """Open the PR ``request`` (``_pr_request``) of the implementation of issue ``number``
-        whose branch ``branch`` was just pushed from worktree ``name`` by agent ``agent_key``."""
+        whose branch ``branch`` was just pushed from worktree ``name`` by agent ``agent_key``.
+        ``found``: the number of the PR the branch already has open at the commit kept, after
+        a GitHub error once it was opened (``_open_pr``, #1160): no second PR, the rest of the
+        step only."""
         cfg, lb = self.cfg, self.cfg.labels
-        pr_number, url = self._as(agent_key, IMPLEMENT).create_pr(
-            base=cfg.base_branch, head=branch, title=request['title'], body=request['body'])
+        if found is None:
+            pr_number, url = self._as(agent_key, IMPLEMENT).create_pr(
+                base=cfg.base_branch, head=branch, title=request['title'],
+                body=self._pr_body(number, request))
+        else:
+            pr_number, url = found, f'#{found}'
         # The visual reference of the retries (#1061) is in the marker of the PR from now on.
         if not self.visual_snapshots.drop(number):
             self.log(f'  the visual reference of #{number} is not removed from state_dir')

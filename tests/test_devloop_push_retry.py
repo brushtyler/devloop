@@ -15,6 +15,7 @@ from unittest import mock
 from devloop import markdown, supervision
 from devloop.dispatch_actions import PendingPush, PendingPushes
 from devloop.dispatcher import Dispatcher
+from devloop.github import GitHubError
 from devloop.planning import Action
 from devloop.workspace import TransientPushError, Workspace, WorkspaceError, transient_push
 from test_devloop import BASE, SHA1, SHA2, finding, fixed, implemented, norm, pr, raw_review
@@ -347,6 +348,182 @@ class ImplementTests(Restart, Case):
         self.assertEqual(len(self.gh.created), 1)
 
 
+RATE_LIMIT = 'gh: HTTP 403: API rate limit exceeded for installation ID 1'
+
+
+def once(method, error, first=None, when=lambda: True):
+    """``method``, whose first call once ``when()`` holds raises ``error`` after ``first``
+    (called with its arguments): a simulated failure of GitHub, whatever its cause (#1160)."""
+    calls = []
+
+    def call(*args, **kwargs):
+        if not calls and when():
+            calls.append(None)
+            if first is not None:
+                first(*args, **kwargs)
+            raise error
+        return method(*args, **kwargs)
+    return call
+
+
+class PublicationTests(Restart, Case):
+    """A GitHub error between the commit of a turn already tested and the end of its
+    publication (#1160): the commit, its checks and the PR prepared are kept for a retry, which
+    resumes them without a new turn, after the current checks, and opens one PR only."""
+
+    def start(self, cfg=AUTO):
+        d = self.make(cfg, implemented(), implemented(), has_pr=False)
+        self.ws = d.ws = PushWS()
+        d.push_retry_pause = 0
+        d.pending_pushes = self.kept()
+        self.gh.any_prs = {}
+        return d
+
+    def failed(self, d, pushes):
+        """The tick whose publication failed with a GitHub error: a ``failure``, critical, to
+        the operator, with the step and the key of its input, and the commit kept."""
+        self.assertEqual(self.tick(d), [('implement', 7)])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(len(self.ws.pushes), pushes)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        record = self.escalations(7)[-1]
+        self.assertEqual({k: record[k] for k in ('class', 'critical', 'to', 'step')},
+                         {'class': 'failure', 'critical': True, 'to': 'operator',
+                          'step': 'implement'})
+        self.assertEqual(record['key']['step'], 'implement')
+        body = self.gh.threads[7][-1]['body']
+        self.assertIn(SHA2[:12], body)
+        self.assertIn('/devloop retry', body)
+        kept = self.kept().get(7)
+        self.assertEqual((kept.commit, kept.branch, kept.key, kept.armed, kept.data['checked']),
+                         (SHA2, 'agent/issue-7', record['key'], False, [BASE]))
+        return kept
+
+    def retry(self):
+        """The operator's retry, on a dispatcher restarted."""
+        again = self.restarted()
+        self.gh.command(7, '/devloop retry', login='brushtyler')
+        self.assertEqual(self.tick(again), [('supervise', 7)])
+        return again
+
+    def opened(self, pushes):
+        """One PR, opened with the commit of the only turn, and nothing kept."""
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'applied')
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(len(self.ws.commits), 1)
+        self.assertEqual(self.ws.pushed_commits, [SHA2] * pushes)
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual(self.gh.created[0]['head'], 'agent/issue-7')
+        self.assertEqual(markdown.read_marker(self.gh.created[0]['body'], 'pr')['issue'], 7)
+        self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(self.gh.labels[7], set())
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_an_error_before_the_push_keeps_the_tested_commit_across_a_restart(self):
+        # The check that reads GitHub before the push gets a limit of the API (Sicurgest #332).
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.assertIn('API rate limit', self.gh.threads[7][-1]['body'])
+        self.retry()
+        self.opened(pushes=1)
+        self.assertIn('the retry pushes ' + SHA2[:12] + ' again, without a new turn',
+                      '\n'.join(self.logs))
+
+    def test_an_error_after_the_push_opens_the_pr_with_the_same_commit(self):
+        d = self.start()
+        # The read that completes the marker of the PR, after the push.
+        self.gh.issue_comments = once(self.gh.issue_comments, GitHubError(RATE_LIMIT),
+                                      when=lambda: bool(self.ws.pushes))
+        self.failed(d, pushes=1)
+        self.retry()
+        self.opened(pushes=2)  # the same commit again: a branch at it does not move
+
+    def test_an_answer_lost_after_the_pr_was_created_opens_no_second_pr(self):
+        d = self.start()
+
+        def created(**kw):
+            self.gh.created.append(kw)
+            self.gh.any_prs = {100: {'number': 100, 'title': kw['title'], 'body': kw['body'],
+                                     'labels': [], 'headRefName': kw['head'],
+                                     'headRefOid': SHA2, 'author': {'login': 'brushtyler'},
+                                     'isCrossRepository': False, 'state': 'OPEN'}}
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: timed out after 120s'),
+                                 first=created)
+        self.failed(d, pushes=1)
+        self.retry()
+        # No new push and no second PR: the PR open at the commit kept is recorded.
+        self.opened(pushes=1)
+        self.assertIn('PR #100 of agent/issue-7 is already open', '\n'.join(self.logs))
+
+    def test_a_pr_of_the_branch_at_another_head_stops_the_retry(self):
+        d = self.start()
+        self.gh.create_pr = once(self.gh.create_pr, GitHubError('gh: HTTP 502'))
+        self.failed(d, pushes=1)
+        self.gh.any_prs = {100: {'number': 100, 'title': 't', 'body': '', 'labels': [],
+                                 'headRefName': 'agent/issue-7', 'headRefOid': 'e' * 40,
+                                 'author': {'login': 'brushtyler'},
+                                 'isCrossRepository': False, 'state': 'OPEN'}}
+        self.retry()
+        self.assertEqual(len(self.ws.pushes), 1)
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        self.assertIn('has PR #100 open at eeeeeeeeeeee', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_request_changed_since_refuses_the_retry_and_the_step_runs_again(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.gh.say(7, 'brushtyler', 'Anche Y.')
+        self.gh.command(7, '/devloop retry', login='brushtyler')
+        again = self.restarted()
+        self.assertEqual(self.tick(again), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'refused')
+        self.assertIn('(`request`)', self.gh.threads[7][-1]['body'])
+        self.assertEqual(self.gh.created, [])
+        # The operator gives the issue back: a new turn, on the new request, drops the commit.
+        self.gh.labels[7] = {READY}
+        again._do_implement(7)
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertIn('kept after a transient error is dropped', '\n'.join(self.logs))
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_retry_applies_the_protected_paths_of_now(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        self.ws.files = ['src/x.py', '.agents/mcp_config.json']  # a new policy, a new pin
+        self.retry()
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.escalations(7)[-1]['class'], 'protected_paths')
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_the_retry_checks_the_veto_again(self):
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        self.failed(d, pushes=0)
+        with mock.patch.object(Dispatcher, '_push_vetoed', return_value=True) as vetoed:
+            self.retry()
+        self.assertEqual(vetoed.call_count, 1)
+        self.assertEqual(self.ws.pushes, [])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_request_kept_with_its_body_is_opened_as_it_is(self):
+        # Kept before #1160, with the body built already.
+        d = self.start()
+        d._push_vetoed = once(d._push_vetoed, GitHubError(RATE_LIMIT))
+        kept = self.failed(d, pushes=0)
+        kept.data['pr'] = {'title': 't', 'body': 'b', 'attempt': None}
+        self.kept().put(kept)
+        self.retry()
+        self.assertEqual([(c['title'], c['body']) for c in self.gh.created], [('t', 'b')])
+
+
 class SyncTests(Restart, Case):
     """The push of a PR's step: a sync without conflicts, which runs no agent, and its retry."""
 
@@ -511,6 +688,32 @@ class FixTests(Restart, Case):
         (fix,) = self.gh.records(100, 'fix')
         self.assertEqual((fix['round'], fix['head_sha']), (1, SHA2))
         self.assertEqual(self.gh.labels[100], {REVIEW})
+        self.assertEqual(self.kept().numbers(), [])
+
+    def test_a_github_error_on_the_record_after_the_push_is_completed_by_the_retry(self):
+        # #1160: the push reached the branch, the record of the fix got an error of GitHub.
+        d = self.make(STRICT, fixed())
+        self.ws = d.ws = PushWS()
+        d.pending_pushes = self.kept()
+        d._publish_fix_record = once(d._publish_fix_record, GitHubError(RATE_LIMIT))
+        p = changes()
+        self.gh.labels[100] = set(p.labels)
+        with self.assertRaises(GitHubError) as ctx:
+            d._do_fix(p)
+        self.assertEqual(ctx.exception.kept_push, SHA2)
+        self.assertEqual(self.kept().get(100).commit, SHA2)
+        self.gh.head = SHA2
+        d._escalate_failure(Action('fix', 100), p, ctx.exception)
+        record = self.escalations(100)[-1]
+        self.assertEqual((record['class'], record['step'], record['key']['head']),
+                         ('failure', 'fix', SHA1))
+        self.gh.command(100, '/devloop retry', login='brushtyler')
+        self.assertEqual(self.tick(self.restarted()), [('supervise', 100)])
+        self.assertEqual(self.decisions(100)[-1]['outcome'], 'applied')
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(len(self.ws.pushes), 1)
+        (fix,) = self.gh.records(100, 'fix')
+        self.assertEqual(fix['head_sha'], SHA2)
         self.assertEqual(self.kept().numbers(), [])
 
     def test_the_retry_of_a_fix_pushes_its_commit_and_records_it_without_a_turn(self):
