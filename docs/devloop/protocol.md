@@ -549,9 +549,11 @@ dispatcher writes after it a `notice` escalation of class `tool_failure` with `s
 `preflight` and the `key` of the check's input (`base` and `request`), to the supervisor or to
 the operator as `_supervised` routes it; routed to the supervisor, a block the check owned
 goes. Its comment ends with how a retry runs the check again, not with the resume of a block
-of the check. A reused outcome (`preflight_block`) escalates the same way, with the `base` of
-its record, or to the operator with no `step` when it has none. A block someone else set keeps
-the outcome as it is, with no escalation.
+of the check. A record of class `tool_failure` is never reused (`preflight_state` is `run`):
+once no label of an escalation holds the issue, the check runs again on the current base. An
+outcome recorded before #1184 with the same gaps, reused (`preflight_block`), escalates the same
+way, with the `base` of its record, or to the operator with no `step` when it has none. A block
+someone else set keeps the outcome as it is, with no escalation.
 
 On a request of a person (#468), `/devloop recheck` from a trusted user or `agent:ready` added
 again by one of the issue's admitters, the check runs; the coordinator's `agent:ready` (#528)

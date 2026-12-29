@@ -17,7 +17,8 @@ from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
 from .review import (CI, INTEGRITY, UNPROVEN, current_round, findings_only, flow_verdict,
                      open_findings, owner_of, round_verdict)
-from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RECHECK, RETRY
+from .supervision import (BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RECHECK, RETRY,
+                          TOOL_FAILURE)
 
 # The texts of the choice of the implementer and of the reasons of the review rounds, in the
 # project's ``language`` (#635); English for a language without translation. ``why_*``: how the
@@ -1218,6 +1219,9 @@ BASE_REPAIRED = 'the base branch moved past the commit where its failed tests fa
 # The reason of an implementation, or of a readiness check, that starts again once the
 # prerequisites the dispatcher added as "blocked by" are closed (#672).
 PREREQUISITES_CLOSED = 'the prerequisites added as "blocked by" are closed'
+# The reason of a readiness check that runs again after one that failed only for tools not
+# available (#1184), once its escalation no longer holds the issue.
+TOOLS_UNAVAILABLE = 'the previous readiness check failed only for tools not available'
 # The reason of a step that waited for the base branch and escalates ``host_tests`` (#497).
 BASE_GREEN = 'the CI of the base commit where its failed tests failed too passed'
 
@@ -1327,7 +1331,8 @@ def preflight_state(view):
     issue text keeps its hash. A failed check holds also only while no one who may admit the
     issue added ``agent:ready`` again after it (``relabeled``, the login, #270) and, when it is
     ``repository_bound``, while the base branch stays at the commit it ran on (``base``, the
-    current one, None when unknown: the outcome holds)."""
+    current one, None when unknown: the outcome holds). One of class ``tool_failure`` (#1184)
+    never holds: its escalation, not the outcome, keeps the issue stopped."""
     record = view['record']
     if view['recheck']:
         return 'run', f'{RECHECK_COMMAND} by a trusted user'
@@ -1343,6 +1348,11 @@ def preflight_state(view):
         return 'run', PREREQUISITES_CLOSED
     if repository_bound(record) and view.get('base') and view['base'] != record['base']:
         return 'run', BASE_ADVANCED
+    if not record['ready'] and record.get('class') == TOOL_FAILURE:
+        # Only tools not available (#1184): the outcome holds for no input, as a check whose
+        # agent failed records none. Its escalation holds the issue; once it is lifted (a
+        # resume, the label removed by hand), the check runs again on the current base.
+        return 'run', TOOLS_UNAVAILABLE
     return ('ready' if record['ready'] else 'not_ready'), ''
 
 

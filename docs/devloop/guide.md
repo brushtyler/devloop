@@ -1592,9 +1592,14 @@ failed does:
   goes to the operator as `operator_decision`.
 
 A mixed outcome, a tool not available with any other gap, keeps the class `operator_decision`
-and its gate. If `agent:needs-operator` or `agent:needs-supervisor` is removed by hand without
-changing the issue, the next tick escalates the same outcome again, without a new turn. A block
-someone else set stays with the operator, as for any outcome.
+and its gate. Unlike any other failed check, an outcome of class `tool_failure` holds for no
+input, as a check whose agent failed records none: its escalation keeps the issue stopped, not
+the outcome. Once that escalation no longer holds the issue, because the `/devloop resume
+<reason>` of the app of the control plane lifted it or someone removed `agent:needs-operator` or
+`agent:needs-supervisor` by hand, the next tick runs the check again on the current commit of
+`main`, also after `main` advanced (when a retry of the old input is `superseded`) or after the
+limit of the retries. A block someone else set stays with the operator, as for any outcome; once
+it is removed, the check runs again too.
 
 ### Conclave on a block
 

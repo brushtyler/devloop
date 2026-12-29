@@ -19,6 +19,7 @@ from devloop.supervision import MAX_RETRIES, preflight_class
 from test_devloop import REV
 from test_devloop_control_plane_app import LOGIN
 from test_devloop_control_plane_fix_recheck import CHECKS, RECHECK
+from test_devloop_control_plane_resume import RESUME
 from test_devloop_control_plane_retry import UnblockCase
 from test_devloop_preflight import checked, gap
 from test_devloop_supervision import HUMAN, PREFLIGHT_AUTO, READY, STRICT, SUPER, Case
@@ -209,15 +210,54 @@ class OperatorTests(Case):
         self.assertEqual(self.gh.labels[7], {READY, HUMAN})
         self.assertEqual(len(self.escalations(7)), 1)
 
-    def test_the_outcome_reused_escalates_again_without_a_new_turn(self):
-        d = self.failed()
-        self.gh.labels[7].discard(HUMAN)  # removed by hand
-        self.assertEqual(self.tick(d), [('preflight_block', 7)])
-        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+    def test_the_block_removed_by_hand_after_main_advanced_runs_the_check_on_the_new_base(self):
+        d = self.failed(outage(), checked(True))
+        old = self.escalations(7)[-1]['key']['base']
+        self.ws.base = 'e' * 40  # main advanced while the issue waited
+        # A retry of the old input is superseded...
+        self.gh.say(7, 'brushtyler', '/devloop retry')
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'refused')
         self.assertEqual(len(self.runner.calls), 1)
-        first, again = self.escalations(7)
-        self.assertEqual((again['class'], again['step'], again['key']),
-                         ('tool_failure', 'preflight', first['key']))
+        # ...but the block removed by hand runs the check again, on the current base: never the
+        # outcome reused.
+        self.gh.labels[7].discard(HUMAN)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        again = self.escalations(7)[-1]
+        self.assertEqual((again['class'], again['key']['base']), ('tool_failure', 'e' * 40))
+        self.assertNotEqual(again['key']['base'], old)
+        # Once the tool is back, the same way leads to the recovery.
+        self.gh.labels[7].discard(HUMAN)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
+        self.assertEqual(self.gh.labels[7], {READY})
+
+    def test_the_block_removed_by_hand_after_the_retry_limit_runs_the_check_again(self):
+        d = self.failed(*[outage() for _ in range(MAX_RETRIES)], checked(True))
+        for _ in range(MAX_RETRIES):
+            self.gh.say(7, 'brushtyler', '/devloop retry')
+            self.assertEqual(self.tick(d), [('supervise', 7)])
+            self.assertEqual(self.decisions(7)[-1]['outcome'], 'applied')
+        self.gh.say(7, 'brushtyler', '/devloop retry')
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'limit')
+        self.assertEqual(self.gh.labels[7], {READY, HUMAN})
+        self.assertEqual(len(self.runner.calls), 1 + MAX_RETRIES)
+        # As the answer says: the cause fixed, the label removed, agent:ready kept.
+        self.gh.labels[7].discard(HUMAN)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(len(self.runner.calls), 2 + MAX_RETRIES)
+        self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
+        self.assertEqual(self.gh.labels[7], {READY})
+
+    def test_while_its_escalation_holds_the_issue_nothing_runs(self):
+        d = self.failed()
+        for _ in range(2):
+            self.assertEqual(self.tick(d), [])
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(len(self.escalations(7)), 1)
 
 
 class ControlPlaneTests(UnblockCase):
@@ -230,6 +270,25 @@ class ControlPlaneTests(UnblockCase):
         self.assertEqual(self.decisions(7)[-1]['outcome'], 'applied')
         self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
         self.assertNotIn(HUMAN, self.gh.labels[7])
+        self.assertEqual(len(self.unblocks(d)), 1)
+
+    def test_its_resume_after_main_advanced_runs_the_check_again(self):
+        d = self.make(CHECKS, outage(), checked(True), has_pr=False)
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.ws.base = 'e' * 40  # main advanced: a recheck of the old input is superseded
+        self.gh.command(7, RECHECK, login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'refused')
+        self.gh.command(7, RESUME, login=LOGIN)
+        self.assertEqual(self.tick(d), [('supervise', 7)])
+        self.assertEqual(self.decisions(7)[-1]['outcome'], 'applied')
+        self.assertEqual(self.gh.labels[7], {READY})
+        self.assertEqual(len(self.unblocks(d)), 1)
+        # The resume runs no step itself: the next tick runs the check, on the current base.
+        self.assertEqual(self.tick(d), [('preflight', 7)])
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertTrue(self.gh.records(7, 'preflight')[-1]['ready'])
+        self.assertEqual(self.gh.labels[7], {READY})
         self.assertEqual(len(self.unblocks(d)), 1)
 
     def test_its_recheck_of_a_mixed_outcome_is_refused(self):
