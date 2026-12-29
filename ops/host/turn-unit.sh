@@ -10,7 +10,8 @@
 #       ID: 12 cifre esadecimali; WORKTREE: una directory sotto $STATE_DIR/worktrees; NOME: della
 #       lista ENV_NAMES (come ENV_NAMES di devloop/turnunit.py); COMANDO: una delle tre CLI di
 #       ~/.local/bin dell'utente degli agent o /usr/bin/bash. Esce con il codice del comando, e
-#       scrive per ultima su stderr la riga "devloop-turn-unit: unit=... result=... closed=...".
+#       scrive per ultima su stderr la riga "devloop-turn-unit: unit=... result=... closed=...",
+#       con Result=oom-kill anche "oom_limit=turn|turns|unknown" (oom_limit, #1174).
 #   stop ID      ferma l'unità: ogni processo del suo cgroup riceve il segnale
 #   status ID    stampa la riga dell'unità; 0 se è ferma con il cgroup vuoto, 1 altrimenti
 #   sweep        ferma e toglie le unità del progetto rimaste, e i /tmp dei turni senza unità
@@ -208,6 +209,35 @@ outcome() {
         "$MEMORY_MAX"
 }
 
+# oom_limit UNIT SINCE: il limite che ha fatto agire l'OOM killer su un processo dell'unità
+# (#1174), dalla prima riga "oom-kill:" del log del kernel, dal secondo SINCE, il cui task_memcg è
+# l'unità: turn, se il suo oom_memcg è l'unità (il MemoryMax= del turno, TURN_MEMORY_MAX); turns,
+# se è la slice dei turni (il MemoryMax= comune, TURNS_MEMORY_MAX, ADR 0011, 2.2: il kernel ferma
+# il turno con il processo più grande, anche se il limite lo ha fatto superare un altro); unknown
+# senza una riga dell'unità, con un altro limite (l'host intero, un'altra slice) o con un log che
+# non si legge. Il journal scrive il log del kernel poco dopo: fino a tre letture, a un secondo
+# l'una dall'altra. La riga resta nel journal dell'host: nel risultato va solo la parola.
+oom_limit() {
+    local unit=$1 since=$(($2 - 1)) rel=${CGROUP#/sys/fs/cgroup} line='' memcg='' i
+    for i in 1 2 3; do
+        line=$(journalctl -k -q -o cat --no-pager --since="@$since" 2>/dev/null \
+            | grep -F -m 1 -e "task_memcg=$rel/$unit," -e "task_memcg=$rel/$unit/")
+        [ -n "$line" ] && break
+        [ "$i" -lt 3 ] && sleep 1
+    done
+    if [[ $line == *,oom_memcg=* ]]; then
+        memcg=${line#*,oom_memcg=}
+        memcg=${memcg%%,*}
+    fi
+    if [ -n "$memcg" ] && { [ "$memcg" = "$rel/$unit" ] || [[ $memcg == "$rel/$unit"/* ]]; }; then
+        printf turn
+    elif [ -n "$memcg" ] && [ "$memcg" = "$rel" ]; then
+        printf turns
+    else
+        printf unknown
+    fi
+}
+
 remove_tmp() {
     # Relativo alla directory corrente, quella dei /tmp dei turni (open_tmp_root).
     [ -e "./$1" ] || [ -L "./$1" ] || return 0
@@ -223,7 +253,8 @@ cmd_start() {
         || die "non riesce a creare il /tmp del turno"
     chown -h -- "$AGENT_USER:$(id -gn -- "$AGENT_USER")" "$UNIT/tmp" "$UNIT/var-tmp" \
         || die "non riesce a dare il /tmp del turno all'utente degli agent"
-    local status line pid
+    local status line pid since
+    since=$(date +%s)
     # Il turno finisce anche se l'helper riceve un segnale: l'unità si ferma, il /tmp si toglie.
     # systemd-run gira in background (con lo stdin del turno: <&0), perché wait si interrompe
     # al segnale, e poi si aspetta di nuovo fino alla sua fine.
@@ -237,6 +268,7 @@ cmd_start() {
     done
     trap - HUP INT TERM
     line=$(outcome "$UNIT")
+    [[ $line == *' result=oom-kill '* ]] && line+=" oom_limit=$(oom_limit "$UNIT" "$since")"
     systemctl reset-failed -- "$UNIT" >/dev/null 2>&1
     remove_tmp "$UNIT"
     printf '\n%s %s\n' "$MARKER" "$line" >&2

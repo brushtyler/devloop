@@ -720,14 +720,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_cli('--service-failed', 'widget'), 0)
         self.assertIn('progetto widget', FakeChannel.sent[0])
         state = json.loads((Path(self.dir.name) / notify.STATE_FILE).read_text())
-        self.assertIn('service-failed:widget', state['keys'])
+        # #1175: the identity of the notice; no execution of devloop run is recorded.
+        self.assertEqual(list(state['keys']), ['service-failed:-:-'])
+        # Once per interval, as before.
+        self.assertEqual(self.run_cli('--service-failed', 'widget'), 0)
+        self.assertEqual(len(FakeChannel.sent), 1)
+        # --key still replaces the key.
+        self.assertEqual(self.run_cli('--service-failed', 'widget', '--key', 'k'), 0)
+        self.assertEqual(len(FakeChannel.sent), 2)
 
     def test_the_service_failed_without_project(self):
         # Without PROJECT the instance of the unit is _default (ops/lib.sh): its notice too.
         self.assertEqual(self.run_cli('--service-failed', '_default'), 0)
         self.assertIn('progetto _default', FakeChannel.sent[0])
         state = json.loads((Path(self.dir.name) / notify.STATE_FILE).read_text())
-        self.assertIn('service-failed:_default', state['keys'])
+        self.assertIn('service-failed:-:-', state['keys'])
 
     def test_the_sentinel_failed(self):
         # #684: the OnFailure= unit of the sentinel of the roles at rest.
@@ -798,8 +805,8 @@ class Recorder:
     def __init__(self):
         self.notices = []
 
-    def notify(self, message, key=None, force=False):
-        self.notices.append((key, message))
+    def notify(self, message, key=None, force=False, notice=None):
+        self.notices.append((key or notice.key(), message))
         return notify.SENT
 
 
@@ -816,14 +823,15 @@ class StoppedLoopTests(unittest.TestCase):
             raise RuntimeError('boom')
         return runloop.Loop(tick, lambda *a: 0, Path(self.dir.name) / 'STOP', log=lambda m: None,
                             alert=alert, alert_issue=issue, clock=clock, sleep=sleep,
-                            language='Italian', notify=notifier)
+                            language='Italian', notify=notifier, episode='1700000000')
 
     def test_the_notice_names_the_issue_of_the_alert(self):
         recorder, published = Recorder(), []
         self.assertEqual(self.loop(published.append, recorder).run(), runloop.FAILED)
         self.assertEqual(len(published), 1)
         [(key, text)] = recorder.notices
-        self.assertEqual(key, 'run-stopped')
+        # #1175: the identity of the notice, with the episode of the execution.
+        self.assertEqual(key, 'run-stopped:-:1700000000')
         self.assertIn('3 tick di fila sono falliti', text)
         self.assertIn('issue #55', text)
 

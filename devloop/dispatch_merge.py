@@ -23,7 +23,8 @@ from types import SimpleNamespace
 from .acceptance import acceptance_criteria, acceptance_findings, latest_map
 from .apps import DISPATCHER, MERGER, RERUN
 from .context import _describe_bases, _open_findings_reason
-from .dispatch_supervision import RELEASE_COMMAND, merge_budget_extensions, merge_command
+from .dispatch_supervision import (HOLD_COMMAND, HOLD_COMMANDS, RELEASE_COMMAND,
+                                   merge_budget_extensions, merge_command)
 from . import receipt as pr_receipt
 from .github import GitHubError, GitHubNotFound, GitHubPlanUnavailable, workflow_run_state
 from .grade import (GRADE_LABELS, conflict_text, grade_reason, issue_grade, label_grade,
@@ -41,8 +42,8 @@ from .markdown import (MAX_BODY, carries_record, dispatcher_header, publishable,
 from .mergereserve import collect as collect_merge_reservations
 from .mergereserve import valid_list as valid_merge_reservations
 from .pin import HAND_PIN, ScanFailed, merge_known
-from .planning import (FINAL_NOT_RUN, MERGING, label_names, pending_reviewers, touched_by_base,
-                       waiver)
+from .planning import (FINAL_NOT_RUN, MERGE_ONLY, MERGING, label_names, pending_reviewers,
+                       touched_by_base, waiver)
 from .policy import describe as describe_receipt
 from .policy import (MAX_LISTED_PATHS, PARALLEL, ZERO_LEVEL, another_model, changes_requested,
                      check_outcome, check_states, differences, evaluate, profile_of,
@@ -190,6 +191,13 @@ TEXTS = Catalog(
         'release_text': ('`{by}` released the merge{reason}\n\ndevloop resumes the reviews and '
                          'the fixes of the PR from where it stood, and can merge it again when '
                          'it is `{ready}` and the merge directives hold.'),
+        'hold_merge_title': 'Merge held, the work goes on',
+        'hold_merge_text': ('`{by}` held only the merge: {reason}\n\nWhile the PR stays '
+                            '`{label}` devloop does not merge it, neither by itself nor with a '
+                            '`/devloop merge` of the supervisor, also after new commits, '
+                            'reviews, CI runs and restarts; the reviews, the fixes, a `/devloop '
+                            'fix` included, and the CI of the PR go on (#1165). `{hold}` holds '
+                            'them too, `{release}` allows the merge again.'),
         # The merge (``_do_merge``, ``_execute_merge``, ``_record_merge``).
         'held_title': 'Merge not executed',
         'held_text': (
@@ -259,7 +267,8 @@ TEXTS = Catalog(
         'not_owned': ('`{label}` is no longer the dispatcher\'s label for the merge of the '
                       'operator'),
         'comment_gone': 'the comment of the command is no longer in the conversation',
-        'held_after': 'a `/devloop hold` written after the command cancelled it',
+        'held_after': ('a `/devloop hold` or `/devloop hold-merge` written after the command '
+                       'cancelled it'),
         'owners_unknown': 'the owner of some findings cannot be reconstructed',
         'stale_receipt': 'a policy record found the receipt of the approval stale',
         'open_findings': 'blocking findings remain open: {keys}',
@@ -466,6 +475,13 @@ TEXTS = Catalog(
         'release_text': ('`{by}` ha rilasciato il merge{reason}\n\ndevloop riprende le review '
                          'e le correzioni della PR da dove era rimasta, e può di nuovo mergiarla '
                          'quando è `{ready}` e valgono le direttive di merge.'),
+        'hold_merge_title': 'Merge trattenuto, il lavoro prosegue',
+        'hold_merge_text': ('`{by}` ha trattenuto soltanto il merge: {reason}\n\nFinché la PR '
+                            'resta `{label}` devloop non la mergia, né da sé né con un '
+                            '`/devloop merge` del supervisore, anche dopo nuovi commit, review, '
+                            'CI e riavvii; le review, le correzioni, `/devloop fix` compreso, e '
+                            'la CI della PR proseguono (#1165). `{hold}` trattiene anche quelle, '
+                            '`{release}` permette di nuovo il merge.'),
         'held_title': 'Merge non eseguito',
         'held_text': (
             'Subito prima della chiamata di merge devloop ha riletto le label della PR, alle '
@@ -532,7 +548,8 @@ TEXTS = Catalog(
         'not_owned': ('`{label}` non è più la label del dispatcher per il merge '
                       'dell\'operatore'),
         'comment_gone': 'il commento del comando non è più nella conversazione',
-        'held_after': 'un `/devloop hold` scritto dopo il comando lo ha annullato',
+        'held_after': ('un `/devloop hold` o `/devloop hold-merge` scritto dopo il comando lo '
+                       'ha annullato'),
         'owners_unknown': 'il proprietario di alcuni finding non è ricostruibile',
         'stale_receipt': ('un record di policy ha trovato superata la ricevuta '
                           'dell\'approvazione'),
@@ -1815,23 +1832,33 @@ class MergeMixin:
     def _do_hold(self, pr):
         """Apply a hold or release command (#172): add or remove ``agent:merge-hold``, then
         record who asked and why in a dispatcher ``hold`` record, which spends the command.
-        Label first: if the record is lost, the next tick applies the same command again."""
+        Label first: if the record is lost, the next tick applies the same command again. A
+        ``/devloop hold-merge`` (#1165) adds the same label, and its record is a hold with
+        ``scope`` ``MERGE_ONLY``: the latest record says whether the label stops the turns too
+        (``_hold_scope``)."""
         lb, command, t = self.cfg.labels, pr.hold, self._merge_texts()
         reason = ' '.join(command['reason'].split())
+        record = dict(command, head=pr.head_sha)
         if command['event'] == 'hold':
             self.gh.edit_labels(pr.number, add=[lb.merge_hold])
             title = t('hold_title')
             text = t('hold_text', by=command['by'], reason=reason, label=lb.merge_hold,
                      release=RELEASE_COMMAND)
+        elif command['event'] == 'hold-merge':
+            self.gh.edit_labels(pr.number, add=[lb.merge_hold])
+            title = t('hold_merge_title')
+            text = t('hold_merge_text', by=command['by'], reason=reason, label=lb.merge_hold,
+                     hold=f'{HOLD_COMMAND} <reason>', release=RELEASE_COMMAND)
+            record.update(event='hold', scope=MERGE_ONLY)
         else:
             self.gh.edit_labels(pr.number, remove=[lb.merge_hold])
             title = t('release_title')
             text = t('release_text', by=command['by'], ready=lb.ready_to_merge,
                      reason=f': {reason}' if reason else '.')
         self.gh.comment(pr.number, publishable(dispatcher_header() + f'\n## {title}\n\n{text}',
-                                               'hold', dict(command, head=pr.head_sha)))
+                                               'hold', record))
         self.log(f'  {command["event"]} by {command["by"]}')
-        pr.hold = None
+        pr.hold, pr.hold_scope = None, record.get('scope', '')
 
     def _do_merge(self, pr):
         """Merge a ready PR (#172), with a merge commit on the approved head, with the local
@@ -2501,7 +2528,7 @@ class MergeMixin:
             return refuse(t('comment_gone'))
         held = [c for c in comments[position + 1:]
                 if not carries_record(c.get('body') or '')
-                and (merge_command(c.get('body')) or ('',))[0] == 'hold'
+                and (merge_command(c.get('body')) or ('',))[0] in HOLD_COMMANDS
                 and self._may_hold((c.get('author') or {}).get('login'))]
         if held:
             return refuse(t('held_after'))

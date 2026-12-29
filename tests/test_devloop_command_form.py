@@ -83,6 +83,9 @@ class NearMissTests(unittest.TestCase):
             '/devloop fix': '/devloop fix <request>',
             '/devloop hold': '/devloop hold <reason>',
             '/devloop hold: aspetta il rilascio': '/devloop hold <reason>',
+            # The hold of the merge only (#1165).
+            '/devloop hold-merge': '/devloop hold-merge <reason>',
+            '/devloop hold-merge: confronto visivo': '/devloop hold-merge <reason>',
             '/devloop release: ok': '/devloop release',
             '/devloop retry: di nuovo': '/devloop retry',
             '/devloop decide: si va avanti': '/devloop decide <text>',
@@ -95,10 +98,11 @@ class NearMissTests(unittest.TestCase):
         # (``missing_text``), and the hold and the release outside the merge mode "auto".
         for body in ('/devloop fix correggi x', '/devloop fix\ncorreggi x',
                      '/devloop hold aspetta', '/devloop release', '/devloop release ok',
+                     '/devloop hold-merge confronto visivo',
                      '/devloop retry', '/devloop decide', '/devloop grant-round serve'):
             with self.subTest(body=body):
                 self.assertIsNone(commandform.near_miss(body, user))
-        for body in ('/devloop hold', '/devloop release: ok'):
+        for body in ('/devloop hold', '/devloop release: ok', '/devloop hold-merge'):
             with self.subTest(body=body, merge_auto=False):
                 self.assertIsNone(commandform.near_miss(body, commandform.forms()))
 

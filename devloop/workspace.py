@@ -2127,6 +2127,7 @@ class Workspace:
                 measures = self._measures.get(str(path))
                 if measures is not None:
                     measures['unit_oom'] = True
+                    measures['unit_oom_limit'] = outcome.limit  # which limit (#1174)
             code =done.returncode or (1 if outcome is not None and outcome.oom else 0)
             done = subprocess.CompletedProcess(done.args, code, done.stdout, stderr)
         return done

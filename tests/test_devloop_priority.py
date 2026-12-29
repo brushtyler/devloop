@@ -139,7 +139,8 @@ class StartOrderTests(unittest.TestCase):
         d = self.make(issues)
         self.assertEqual([a.number for a in d.tick(dry_run=True)], [3, 2, 1])
         self.assertEqual(self.logs[0], '[dry-run] open PRs: 0/10 in progress (max_open_prs), '
-                                       '0/3 parked (max_parked_prs)')
+                                       '0/3 parked (max_parked_prs), '
+                                       '0 in full hold (agent:merge-hold)')
         self.assertEqual(self.logs[1:4], [f'[dry-run] {line}' for line in expected])
         self.assertEqual(self.logs[4:],['[dry-run] implement #3', '[dry-run] implement #2',
                                          '[dry-run] implement #1'])

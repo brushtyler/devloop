@@ -503,7 +503,18 @@ TEXTS = Catalog(
                           'the host during the run, of the tests or not: the count of the kernel '
                           'does not say whose'),
         'test_cost_oom_unit': ('\n- `oom`: the OOM killer of the kernel stopped the unit of the '
-                               'command (`Result=oom-kill`), over the memory limit of the turn'),
+                               'command (`Result=oom-kill`): which limit made it act, the one '
+                               'of the turn (`TURN_MEMORY_MAX`) or the one shared by the turns '
+                               'of the host (`TURNS_MEMORY_MAX`), is not established'),
+        'test_cost_oom_unit_turn': ('\n- `oom`: the OOM killer of the kernel stopped the unit of '
+                                    'the command (`Result=oom-kill`), over the memory limit of '
+                                    'the turn'),
+        'test_cost_oom_unit_turns': ('\n- `oom`: the OOM killer of the kernel stopped the unit '
+                                     'of the command (`Result=oom-kill`), over the memory limit '
+                                     'shared by the turns of the host (`TURNS_MEMORY_MAX`), not '
+                                     'over the one of the turn: the kernel stops the turn with '
+                                     'the largest process, which may not be the one that went '
+                                     'over it'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -826,8 +837,18 @@ TEXTS = Catalog(
                           'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
                           'kernel non dice di chi'),
         'test_cost_oom_unit': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
-                               'comando (`Result=oom-kill`), oltre il limite di memoria del '
-                               'turno'),
+                               'comando (`Result=oom-kill`): quale limite l\'ha fatto agire, '
+                               'quello del turno (`TURN_MEMORY_MAX`) o quello comune ai turni '
+                               'dell\'host (`TURNS_MEMORY_MAX`), non è accertato'),
+        'test_cost_oom_unit_turn': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
+                                    'comando (`Result=oom-kill`), oltre il limite di memoria '
+                                    'del turno'),
+        'test_cost_oom_unit_turns': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità '
+                                     'del comando (`Result=oom-kill`), oltre il limite di '
+                                     'memoria comune ai turni dell\'host (`TURNS_MEMORY_MAX`), '
+                                     'non quello del turno: il kernel ferma il turno con il '
+                                     'processo più grande, che può non essere quello che l\'ha '
+                                     'superato'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -1307,10 +1328,12 @@ def dependency_cycles(edges):
 
 
 def pr_counts_line(snapshot, cfg):
-    """The two counters, as the tick log and ``status`` show them."""
-    working, held = pr_counts(snapshot, cfg)
+    """The counters, as the tick log and ``status`` show them: the two limits, and the PRs in
+    full hold, counted apart (#1166)."""
+    working, parked_prs, held = pr_counts(snapshot, cfg)
     return (f'open PRs: {working}/{cfg.max_open_prs} in progress (max_open_prs), '
-            f'{held}/{cfg.max_parked_prs} parked (max_parked_prs)')
+            f'{parked_prs}/{cfg.max_parked_prs} parked (max_parked_prs), '
+            f'{held} in full hold ({cfg.labels.merge_hold})')
 
 
 def pr_rounds(pr, cfg, reviews=None):
@@ -2080,7 +2103,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         supervisor, with those of today in the journal (None without it); and the blocked backlog
         (#1127), with the issues escalated to the operator or to the supervisor and whether the
         operator paused devloop or the host is in maintenance; and the saturation of the queue
-        (#1156), with the same pause or maintenance. ``cfg``: the configuration of the plan, with
+        (#1156), with the same pause or maintenance and, with ``[delegations] capacity`` on, the
+        grants of the day in the journal and those in force (``_capacity``), which prevail over
+        the overlay (#1180). ``cfg``: the configuration of the plan, with
         the temporary capacity limits of the supervisor (#412); ``self.cfg`` without it."""
         if self.queue_notices is None:
             return
@@ -2090,8 +2115,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         intentional = rest is not None and (rest.paused() is not None
                                              or rest.maintenance() is not None)
         self._queue_notice('blocked', snap, cfg, active, self._escalated_issues, intentional)
-        self._queue_notice('saturated', snap, cfg, intentional)
         journal = getattr(self.ledger, 'journal', None)
+        # The grants of the day, for the temporary raise the saturation names (#1180).
+        try:
+            grants = (len(journal.grants()) if journal is not None and cfg.delegations.capacity
+                      else None)
+        except JournalError:
+            grants = None
+        # The grants in force (``_capacity``), which prevail over the overlay (#1180).
+        self._queue_notice('saturated', snap, cfg, intentional, grants,
+                           getattr(self, '_capacity_seen', {}))
         try:
             count = len(journal.authorizations()) if journal is not None else None
         except JournalError:
@@ -4928,6 +4961,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         for kind, detail in due.items():
             key = (f'test_cost_{kind}_{detail["source"]}' if 'source' in detail
                    else f'test_cost_{kind}')
+            if 'limit' in detail:  # the limit of an OOM kill of the unit (#1174)
+                key += f'_{detail["limit"]}'
             lines += t(key, **detail)
 
         def shown(value, unit=''):

@@ -78,6 +78,11 @@ CI_ARTIFACT_QUOTA = 'ci_artifact_quota'
 # attribution header, from the supervisor's identity or a trusted user.
 HOLD_COMMAND = '/devloop hold'
 RELEASE_COMMAND = '/devloop release'
+# Hold only the merge (#1165): the same label and the same authors as ``HOLD_COMMAND``, but the
+# reviews, the fixes and the CI of the PR go on (``planning.MERGE_ONLY``).
+HOLD_MERGE_COMMAND = '/devloop hold-merge'
+# The command of each event of ``merge_command`` that needs a reason.
+HOLD_COMMANDS = {'hold': HOLD_COMMAND, 'hold-merge': HOLD_MERGE_COMMAND}
 # The label a PR resumes from when the supervisor retries a step that failed on it (#182).
 RESUME_STEP = {'review': 'review', 'apply_review': 'review', 'fix': 'changes', 'sync': 'review'}
 # The texts of the escalations and of the answers to the commands (#633), in the project's
@@ -1071,18 +1076,20 @@ def merge_budget_extensions(records, now):
 
 def merge_command(body):
     """The hold or release command of a comment (#172): ``(event, reason)`` when the first line
-    after the attribution header is ``/devloop hold <reason>`` or ``/devloop release``,
-    ``(event, None)`` for a hold without a reason, None when the comment is no such command."""
+    after the attribution header is ``/devloop hold <reason>``, ``/devloop hold-merge <reason>``
+    (#1165) or ``/devloop release``, ``(event, None)`` for a hold without a reason, None when
+    the comment is no such command."""
     lines = [line.strip() for line in (body or '').strip().splitlines()]
     while lines and (not lines[0] or lines[0].startswith('>')):
         lines.pop(0)
     tokens = lines[0].split(None, 2) if lines else []
-    if len(tokens) < 2 or tokens[0] != '/devloop' or tokens[1] not in ('hold', 'release'):
+    if (len(tokens) < 2 or tokens[0] != '/devloop'
+            or tokens[1] not in ('release', *HOLD_COMMANDS)):
         return None
     reason = tokens[2].strip() if len(tokens) > 2 else ''
     if tokens[1] == 'release':
         return 'release', reason
-    return 'hold', reason or None
+    return tokens[1], reason or None
 
 
 def fix_command(body):
@@ -3409,7 +3416,7 @@ class SupervisionMixin:
             elif not self._may_hold(login):
                 why = 'the author is neither the supervisor nor a trusted user'
             elif reason is None:
-                why = f'malformed, expected `{HOLD_COMMAND} <reason>`'
+                why = f'malformed, expected `{HOLD_COMMANDS[event]} <reason>`'
             else:
                 if mode is None:
                     mode = self._merge_mode(pr) or 'unknown'
@@ -3421,6 +3428,19 @@ class SupervisionMixin:
                 continue
             found = {'event': event, 'by': login, 'reason': reason, 'comment': number}
         return found
+
+    def _hold_scope(self, comments):
+        """The ``scope`` of the latest ``hold`` record of the dispatcher in ``comments`` when it
+        records a hold (#1165): ``MERGE_ONLY`` for a ``/devloop hold-merge``, '' for a
+        ``/devloop hold``, after a release and without records, so that an
+        ``agent:merge-hold`` added by hand stops the turns too (#877)."""
+        scope = ''
+        for comment in comments:
+            record = read_marker(comment.get('body', ''), 'hold')
+            if record is not None and self._wrote((comment.get('author') or {}).get('login'),
+                                                  DISPATCHER):
+                scope = (record.get('scope') or '') if record['event'] == 'hold' else ''
+        return scope
 
     def _closures(self, pr, comments):
         """The finding closures the dispatcher recorded in ``comments`` (``finding`` markers),
@@ -3576,6 +3596,7 @@ class SupervisionMixin:
         # Last: whether a command is accepted depends on the merge mode of the PR, which its
         # review and policy records determine (#172).
         pr.hold = self._hold_command(pr, comments)
+        pr.hold_scope = self._hold_scope(comments)
 
     def _operator_step_pending(self, pr, comments):
         """The actions of the operator ``pr`` declares (``operator_step``, #762) that no valid

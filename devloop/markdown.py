@@ -930,9 +930,11 @@ def _valid_closed(c):
 
 def _valid_hold(h):
     """A hold or release command the dispatcher applied (#172), with its author and reason,
-    and in ``comment`` the id of the comment that carried it (the commands it spends)."""
+    and in ``comment`` the id of the comment that carried it (the commands it spends). The hold
+    of a ``/devloop hold-merge`` (#1165) has ``scope`` ``merge``: it holds only the merge."""
     return (h.get('event') in ('hold', 'release')
-            and all(isinstance(h.get(k), str) for k in ('by', 'reason')))
+            and all(isinstance(h.get(k), str) for k in ('by', 'reason'))
+            and ('scope' not in h or (h['event'] == 'hold' and h['scope'] == 'merge')))
 
 
 def _valid_supervision(s):

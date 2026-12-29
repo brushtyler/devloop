@@ -412,6 +412,32 @@ class HoldingAMergeDocTests(unittest.TestCase):
                 'The notice of the hold says what it stops'):
             self.assertIn(phrase, section)
 
+    def test_the_two_holds_their_precedence_and_their_persistence(self):
+        # #1165: the hold of the merge only, next to the hold of #877.
+        text = (REPO / 'docs/devloop/guide.md').read_text(encoding='utf-8')
+        start = text.index('\n### Holding a merge\n')
+        section = ' '.join(text[start:text.index('\n### ', start + 1)].split())
+        for phrase in (
+                '/devloop hold-merge <reason>',
+                '**`/devloop hold`** holds the merge and the work of the PR (#877',
+                '**`/devloop hold-merge`** holds only the merge (#1165): the reviews, the fixes, '
+                'a `/devloop fix` included, the CI and its rounds go on',
+                # The merge stays held, the automatic and the delegated one, after any change.
+                'devloop merges neither by itself nor with a [`/devloop merge`](#delegated-merge) '
+                'of the supervisor, also after new commits, new reviews, a CI that runs again and '
+                'a restart of the dispatcher',
+                'Every check of the current head stays as it is',
+                # Who, and the precedence with the hold of #877.
+                'Who may apply each hold, and who may release it, is the same',
+                'The latest command applied sets the hold',
+                'one `release` removes the label whichever hold set it',
+                # The record of the diary, and the label without one.
+                '`scope` `merge` for a `hold-merge`',
+                'an `agent:merge-hold` without such a record, added by hand or after a release, '
+                'is a `hold`',
+                'unless its latest record is a `hold-merge`'):
+            self.assertIn(phrase, section)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -17,7 +17,8 @@ from pathlib import Path
 
 from . import (activity, agentdefault, agentlabels, direction, events, follow, github_measures,
                measures, notify, pin, quota, redact, report, rest, runloop, sharednotice,
-               statusjson, stopextend, testcost, token, tracking, unavailability, waits, watch)
+               statusjson, stopextend, stopnotice, testcost, token, tracking, unavailability,
+               waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
 from .agents import (TEST_COMMANDS, AgentRunner, agent_modes, checked_commands, command_checks,
@@ -29,6 +30,7 @@ from .apps import DISPATCHER, FETCH, MERGER, AppAuth, Identities, find_key, repo
 from .config import (INSTALL_ROOT, PROJECT_CONFIG, AppConfig, Config, ConfigError, Reloader,
                      compose_sources, fingerprint, load_config,
                      missing_project_tables, quota_group_of, read_sources, read_toml,
+                     effective_tests, requested_tests, tests_in_use,
                      repo_lock_name, same_quota_group_fallbacks, unknown_quota_group_models)
 from .context import both_labels_warning, label_transition
 from .dispatch_actions import PendingPushes
@@ -43,6 +45,7 @@ from .housekeeping import Housekeeping
 from .i18n import ENGLISH, Catalog
 from .journal import MIB, TurnJournal
 from .ledger import Ledger
+from .localtests import Tests
 from .markdown import dispatcher_header, publishable
 from .outbox import for_identities
 from .planning import plan, queue_lines
@@ -78,11 +81,30 @@ WARNING_TEXTS = Catalog(
         'tables_pinned': 'The copy pinned at commit `{sha}`',
         'tables_running': 'The running copy of devloop',
         'tables_text': ('{copy} reads {listed} from the project file, but neither the project '
-                        'file nor the overlay defines them. devloop starts all the same, but with '
-                        'degraded prompts or selection of the tests.\n\nThey must be added to the '
+                        'file nor the overlay defines them. devloop starts all the same:\n\n'
+                        '{effects}\n\nThey must be added to the '
                         'project file (`project.toml` in the state directory), with the loop '
                         'stopped. This warning does not repeat while the missing tables stay the '
                         'same.'),
+        # What each missing table changes (#1172): one item of the alert, and a line of the log.
+        'tables_prompts': 'without `[prompts]` the prompts lack the data of the project: degraded',
+        'tables_tests': 'without `[tests]` the selection of the tests is degraded',
+        'tables_tests_full': ('without `[tests]` the local tests do not change: '
+                              '`local_tests = "full"` runs the whole `test_cmd`, which needs no '
+                              'selection'),
+        'tables_tests_changed': ('without `[tests] selection` `local_tests = "changed"` falls back '
+                                 'to `"full"`: the local tests run the whole `test_cmd`, no test '
+                                 'is lost, only time'),
+        'tables_tests_none': ('without `[tests]` the local tests do not change: '
+                              '`local_tests = "none"` runs none'),
+        'tables_ci_rerun': ('without `[tests] selection` and `ci_log_format` `ci_rerun_unrelated` '
+                            'is off: a failure of the CI is never re-run without a round, and the '
+                            'summary of the CI has no suite lines'),
+        'tables_ci_off': ('without `[tests] ci_log_format` the summary of the CI has no suite '
+                          'lines; `ci_rerun_unrelated` is already off'),
+        'tables_tests_restart': ('these effects of `[tests]` apply only after a restart: until '
+                                 'then the running values stay in use, {running}, as for every '
+                                 'key that needs a restart'),
         'agent_user_title': 'Agents without a dedicated user',
         'agent_user_text': ('`[agent_user] name` is empty: the agents and the test command run as '
                             'the dispatcher\'s user, and can read the keys of the GitHub Apps, '
@@ -106,10 +128,28 @@ WARNING_TEXTS = Catalog(
         'tables_pinned': 'La copia fissata al commit `{sha}`',
         'tables_running': 'La copia di devloop in esecuzione',
         'tables_text': ('{copy} legge dal file di progetto {listed}, ma né il file di progetto '
-                        'né l\'overlay le definiscono. devloop parte lo stesso, ma con i prompt o '
-                        'la selezione dei test degradati.\n\nVanno aggiunte al file di progetto '
+                        'né l\'overlay le definiscono. devloop parte lo stesso:\n\n{effects}\n\n'
+                        'Vanno aggiunte al file di progetto '
                         '(`project.toml` nella directory di stato), a loop fermo. Questo avviso '
                         'non si ripete finché le tabelle assenti restano le stesse.'),
+        'tables_prompts': 'senza `[prompts]` i prompt non hanno i dati del progetto: degradati',
+        'tables_tests': 'senza `[tests]` la selezione dei test è degradata',
+        'tables_tests_full': ('senza `[tests]` i test locali non cambiano: '
+                              '`local_tests = "full"` esegue tutto il `test_cmd`, che non usa '
+                              'nessuna selezione'),
+        'tables_tests_changed': ('senza `[tests] selection` `local_tests = "changed"` ricade su '
+                                 '`"full"`: i test locali eseguono tutto il `test_cmd`, nessun '
+                                 'test si perde, solo tempo'),
+        'tables_tests_none': ('senza `[tests]` i test locali non cambiano: '
+                              '`local_tests = "none"` non ne esegue nessuno'),
+        'tables_ci_rerun': ('senza `[tests] selection` e `ci_log_format` `ci_rerun_unrelated` è '
+                            'spento: un fallimento della CI non si riesegue mai senza un round, e '
+                            'il riepilogo della CI non ha le righe della suite'),
+        'tables_ci_off': ('senza `[tests] ci_log_format` il riepilogo della CI non ha le righe '
+                          'della suite; `ci_rerun_unrelated` è già spento'),
+        'tables_tests_restart': ('questi effetti di `[tests]` valgono solo dopo un riavvio: fino '
+                                 'ad allora restano in uso i valori correnti, {running}, come per '
+                                 'ogni chiave che richiede un riavvio'),
         'agent_user_title': 'Agent senza utente dedicato',
         'agent_user_text': ('`[agent_user] name` è vuoto: gli agent e il comando dei test girano '
                             'come l\'utente del dispatcher, e possono leggere le chiavi delle '
@@ -258,6 +298,52 @@ def ping_alert(notifier, issue, language=ENGLISH):
                         key=f'alert-issue:{issue}')
 
 
+def running_tests_text(running):
+    """The test modes ``running`` (``config.tests_in_use``) as the keys that set them, for the
+    warning of the missing ``[tests]`` (#1172)."""
+    local_tests, ci_rerun, selection, ci_log_format = running
+    keys = [f'`local_tests = "{local_tests}"`',
+            f'`ci_rerun_unrelated = {"true" if ci_rerun else "false"}`']
+    keys += [f'`[tests] {key} = "{value}"`'
+             for key, value in (('selection', selection), ('ci_log_format', ci_log_format))
+             if value]
+    return ', '.join(keys)
+
+
+def table_effects(missing, tests=None, running=None):
+    """The ``(key, fields)`` of ``WARNING_TEXTS`` that say what each table of ``missing``
+    changes (#1172): for ``[tests]``, with the ``config.requested_tests`` ``tests``, whether
+    the local tests stay as asked or ``changed`` falls back to ``full`` (ADR 0006, R5), and what
+    the CI logs lose; without ``tests``, only that the selection is degraded. ``running``, the
+    ``config.tests_in_use`` of the configuration in use: when it differs from what those
+    effects give (a reload, whose test modes wait for a restart), one more item says that they
+    apply only after a restart, with the values in use until then. Diagnostic only: the
+    fallbacks are ``parse_config``'s."""
+    keys = []
+    if 'prompts' in missing:
+        keys.append(('tables_prompts', {}))
+    if 'tests' in missing:
+        if tests is None:
+            keys.append(('tables_tests', {}))
+        else:
+            local_tests, ci_rerun = tests
+            keys.append(({'full': 'tables_tests_full', 'changed': 'tables_tests_changed',
+                          'none': 'tables_tests_none'}.get(local_tests, 'tables_tests'), {}))
+            keys.append(('tables_ci_rerun' if ci_rerun else 'tables_ci_off', {}))
+            after = (*effective_tests(local_tests, ci_rerun, Tests()), '', '')
+            if running is not None and tuple(running) != after:
+                keys.append(('tables_tests_restart', {'running': running_tests_text(running)}))
+    return keys
+
+
+def tables_notice(warn, cfg):
+    """The ``notice`` of the ``Reloader`` of ``devloop run``: the ``warn`` of
+    ``project_tables_warning`` with the tables and the test modes of the files just read, and
+    the test modes of ``cfg``, which stay in use until a restart (#1172)."""
+    return lambda data: warn(missing_project_tables(data), requested_tests(data),
+                             tests_in_use(cfg))
+
+
 def project_tables_warning(alert_issue, state, gh, out=None, copy=None, language=ENGLISH,
                            notifier=None):
     """The warning of the tables of the project file that this copy knows and the configuration
@@ -267,13 +353,17 @@ def project_tables_warning(alert_issue, state, gh, out=None, copy=None, language
     later loss is reported again). One attempt; a failure is logged and tried at the next
     call. ``copy`` (default: the installation this runs from) names the copy in the alert;
     ``out`` (default: ``log``) writes the lines; ``language``, the project's, the alert
-    (#635)."""
+    (#635). ``tests``, the ``config.requested_tests`` of the same configuration, tells what the
+    lack of ``[tests]`` changes: the local tests already full, a fallback from ``changed`` to
+    ``full``, the CI logs (#1172); without it, only that the selection is degraded. ``running``,
+    the ``config.tests_in_use`` of the configuration in use, tells on a reload the test modes
+    that stay in use until a restart (``table_effects``)."""
     path = Path(state) / TABLES_ALERTED
 
-    def warn(missing):
-        _warn(missing, out or log)  # ``log`` is read at the call: defined below
+    def warn(missing, tests=None, running=None):
+        _warn(missing, tests, running, out or log)  # ``log`` is read at the call: defined below
 
-    def _warn(missing, log):
+    def _warn(missing, tests, running, log):
         if not missing:
             try:
                 path.unlink()
@@ -284,7 +374,11 @@ def project_tables_warning(alert_issue, state, gh, out=None, copy=None, language
             return
         tables = ', '.join(f'[{name}]' for name in missing)
         log(f'config: this copy reads {tables} from the project file, and the configuration '
-            'has none: devloop runs without them, degraded; add them to the project file')
+            'has none: devloop runs without them; add them to the project file')
+        effects = table_effects(missing, tests, running)
+        english = WARNING_TEXTS.texts(ENGLISH)
+        for key, fields in effects:
+            log('config: ' + english(key, **fields).replace('`', ''))
         try:
             alerted = json.loads(path.read_text(encoding='utf-8')).get('missing')
         except (OSError, ValueError, AttributeError):
@@ -300,6 +394,7 @@ def project_tables_warning(alert_issue, state, gh, out=None, copy=None, language
         body = publishable(
             dispatcher_header() + f'\n## {t("tables_title")}\n\n'
             + t('tables_text', listed=listed,
+                effects='\n'.join(f'- {t(key, **fields)}.' for key, fields in effects),
                 copy=t('tables_pinned', sha=sha[:12]) if sha else t('tables_running')))
         try:
             gh.comment(alert_issue, body)
@@ -455,16 +550,21 @@ def _inherited_lock(lock_path, var=LOCK_FD, mode='w'):
     return open(fd, mode)
 
 
+class LockHeld(SystemExit):
+    """The exit of a command refused because another dispatcher holds the lock of its
+    state_dir: the execution of devloop run is that one, not this (#1175, ``notify_refused``)."""
+
+
 @contextmanager
 def single_instance(lock_path):
     """Hold ``lock_path`` while the block runs; the open file is yielded, so that a restart from
-    a new pinned copy can pass it on."""
+    a new pinned copy can pass it on. ``LockHeld`` when another dispatcher holds it."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with _inherited_lock(lock_path) or open(lock_path, 'w') as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            sys.exit('devloop: another dispatcher is running (lock held)')
+            raise LockHeld('devloop: another dispatcher is running (lock held)') from None
         yield fh
 
 
@@ -704,6 +804,8 @@ def build(args):
     dispatcher.config_print = fingerprint(sources, data)
     # The tables of the project file this copy knows and the configuration lacks (#462).
     dispatcher.config_missing = missing_project_tables(data)
+    # The test modes it asks for, before the fallbacks without [tests] (#1172).
+    dispatcher.config_tests = requested_tests(data)
     # The agents run as the dispatcher's user (#490): a warning at the start.
     dispatcher.agent_user_off = agent_user is None
     # The roles at rest (#684): with [run] rest_dir no new work starts while a role rests.
@@ -1400,6 +1502,7 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
     the daily summary is published at the end of a tick, at most every ``[report] interval``
     minutes; a failure is logged and does not fail the tick. After a signal, ``stopextend.StopExtender`` asks the
     service for more time to stop while the runner's turns are within their limits (#978).
+    The execution is a new episode of the notices of a stop (#1175, ``stopnotice.begin``).
     Returns the exit code."""
     trust = watch.Trust.from_config(cfg)
     if getattr(dispatcher, 'queue_notices', None) is not None:
@@ -1467,7 +1570,8 @@ def run_loop(cfg, state, dispatcher, timeout, reloader=None):
                         alert=alert, alert_issue=issue, idle_timeout=timeout,
                         workers=workers, language=cfg.language,
                         notify=getattr(dispatcher, 'notifier', None), producer=producer,
-                        rest=getattr(dispatcher, 'rest', None), extender=extender).run()
+                        rest=getattr(dispatcher, 'rest', None), extender=extender,
+                        episode=stopnotice.begin(state, log=log)).run()
 
 
 def main(argv=None):
@@ -1643,7 +1747,7 @@ def main(argv=None):
             return _command(parser, args, argv, command, timeout)
         except SystemExit as exc:
             if isinstance(exc.code, str):
-                notify_refused(args, exc.code)
+                notify_refused(args, exc.code, new_execution=not isinstance(exc, LockHeld))
             raise
         except Exception as exc:
             notify_refused(args, f'unexpected error {type(exc).__name__}')
@@ -1651,12 +1755,18 @@ def main(argv=None):
     return _command(parser, args, argv, command, timeout)
 
 
-def notify_refused(args, reason):
+def notify_refused(args, reason, new_execution=True):
     """The notice of a ``devloop run`` that did not start, or stopped, with ``reason``, its
     message (#593): with the ``[notify]`` of the overlay alone, read again, so that a
     configuration that does not load, the most common cause, still has its channel. Once per
-    interval of ``[notify]``: a service restarted every minute does not repeat it."""
+    interval of ``[notify]``: a service restarted every minute does not repeat it. The refused
+    start is a new execution (#1175, ``stopnotice.begin``): a failed state of the service that
+    follows is not the stop of the loop before it. Not with ``new_execution`` False, a start
+    refused because another dispatcher holds the lock: the record stays that of its execution,
+    which may be telling its stop."""
     notifier, language = notify.from_overlay(args.local_config, log=log)
+    if args.command == 'run' and new_execution:
+        stopnotice.begin(notifier.state_dir, clock=notifier.clock, log=log)
     reason = ' '.join(str(reason).split())
     notifier.notify(notify.TEXTS.texts(language)('refused', command=args.command,
                                                  reason=reason[:1000]),
@@ -1669,8 +1779,9 @@ def run_notify(parser, args):
     0 when sent, not sent again within the interval or without a channel (a line in the log);
     1 when the send failed. ``--test`` sends a test notice whatever the interval, and exits
     with 1 also without a channel; ``--service-failed PROJECT`` is the notice of the unit of a
-    service in the failed state (``ops/host/devloop-failed@.service``), ``--sentinel-failed
-    PROJECT`` that of the sentinel of the roles at rest (#684,
+    service in the failed state (``ops/host/devloop-failed@.service``), under the key of the
+    episode of the execution of devloop run (#1175, ``stopnotice.failed_notice``),
+    ``--sentinel-failed PROJECT`` that of the sentinel of the roles at rest (#684,
     ``ops/host/devloop-role-sentinel-failed@.service``). ``--require-channel`` (#1050) exits with
     1 also without a channel: the notice of the watchdog of the roles, which the devloop command
     of the host then writes in ``to-operator/`` as the watchdog. ``--condition`` (#1120,
@@ -1715,15 +1826,19 @@ def run_notify(parser, args):
             log('notify: no channel is configured ([notify] of the overlay): nothing to test')
             return 1
         return 0 if notifier.notify(t('test'), key='test', force=True) == notify.SENT else 1
+    notice = None
     if args.service_failed is not None:
         message = t('service_failed', project=args.service_failed)
-        key = args.key or f'service-failed:{args.service_failed}'
+        # The episode of the execution of devloop run, and the key of its stop when the loop
+        # told it (#1175, ``stopnotice``).
+        key, notice = ((args.key, None) if args.key
+                       else stopnotice.failed_notice(notifier.state_dir))
     elif args.sentinel_failed is not None:
         message = t('sentinel_failed', project=args.sentinel_failed)
         key = args.key or f'sentinel-failed:{args.sentinel_failed}'
     else:
         message, key = args.message, args.key
-    outcome = notifier.notify(message, key=key)
+    outcome = notifier.notify(message, key=key, notice=notice)
     return 1 if outcome == notify.FAILED or (args.require_channel and outcome == notify.OFF) else 0
 
 
@@ -1993,7 +2108,7 @@ def _command(parser, args, argv, command, timeout):
             warn = project_tables_warning(cfg.run.alert_issue, state, dispatcher.gh,
                                           language=cfg.language,
                                           notifier=getattr(dispatcher, 'notifier', None))
-            warn(missing)
+            warn(missing, getattr(dispatcher, 'config_tests', None))
         off = getattr(dispatcher, 'agent_user_off', None)
         if args.command in ('tick', 'run') and isinstance(off, bool):
             # Without an agent user (#490): a warning, once on alert_issue; devloop goes on.
@@ -2042,8 +2157,7 @@ def _command(parser, args, argv, command, timeout):
                 code = run_loop(cfg, state, dispatcher, timeout,
                                 Reloader(cfg, args.config, args.local_config, project,
                                          log=log, record=recorder, check=check,
-                                         notice=(lambda data: warn(missing_project_tables(data))
-                                                 ) if warn else None))
+                                         notice=tables_notice(warn, cfg) if warn else None))
                 if code:
                     sys.exit(code)
         except pin.PinError as exc:

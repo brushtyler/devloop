@@ -196,7 +196,9 @@ killer stopped (`Result=oom-kill`, `agents.TurnMemoryExceeded`, ADR 0011) keeps
 its uncommitted work in the same way: the same `timeout-<label>.diff`, the same escalation with
 its files, and the same patch reapplied, or carried in the prompt, by the retry of the step,
 whose prompt is the one of a timeout; the escalation itself is a `tool_failure` that says the
-turn was stopped over its memory limit, and that retry is never automatic.
+turn was stopped by the OOM killer and which limit made it act, the one of the turn, the one the
+turns of the host share, or none established (#1174, [reference](reference.md#turn-units)), and
+that retry is never automatic.
 A turn that fails otherwise, that was
 stopped as stalled, or a sync (whose worktree holds a merge in progress) keeps nothing, and a
 timeout without uncommitted work escalates as before.
@@ -670,7 +672,9 @@ How devloop merges in the `"strict"` and `"auto"` [merge modes](guide.md#merge-m
   with the same identity checks as the snapshot):
   - the PR is open and in `agent:ready-to-merge`, without `agent:needs-operator`,
     `agent:needs-supervisor` or `agent:merge-hold`, and no hold or release command waits to be
-    applied;
+    applied. `agent:merge-hold` holds the merge whichever command set it: a `/devloop hold`, or
+    a `/devloop hold-merge` (#1165), whose `hold` record, with `scope` `merge`, lets the
+    reviews and the fixes of the PR go on ([Holding a merge](guide.md#holding-a-merge));
   - the head is the approved commit (at level 0, the promoted one), unchanged since the
     snapshot;
   - GitHub reports `mergeable` `MERGEABLE` and `mergeStateStatus` `CLEAN`;

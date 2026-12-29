@@ -31,7 +31,9 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   With the turn units (ADR 0011) ``unit_oom`` says whether the OOM killer stopped the unit of
   the command (its ``Result=oom-kill``, ``workspace``): only that is alerted as ``oom`` (#847),
   and the count of the host stays as context; without them it is None, and the count of the
-  host is alerted, as before.
+  host is alerted, as before. ``unit_oom_limit`` says which limit made the OOM killer act on
+  the unit (#1174, ``turnunit.Outcome.limit``): ``turn``, ``turns`` (the one the turns of the
+  host share) or ``unknown``; None without an OOM kill of the unit.
 
 A ``child_signal`` ``SIGKILL`` is alerted as ``signal`` only with a sign of memory pressure
 (``under_pressure``, #869): alone, it is what the tests send to their own processes to try time
@@ -68,6 +70,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+from .turnunit import OOM_LIMITS
 
 PROC = '/proc'
 SAMPLE_SECONDS = 0.25
@@ -367,7 +371,8 @@ class Meter:
                 'mem_available_before_pct': self.before['mem_available_pct'],
                 'mem_available_after_pct': after['mem_available_pct'],
                 'timeout': bool(timeout), 'signal': established, 'child_signal': child,
-                'shell_signal': hint, 'oom_kills': ooms, 'unit_oom': self.unit_oom}
+                'shell_signal': hint, 'oom_kills': ooms, 'unit_oom': self.unit_oom,
+                'unit_oom_limit': None}
 
 
 def _quiet_rank(number):
@@ -412,7 +417,9 @@ def merge(parts):
                                  None),
             'shell_signal': next((p['shell_signal'] for p in parts if p['shell_signal']), None),
             'oom_kills': _sum(p.get('oom_kills') for p in parts),
-            'unit_oom': _any(p.get('unit_oom') for p in parts)}
+            'unit_oom': _any(p.get('unit_oom') for p in parts),
+            'unit_oom_limit': next((p.get('unit_oom_limit') for p in parts if p.get('unit_oom')),
+                                   None)}
 
 
 def _sum(values):
@@ -507,11 +514,15 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     # The alert of the unit keeps ``count`` too, the count of the host and at least the kill of
     # the unit: a pending one, in the history, is then still published by a dispatcher before
     # #847, whose text of ``oom`` needs it, and a revert does not leave it stuck.
+    # Its ``limit``, when the helper established it (#1174): ``turn`` or ``turns``, the limit the
+    # turns of the host share; without it the alert says the limit is not established.
     ooms = run.get('oom_kills')
     if run.get('unit_oom') is not None:
         if run['unit_oom']:
             found['oom'] = {'count': max(ooms, 1) if isinstance(ooms, int) else 1,
                             'source': 'unit'}
+            if run.get('unit_oom_limit') in OOM_LIMITS:
+                found['oom']['limit'] = run['unit_oom_limit']
     elif isinstance(ooms, int) and ooms > 0:
         found['oom'] = {'count': ooms}
     if run.get('timeout'):
