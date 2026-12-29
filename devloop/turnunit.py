@@ -31,7 +31,11 @@ the command, one of the CLIs of the agent user or ``/usr/bin/bash``.
 - **Memory.** A unit stopped by the kernel's OOM killer (``Result=oom-kill``, ``OOMPolicy=stop``)
   is an ``agents.TurnMemoryExceeded``, a ``tool_failure`` with its reason and the limit in
   force, never retried by itself nor passed to a fallback model (D4); a test command stopped so
-  fails with the same reason in its output.
+  fails with the same reason in its output. The reason names the limit that made the OOM killer
+  act (#1174), from the ``oom_limit`` of the helper's line (the ``oom_memcg`` of the kernel's
+  ``oom-kill`` line for the unit): the turn's own (``turn``), the one the turns of the host
+  share (``turns``, ADR 0011, 2.2), or none established (``unknown``, or a helper without the
+  field), which the reason says. The kernel's line stays in the journal of the host.
 - **Processes.** The stall check and the measures of the tests read the processes of the turn
   from the cgroup of the unit (``TurnUnits.watching``): the leader of the unit, whose descendants
   are all its processes, in place of the pid of ``sudo``.
@@ -70,8 +74,20 @@ ENV_PATTERNS = (re.compile(r'LC_[A-Z]+'), re.compile(r'GIT_CONFIG_(KEY|VALUE)_[0
 # ``/usr/bin/bash`` (the test command), as the sudoers rule of the agent user.
 CLIS = ('claude', 'codex', 'agy')
 BASH = '/usr/bin/bash'
-# The reason of a turn stopped for memory, in its escalation and in the output of the tests.
+# The reason of a turn stopped for memory, in its escalation and in the output of the tests, by
+# the limit that made the OOM killer act (``Outcome.limit``, #1174).
 MEMORY_REASON = 'stopped: over the memory limit of the turn'
+SHARED_MEMORY_REASON = ('stopped by the OOM killer: over the memory limit shared by the turns of '
+                        'the host (TURNS_MEMORY_MAX), not over the one of the turn{limit}: the '
+                        'kernel stops the turn with the largest process, which may not be the '
+                        'one that went over it')
+UNKNOWN_MEMORY_REASON = ('stopped by the OOM killer (Result=oom-kill): which limit made it act, '
+                         'the one of the turn{limit} or the one shared by the turns of the host '
+                         '(TURNS_MEMORY_MAX), is not established: the result of the unit and '
+                         'the log of the kernel do not say it')
+# The values of ``oom_limit`` the helper establishes: the limit of the unit, of the slice of the
+# turns.
+OOM_LIMITS = ('turn', 'turns')
 
 
 class TurnNotClosed(RuntimeError):
@@ -91,20 +107,33 @@ class TurnUnitError(RuntimeError):
 @dataclass(frozen=True)
 class Outcome:
     """What the helper says of a unit: its name, ``Result=``, whether it is closed (stopped,
-    cgroup empty) and the ``MemoryMax=`` of the turns."""
+    cgroup empty), the ``MemoryMax=`` of the turns and, after an OOM kill, which limit made the
+    OOM killer act (``oom_limit``: ``turn``, ``turns`` or ``unknown``; empty from a helper
+    before #1174)."""
     unit: str = ''
     result: str = ''
     closed: bool = False
     memory_max: str = ''
+    oom_limit: str = ''
 
     @property
     def oom(self):
         return self.result == 'oom-kill'
 
+    @property
+    def limit(self):
+        """The limit of an OOM kill, ``turn`` or ``turns``, or ``unknown``: not established."""
+        return self.oom_limit if self.oom_limit in OOM_LIMITS else 'unknown'
+
     def memory_text(self):
-        """The reason of a turn stopped for memory, with the limit in force."""
+        """The reason of a turn stopped for memory, with the limit that made the OOM killer act
+        and the one of the turn in force; when the limit is not established, it says so."""
         limit = f' (TURN_MEMORY_MAX={self.memory_max})' if self.memory_max else ''
-        return f'{MEMORY_REASON}{limit}'
+        if self.limit == 'turn':
+            return f'{MEMORY_REASON}{limit}'
+        if self.limit == 'turns':
+            return SHARED_MEMORY_REASON.format(limit=limit)
+        return UNKNOWN_MEMORY_REASON.format(limit=limit)
 
 
 def env_allowed(name):
@@ -125,7 +154,8 @@ def parse_outcome(line):
         return None
     fields = dict(part.partition('=')[::2] for part in line[len(MARKER):].split() if '=' in part)
     return Outcome(unit=fields.get('unit', ''), result=fields.get('result', ''),
-                   closed=fields.get('closed') == 'yes', memory_max=fields.get('memory_max', ''))
+                   closed=fields.get('closed') == 'yes', memory_max=fields.get('memory_max', ''),
+                   oom_limit=fields.get('oom_limit', ''))
 
 
 def split_outcome(stderr):

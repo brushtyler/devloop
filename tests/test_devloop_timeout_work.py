@@ -165,6 +165,34 @@ class TimeoutWorkTests(unittest.TestCase):
         (used,) = self.logs.glob(f'{EVIDENCE}.used-*')
         self.assertIn('+changed', used.read_text(encoding='utf-8'))
 
+    def test_a_turn_stopped_by_the_shared_memory_limit_keeps_its_work_for_the_retry(self):
+        """#1174: a turn the OOM killer stopped for the limit the turns of the host share keeps
+        its work as one stopped for its own limit, and the retry gets it back; the escalation
+        names the shared limit, not the one of the turn."""
+        from devloop.turnunit import Outcome
+        seen = {}
+        reason = Outcome(result='oom-kill', memory_max='50%', oom_limit='turns').memory_text()
+
+        def stopped(path):
+            partial_work(path)
+            return agents.TurnMemoryExceeded(f'claude {reason}')
+
+        def retry(path):
+            seen['a'] = (path / 'a.py').read_text()
+            seen['new'] = (path / 'tests/helpers/host_commands.py').read_text()
+            return implemented('blocked')
+        self.make(stopped, retry)
+        self.implement()
+        body = self.gh.comments[-1][1]
+        self.assertIn('over the memory limit shared by the turns of the host', body)
+        self.assertNotIn('over the memory limit of the turn', body)
+        self.assertIn(f'evidenza in `{EVIDENCE}`', body)
+        self.assertTrue((self.logs / EVIDENCE).exists())
+        self.implement()  # the retry
+        self.assertEqual(seen['a'], 'a\nchanged\n')
+        self.assertEqual(seen['new'], 'one\ntwo\nthree\n')
+        self.assertIn(NOTE, self.runner.calls[1][3])
+
     def test_an_operator_retry_after_main_advanced_reapplies_the_work_on_the_new_base(self):
         # #475: main moves while the escalation waits, also in the lines around the saved
         # change; the operator's retry is applied, and the new worktree starts from the

@@ -2072,6 +2072,13 @@ turn_probes() {
     else
         fail "un'allocazione oltre il limite non dà Result=oom-kill: ${line:-$NO_LINE}"
     fi
+    # Il limite che l'helper attribuisce all'OOM (#1174), dal log del kernel: quello del turno.
+    # Un'attribuzione mancata non ferma i turni, che dichiarano la causa non determinata.
+    if [[ $line == *' oom_limit=turn' ]]; then
+        ok "l'helper attribuisce l'OOM della prova al limite del turno"
+    elif [[ $line == *' result=oom-kill '* ]]; then
+        warn "l'helper non attribuisce l'OOM della prova al limite del turno (${line##* }): il log del kernel non ha la riga oom-kill dell'unità, i turni fermati per memoria dichiarano la causa non determinata"
+    fi
     [ -e "$TURN_TMP/devloop-turn-$OPS_INSTANCE-$id.service" ] \
         && fail "il /tmp di un'unità fermata per memoria resta dopo la sua fine" \
         || ok "il /tmp di un'unità fermata per memoria sparisce"
