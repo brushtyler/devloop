@@ -40,6 +40,12 @@
 # battito ancora valido lo è anche un messaggio nella sua casella da più di WAKE_ANSWER_TIMEOUT
 # secondi dal suo arrivo: la sveglia, che legge la casella ogni secondo, non gira. Il riposo, la
 # pausa e la manutenzione, che hanno i loro controlli più rapidi, e i ruoli spenti non cambiano.
+# Una consegna, senza risposta o fallita, conta solo se è dell'avvio attuale del ruolo (#1171):
+# role-wait.sh la registra con l'avvio di start-role.sh ("avvio=<avvio>"), e il watchdog la
+# confronta con quello dell'ultimo battito o riposo (heartbeat/<ruolo>.session). Quella di un
+# avvio precedente (la sessione di prima, o, per un registro senza l'avvio, una consegna più
+# vecchia dell'ultimo battito o riposo) non apre un episodio sulla sessione nuova: una riga nel
+# journal. Quelle dell'avvio attuale restano segnalate, con la stessa chiave.
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, che scrive solo
 # `devloop --project <progetto> pause`, ops_pause_start di lib.sh) un ruolo che aspetta con il suo
 # stato e il suo lock è **in pausa**, non a riposo: il lavoro in attesa non è un'anomalia, le altre
@@ -98,8 +104,14 @@
 # devloop-role-watchdog-notify@<progetto>, quando devloop notify non c'è più nell'overlay o non
 # consegna, esegue questo script come il watchdog con DEVLOOP_WATCHDOG_MODE=fallback, che scrive
 # in to-operator/ l'avviso di STATE_DIRECTORY/operator, una volta per avviso. Il file
-# STATE_DIRECTORY/operator-box, "<da quando>", è il segno che l'avviso di quel momento è già in
-# to-operator/, scritto dal watchdog. Con Telegram, o senza [notify], tutto resta come prima.
+# STATE_DIRECTORY/operator-box, "<da quando> <come>" (#1171: "controllo" o "ripiego"), è il segno
+# che l'avviso di quel momento è già in to-operator/, scritto dal watchdog. Con Telegram, o senza
+# [notify], tutto resta come prima.
+# Al passaggio al backend "mailbox", prima che devloop run lo pubblichi nel file notify (#1171), il
+# controllo scrive ancora l'avviso da sé, e lo segna in operator-box con "controllo": l'unità
+# devloop-role-watchdog-notify@<progetto>, che legge l'overlay, non lo fa scrivere di nuovo a
+# devloop notify entro l'intervallo di [notify] da quel momento, e dopo lo ripete come sempre, con
+# la stessa chiave. Il ripiego resta per un vero fallimento di devloop notify.
 #
 # Con DEVLOOP_WATCHDOG_MODE=failed (l'unità devloop-role-watchdog-failed@<progetto>.service,
 # l'OnFailure= dell'unità del controllo) scrive invece che il watchdog è fallito, una volta finché
@@ -197,10 +209,13 @@ if [ "$MODE" = failed ]; then
     exit 0
 fi
 
-# mark_box DA_QUANDO: l'avviso all'operatore di DA_QUANDO è in to-operator/, scritto dal watchdog
-# (#1050): STATE_DIRECTORY/operator-box.
+# mark_box DA_QUANDO COME: l'avviso all'operatore di DA_QUANDO è in to-operator/, scritto dal
+# watchdog (#1050): STATE_DIRECTORY/operator-box, "<da quando> <come>", con COME "controllo" per
+# la scrittura del controllo e "ripiego" per quella di ripiego (#1171: l'unità
+# devloop-role-watchdog-notify@<progetto> non fa riscrivere da devloop notify, entro l'intervallo,
+# l'avviso che il controllo ha già scritto).
 mark_box() {
-    if printf '%s\n' "$1" >"$STATE/operator-box.tmp" \
+    if printf '%s %s\n' "$1" "$2" >"$STATE/operator-box.tmp" \
         && mv -f "$STATE/operator-box.tmp" "$STATE/operator-box"; then
         return 0
     fi
@@ -220,14 +235,14 @@ if [ "$MODE" = fallback ]; then
         exit 0
     fi
     boxed=''
-    [ -f "$STATE/operator-box" ] && read -r boxed <"$STATE/operator-box" 2>/dev/null
+    [ -f "$STATE/operator-box" ] && read -r boxed _ <"$STATE/operator-box" 2>/dev/null
     if [ "$boxed" = "$since" ]; then
         say "l'avviso all'operatore è già in $COORDINATION_OPERATOR_BOX/: niente da scrivere"
         exit 0
     fi
     send "$COORDINATION_OPERATOR_BOX" "$text" || exit 1
     say "avviso all'operatore: $text (in $COORDINATION_OPERATOR_BOX/, scrittura diretta di ripiego: devloop notify non l'ha consegnato)"
-    mark_box "$since" || exit 1
+    mark_box "$since" ripiego || exit 1
     exit 0
 fi
 
@@ -303,6 +318,18 @@ oldest_message() {
     printf '%s' "${oldest%%.*}"
 }
 
+# current_delivery ROLE KIND AT: la consegna KIND (delivered o delivery-failed) di ROLE, delle AT,
+# è dell'avvio attuale del ruolo (#1171, ops_delivery_current di lib.sh), e conta; quella di un
+# avvio precedente, una sessione di prima o un'attesa a cui il ruolo ha già risposto, non apre un
+# episodio sulla sessione nuova: una riga nel journal, e 1.
+current_delivery() {
+    local start
+    start=$(ops_delivery_start "$1" "$2") || start=-
+    ops_delivery_current "$1" "$3" "$start" && return 0
+    say "$WHO: la consegna della sveglia delle $(utc "$3") ($BEATS/$1.$2) è di un avvio precedente del ruolo: non conta"
+    return 1
+}
+
 # rest ROLE: se ROLE ha dichiarato il riposo, in BEAT_STATE riposo, anomalia o fermo, in BEAT_KEY
 # la chiave dello stato (per non ripetere gli avvisi: l'inizio del riposo e le anomalie), in
 # BEAT_WHY il perché; torna 1 se ROLE non è a riposo. Un ruolo svegliato dalla sentinella che dopo
@@ -313,7 +340,8 @@ rest() {
     local motive='' waits=0 woken='' d_fail='' d_at='' d_why=''
     start=$(ops_rest_start "$role") || return 1
     # Consegna fallita durante o dopo l'ingresso in riposo/pausa/manutenzione (#1101).
-    if d_fail=$(ops_delivery_failed "$role") && [ "${d_fail%% *}" -ge "$start" ]; then
+    if d_fail=$(ops_delivery_failed "$role") && [ "${d_fail%% *}" -ge "$start" ] \
+        && current_delivery "$role" delivery-failed "${d_fail%% *}"; then
         d_at=${d_fail%% *}
         d_why=${d_fail#* }
         anomalies+=("consegna:la consegna della sveglia delle $(utc "$d_at") non è riuscita ($d_why): verificare la sessione del ruolo")
@@ -456,7 +484,8 @@ state() {
 # WAKE_ANSWER_TIMEOUT secondi sono anomalie, anche con il battito ancora valido.
 waiting() {
     local at='' oldest age file=$BEATS/$1.delivered d_fail='' d_why=''
-    if d_fail=$(ops_delivery_failed "$1"); then
+    if d_fail=$(ops_delivery_failed "$1") \
+        && current_delivery "$1" delivery-failed "${d_fail%% *}"; then
         at=${d_fail%% *}
         d_why=${d_fail#* }
         BEAT_STATE=anomalia
@@ -465,7 +494,8 @@ waiting() {
         return 0
     fi
     if [ -f "$file" ] && read -r at _ <"$file" 2>/dev/null && [[ $at =~ ^[0-9]{1,12}$ ]] \
-        && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ]; then
+        && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ] \
+        && current_delivery "$1" delivered "$at"; then
         BEAT_STATE=anomalia
         BEAT_KEY="anomalia@$at:sveglia"
         BEAT_WHY="senza risposta alla sveglia consegnata alle $(utc "$at"): da più di ${WAKE_ANSWER_TIMEOUT}s non l'ha rilanciata né ha ripreso i battiti, per esempio fermo su una domanda interattiva della CLI"
@@ -619,7 +649,7 @@ operator_file() {
         fi
     fi
     if printf '%s %s\n' "$since" "$text" >"$tmp" && mv -f "$tmp" "$STATE/operator"; then
-        [ "$BOXED" = 0 ] || mark_box "$since" || return 1
+        [ "$BOXED" = 0 ] || mark_box "$since" controllo || return 1
         return 0
     fi
     rm -f "$tmp"

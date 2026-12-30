@@ -6064,6 +6064,113 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 (che rimette le copie di `lib.sh` precedenti) e il pin della versione precedente; `start-role.sh`
 torna ad avviare la sessione e ad aspettare il limite dell'avvio.
 
+## Le sveglie della sessione precedente e l'avviso unico al passaggio alla casella (#1171)
+
+All'uscita da una manutenzione il watchdog dei ruoli prendeva per attuale una sveglia senza
+risposta di una sessione precedente del supervisore, giorni prima, e lo diceva all'operatore; e al
+passaggio di `[notify]` al backend `mailbox` lo stesso avviso arrivava due volte in `to-operator/`:
+il watchdog, che sa il backend solo dal file `notify` del flusso degli eventi scritto da `devloop
+run`, lo scriveva da sé, e `devloop notify`, che legge l'overlay già aggiornato, lo scriveva di
+nuovo pochi secondi dopo. Con #1171:
+
+- **le consegne attribuite al loro avvio**: `host/role-wait.sh` registra con la sveglia consegnata
+  (`heartbeat/supervisor.delivered`, ora `"<ora> avvio=<avvio>"`) e con la consegna fallita
+  (`heartbeat/supervisor.delivery-failed`, ora `"<ora> <motivo> avvio=<avvio>"`) l'avvio di
+  `start-role.sh` della sua sessione (`-` se non è noto). `host/role-watchdog.sh` le conta solo
+  se sono dell'avvio dell'ultimo battito o riposo (`heartbeat/supervisor.session`,
+  `ops_delivery_current` di `lib.sh`): una consegna di un avvio diverso, o, per un registro scritto
+  prima di #1171, senza l'avvio, una consegna più vecchia dell'ultimo battito o riposo, non apre un
+  episodio sulla sessione nuova, e lo dice una riga nel journal del watchdog (`è di un avvio
+  precedente del ruolo: non conta`). Quelle della sessione attuale restano segnalate, con la stessa
+  chiave e la stessa cadenza;
+- **un avviso solo al passaggio a `mailbox`**: il watchdog segna ora in `operator-box` del suo
+  stato anche come ha scritto l'avviso (`"<da quando> controllo"` o `"<da quando> ripiego"`), e
+  `watchdog alarm` del comando `devloop` dell'host, con l'overlay che dice `mailbox` e l'avviso già
+  scritto dal controllo, non fa partire `devloop notify` entro l'intervallo di `[notify]` dal suo
+  "da quando"; dopo, `devloop notify` lo ripete con la stessa chiave
+  (`roles-stopped:<progetto>:<da quando>`). La scrittura di ripiego resta per un vero fallimento
+  di `devloop notify`.
+
+Le parti dell'host che cambiano sono le copie di root di `ops/` del supervisore e del watchdog
+(`SUPERVISOR_OPS_DIR` con `lib.sh` e `host/role-wait.sh`, `WATCHDOG_OPS_DIR` con `lib.sh` e
+`host/role-watchdog.sh`, installate da `setup-supervisor.sh`) e il comando `devloop` condiviso
+(`host/devloop-command`, `devloop-shared-version: 9`, installato da `setup-devloop.sh`), che il
+pin non aggiorna. Nessuna unità systemd, utente, sudoers, ACL, parametro o chiave nuova
+dell'overlay o del file del progetto. I registri scritti prima restano validi: il watchdog li
+attribuisce con l'ora.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1171), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le sveglie della sessione
+   precedente e l'avviso unico al passaggio alla casella (#1171)"`, che ferma il servizio. Se non
+   esce con codice 0, fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 9`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `WATCHDOG_OPS_DIR/lib.sh` e `WATCHDOG_OPS_DIR/host/role-watchdog.sh` (le righe `systemctl enable
+   --now` di watchdog e sentinella ci sono a ogni esecuzione). Un'altra azione inattesa ferma il
+   passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, nel passo *Comando
+   devloop* la riga `ok: … coincide con ops/host/devloop-command`, e nei passi del supervisore e
+   del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+7. **la verifica reale**, in sola lettura, senza chiudere né avviare sessioni: alla prima sveglia
+   consegnata dopo il passo il registro ha l'avvio della sessione, lo stesso del registro della
+   sessione (il terzo campo), e il watchdog non segnala consegne di un avvio precedente come
+   anomalie:
+
+   ```bash
+   sudo cat <COORDINATION_DIR>/heartbeat/supervisor.delivered <COORDINATION_DIR>/heartbeat/supervisor.session
+   sudo journalctl -u <WATCHDOG_UNIT>.service --since today --no-pager
+   ```
+
+   Il registro della sveglia c'è solo fra una consegna e il riarmo: se manca, la verifica si
+   ripete alla sveglia successiva. Il passaggio di un progetto a `[notify] backend = "mailbox"`,
+   quando l'operatore lo decide, si fa con la sezione [Gli avvisi nella casella con devloop notify
+   (#1050)](#gli-avvisi-nella-casella-con-devloop-notify-1050): un avviso del watchdog in quella
+   finestra arriva in `to-operator/` una volta sola, e il journal dell'unità
+   `devloop-role-watchdog-notify@<progetto>` dice `è già in to-operator/, scritto dal watchdog`.
+   Nei testi pubblicati si riportano gli esiti, senza percorsi dell'host.
+
+**Rollback**: dal checkout della versione precedente, `setup-supervisor.sh --params <parametri>`
+(che rimette le copie di `lib.sh`, `role-wait.sh` e `role-watchdog.sh` precedenti),
+`setup-devloop.sh --params <parametri> --replace-newer` (il comando con `devloop-shared-version:
+8`, [#916](#le-versioni-dei-file-condivisi-dellhost-916)) e il pin della versione precedente. Il
+watchdog di prima legge i registri nuovi (l'ora è il primo campo; nel motivo di una consegna
+fallita compare anche `avvio=<avvio>`) e torna a segnalare le consegne di ogni avvio; `operator-box`
+con il secondo campo non è più riconosciuto dal ripiego, che riscrive l'avviso in corso una volta.
+
 ## L'attesa stdout del supervisore Codex all'avvio (#1170)
 
 Nel collaudo su `v0.10.0` di un progetto con il supervisore Codex, la sessione nuova ha scritto il

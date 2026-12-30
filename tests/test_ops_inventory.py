@@ -19,15 +19,15 @@ INVENTORY = TESTS / 'fixtures' / 'ops-tests-inventory.txt'
 # the new tests of ops/ of #1050, test_ops_playwright.py those of #1065, test_ops_codex_wake.py
 # those of #1101, test_ops_role_switch_recovery.py those of #1098, test_ops_supervisor_effort.py
 # those of #1117, test_ops_supervisor_profiles.py those of #1118, test_ops_agy_residue.py those
-# of #1130, test_ops_agy_usage.py those of #1142, test_ops_tmux_groups.py those of #1169, none of
-# tests/test_ops.py.
+# of #1130, test_ops_agy_usage.py those of #1142, test_ops_tmux_groups.py those of #1169,
+# test_ops_watchdog_restart.py those of #1171, none of tests/test_ops.py.
 NOT_SPLIT = frozenset({'test_ops_agy_residue.py', 'test_ops_agy_usage.py',
                        'test_ops_apply_params.py',
                        'test_ops_codex_wake.py',
                        'test_ops_inventory.py', 'test_ops_notify_mailbox.py',
                        'test_ops_playwright.py', 'test_ops_role_switch_recovery.py',
                        'test_ops_supervisor_effort.py', 'test_ops_supervisor_profiles.py',
-                       'test_ops_tmux_groups.py'})
+                       'test_ops_tmux_groups.py', 'test_ops_watchdog_restart.py'})
 
 
 def split_modules():
