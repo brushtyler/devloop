@@ -151,12 +151,17 @@ under coreutils `timeout`, #397); it wraps the `comment`,
 `edit_comment`, `submit_review` and `create_pr` of the clients of `Identities.github` and is
 itself a `Backend`. Without it the dispatcher still handles an
 uncertain outcome as a failed write. The other writes and the reads report every failure as a
-`GitHubError`, as before. A read alone (`_read_only`: a porcelain `list` or `view`, a `gh api`
-GET, a GraphQL query; never a call with `write`, nor a mutation without it) that fails for a
+`GitHubError`, as before. A read alone (`_read_only`: a `gh api` GET, the logs of GitHub
+Actions included (#1159), a GraphQL query; never a call with `write`, nor a mutation without it) that fails for a
 transient error of the server (`_transient`: a 5xx answer, a connection refused or lost) is
 first made again after each pause of `GitHub.READ_RETRY_PAUSES` that the time left allows
 (#1081), each repetition recorded through `GitHub.log`, which `Identities` passes to every
-client; its last failure names the attempts made.
+client; its last failure names the attempts made. A call refused by a limit of the GitHub API
+(`api_limit`: primary or secondary, never a 403 for a permission) raises `GitHubRateLimited`,
+a certain failure, and opens the wait of the identity of the client in `apilimit.Limits`
+(#1159), which `Identities` passes to every client as `GitHub.limit`: during that wait no `gh` of
+the identity starts, in any process of the project, and the call fails at once with nothing
+sent ([reference](devloop/reference.md#the-limit-of-the-github-api)).
 
 The ports hold only the methods the dispatcher calls, with their current names and signatures,
 and return normalized data. `GitHub` (`devloop/github.py`) implements all three, and `Identities`

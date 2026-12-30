@@ -2696,10 +2696,10 @@ be read it says so. The escalation records the head and the label the PR resumes
 
 #### CI failures without the log of the failed step
 
-A job can fail while other jobs of its run are still in progress, or `gh run view --job
---log-failed` can return no lines even after the run completes: for a completed failed job the
-dispatcher falls back to the single-job REST log endpoint and extracts the failed step using the
-job's metadata (#1109). A `ci` finding without those lines leaves the implementer nothing to
+A job can fail while other jobs of its run are still in progress, or its failed log can return
+no lines even after the run completes: for a completed failed job the dispatcher reads again the
+single-job REST log endpoint and extracts the failed step using the job's metadata (#1109; since
+#1159 the failed log itself comes from that endpoint, not from `gh run view --log-failed`). A `ci` finding without those lines leaves the implementer nothing to
 diagnose, so the dispatcher never sends one (#1055): while the log of the failed step of a failed job
 is empty or cannot be read from either source, the finding waits, and each tick reads the logs again, without
 holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from the first read
@@ -4388,6 +4388,15 @@ last valid state is kept`, without `gh`'s output; it counts as news (`--until-ch
 or PR that left the open listings: only GitHub's answer that it does not exist (deleted or
 transferred) gives `no longer open`.
 
+A round stopped by a [limit of the GitHub API](reference.md#the-limit-of-the-github-api) (#1159)
+is not a failed round: it writes `devloop watch: round stopped by the <primary|secondary> limit
+of the GitHub API: next round in <N>s`, keeps the state of the latest complete round, does not
+count towards the `watch error:` line, and the next round starts at the end of the wait of that
+limit (at least the interval), not before. That wait is the same one `devloop run` of the project
+waits: while it runs neither process calls GitHub with that identity, and what happened before
+the limit (an operator's command included) is reported by the first round after it. A refusal
+of a permission (`permission`, a 403 that names no limit) is a failed round as before.
+
 The watcher reads with the same identity as the ticks' reads (#197): the dispatcher's app,
 when `[apps]` configures one, with its installation token in `GH_TOKEN`, so it works without
 any `gh` login (as the `devloop` user does); the keys of the `[apps]` are needed, as for `tick`. Without a
@@ -4460,6 +4469,19 @@ Then, with `[notify]`, a notice to the operator's phone that names the issue of 
 local log when the alert was not published ([Notices to the operator](#notices-to-the-operator),
 #593). Either way the loop exits with code 4 and runs no other tick. A successful tick resets the count.
 The log keeps the full message of each failed tick.
+
+**The limit of the GitHub API (#1159).** A tick stopped by a [limit of the GitHub
+API](reference.md#the-limit-of-the-github-api), primary or secondary, is not a failed tick: the
+log says `tick stopped by the <primary|secondary> limit of the GitHub API: next tick in <N>
+seconds, at the end of its wait; not counted as a failed tick`, the count of the failed ticks
+stays as it was, and the next tick starts at the end of that wait instead of after 1, 5 or 30
+minutes. A stop ends the wait at once, as any other. During it the reader of GitHub of the loop
+reads nothing either, and its reads stopped by the limit count as no failed read. To tell a limit
+from another failure in `run.log`: a line `refused by the <kind> limit of the GitHub API; no
+call of <identity> until the end of the wait, opened: …` opens the episode, once, with its end
+and whether GitHub declared it; `extended` when the first call after the wait was refused again;
+`lengthened` when a call sent before the wait was refused with a later end declared by GitHub;
+`calls resumed after …` ends it. A refusal of a permission is a failed tick as before.
 
 **Lock.** The loop holds the dispatcher lock (`state_dir/dispatcher.lock`) for as long as it
 runs, waits included: a manual `devloop tick` (or `cleanup`) exits with `another dispatcher is
@@ -5934,6 +5956,37 @@ pin](#pin-after-a-merge) pins `origin/main` again: to stay on the earlier copy, 
 `SOURCE_REF` and the steps on the host run for the new one: the rollback of
 [Un progetto con la sorgente a un tag nuovo](../../ops/host/migrate.md#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
 
+**A rollback to a copy before #1159** (the [wait on the limit of the GitHub
+API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `state_dir`:
+
+- **What stays.** `api-limit.json` and `api-limit.lock` stay as they are: the earlier copy
+  neither reads nor writes them, nor removes them. The cursors of `devloop watch`
+  (`watch-state.json`, or the file of `--state`) and of the reader of the events of `devloop
+  run` (`run-watch-state.json`) have the same format in both copies: a round stopped by the
+  limit did not move them past the latest complete round, so the earlier copy reads again from
+  there, and an operator's command written before the limit, a `/devloop hold` included, is
+  reported by its first round that GitHub answers, once.
+- **The wait in the earlier copy.** It does not wait for the end of an episode still running:
+  its calls go to GitHub, and a refusal for the limit is a failure as before #1159, a failed
+  round of `devloop watch` (`round failed (rate limit)`, the cursor kept, the `watch error:` line
+  at the third in a row) and a failed tick of `devloop run`, with the backoff of 1 minute after
+  the first and 5 after the second, and the third failed tick in a row stops the loop at once
+  with code 4 and an alert ([Continuous loop](#continuous-loop)). To keep such ticks from stopping the loop, start it
+  again on the earlier copy after the end of the wait, which `run.log` records in its line
+  `refused by the <kind> limit of the GitHub API; … until <end>`.
+- **What to check.** In the log of the earlier copy, no line that names `api-limit`; in the
+  first round of `devloop watch` that does not fail, the commands written during the wait; the
+  holds in force ([Holding a merge](#holding-a-merge)) as before the rollback.
+- **Pinned again after it.** The copy with #1159 reads the episode left in `api-limit.json`:
+  one whose end has passed holds nothing, and its first call that succeeds ends it (`calls
+  resumed after …`); one still running holds the calls until its end, as before the rollback.
+  The cursors moved by the earlier copy are read as they are, and what it reported is not
+  reported again.
+
+`tests/test_devloop_api_limit.py` (`RollbackTests`) reproduces this sequence, with the cursor
+read at each start of the earlier copy by its reader, frozen in `tests/helpers/legacy_watch.py`:
+a cursor that reader rejects fails the test.
+
 #### Pin after a merge
 
 With `[pin] auto = true` (default `false`: the operator's decision), after a merge done by
@@ -6180,11 +6233,16 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   Comments and reviews have persistent ids: each one still there at the next read is reported.
   The state is saved before the lines are delivered, so an interruption in between (the watcher
   killed, an `--exec` command that fails) loses those lines rather than repeating them.
-- **`gh` compatibility.** Checks, labels, comments and PR creation go through the REST API
-  (`gh api`), so devloop does not depend on newer porcelain flags such as `gh pr checks --json`.
-  The porcelain reads (`gh issue list/view`, `gh pr list/view`) ask only for long-standing
-  `--json` fields, all known to `gh` 2.46; an issue's state and close reason are read with REST,
-  since `gh issue view --json stateReason` is newer than that (#211).
+- **`gh` compatibility.** Every read and write goes through `gh api`, REST or GraphQL, so
+  devloop does not depend on newer porcelain flags such as `gh pr checks --json`, nor on the
+  `--json` fields a `gh` knows (#211: `gh issue view --json stateReason` is newer than `gh`
+  2.46). The reads that were porcelain commands (`gh issue list/view`, `gh pr list/view`,
+  `gh label list`) are GraphQL or REST queries that give their callers the same fields, and the
+  merge and the labels are written with REST (#1159): only `gh api` prints the headers of the
+  answers, where GitHub declares the wait of a [limit of its
+  API](reference.md#the-limit-of-the-github-api). The logs of GitHub Actions too: the jobs and
+  the REST log of each one (`GET /repos/<repo>/actions/jobs/<id>/logs`), of which devloop keeps
+  the failed steps, in place of `gh run view --log` and `--log-failed`.
   For commit statuses the aggregate state counts, including contexts beyond the first page.
   Of the check runs with the same name and app (a re-run of the workflows starts a new suite,
   and the old run stays on the commit) only the most recent counts: the greatest `started_at`

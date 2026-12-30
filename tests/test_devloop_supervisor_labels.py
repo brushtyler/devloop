@@ -336,11 +336,19 @@ class LabelAdmittersTests(unittest.TestCase):
 
         def fake_run(argv, **kw):
             calls.append(argv)
-            return SimpleNamespace(returncode=0, stdout='[]', stderr='')
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'repository': {
+                'issues': {'pageInfo': {'hasNextPage': False}, 'nodes': [
+                    {'number': 7, 'title': 't', 'labels': {'nodes': [{'name': READY}]},
+                     'author': {'__typename': 'User', 'login': 'brushtyler'}}]}}}}),
+                stderr='')
 
-        GitHub('o/r', run=fake_run).issues_with_label(READY)
+        (issue,) = GitHub('o/r', run=fake_run).issues_with_label(READY)
         (argv,) = calls
-        self.assertIn('author', argv[argv.index('--json') + 1].split(','))
+        # #1159: with `gh api graphql`, the author as `gh issue list --json author` gave it.
+        self.assertIn('author{__typename login ... on User{id name}}', argv[4])
+        self.assertEqual(issue['author'], {'id': None, 'is_bot': False, 'login': 'brushtyler',
+                                           'name': None})
+        self.assertEqual(issue['labels'], [{'name': READY}])
 
 
 if __name__ == '__main__':
