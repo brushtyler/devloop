@@ -4499,8 +4499,9 @@ page until the read completes, also when the process ends in the middle of it), 
 the log, #1219), and applies the commands of the thread in their order, a `/devloop hold` read
 before the limit included, each once. Within the reads that plan a tick, a list or a thread
 already read is [read once](reference.md#the-reads-reused-within-a-tick) until a write of the
-tick changes it (#1162); the actions, and the checks they make again before a merge or a
-start, always read GitHub again.
+tick changes it (#1162); the actions, the checks they make again before a merge or a start,
+and the choices of the agents and the runtime defaults where the tick applies a command, always
+read GitHub again.
 
 **Lock.** The loop holds the dispatcher lock (`state_dir/dispatcher.lock`) for as long as it
 runs, waits included: a manual `devloop tick` (or `cleanup`) exits with `another dispatcher is

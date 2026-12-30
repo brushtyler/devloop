@@ -20,6 +20,11 @@ _tick_reads``), and for nothing else:
   do all the reads of the actions: the tick closes its reads before it runs or starts any
   action, so the reads again before a merge, a promotion or a start, and those of the checks of
   trust and authorization of the actions, never come from here.
+- **Read again where a command is applied.** Within the tick too, the reads of a method that
+  checks who wrote a command and applies it (the choices of the agents and the runtime
+  defaults: ``reads_fresh``) go to GitHub, those of ``REUSED`` included: a command deleted or
+  edited after the reads that planned is never applied from them. What they read replaces
+  what was kept, as the latest read.
 - **Its thread only.** Only the thread that opened it reuses reads (the tick's): the actions
   that run meanwhile in other threads (``workers``, continuous mode) read GitHub themselves, and
   their writes through this client drop what it kept, as the tick's do. After ``close`` it
@@ -30,7 +35,9 @@ of one project: nothing is shared between projects, identities or ticks.
 """
 
 import copy
+import functools
 import threading
+from contextlib import contextmanager, nullcontext
 
 from .ports import PORTS, port_methods
 
@@ -57,6 +64,7 @@ class TickReads:
         self._kept = {}
         self._generation = 0  # one more at each invalidation
         self._open = True
+        self._fresh = 0  # the ``fresh`` blocks open in the thread that owns it
         self.reused = 0  # the reads answered from what was kept
 
     def close(self):
@@ -64,6 +72,19 @@ class TickReads:
         with self._lock:
             self._open = False
             self._kept.clear()
+
+    @contextmanager
+    def fresh(self):
+        """Within the block the reads of ``REUSED`` of the thread that owns it go to GitHub,
+        and what they read replaces what was kept (module docstring)."""
+        mine = threading.get_ident() == self._owner
+        if mine:
+            self._fresh += 1
+        try:
+            yield self
+        finally:
+            if mine:
+                self._fresh -= 1
 
     def invalidate(self):
         with self._lock:
@@ -98,7 +119,8 @@ class TickReads:
             except TypeError:
                 return call(*args, **kwargs)
             with self._lock:
-                found, kept = key in self._kept, self._kept.get(key)
+                found = not self._fresh and key in self._kept
+                kept = self._kept.get(key) if found else None
                 generation = self._generation
                 if found:
                     self.reused += 1
@@ -112,3 +134,20 @@ class TickReads:
                     self._kept[key] = copy.deepcopy(result)
             return result
         return read
+
+
+def fresh(gh):
+    """The block where the reads of ``gh`` all go to GitHub: ``TickReads.fresh`` when ``gh`` is
+    the client of the reads of a tick, else nothing to do."""
+    return gh.fresh() if isinstance(gh, TickReads) else nullcontext(gh)
+
+
+def reads_fresh(method):
+    """A method of the dispatcher whose reads check who wrote a command and apply it: every
+    read of ``self.gh`` it makes, those of the methods it calls included, goes to GitHub, never
+    to the reads of the tick (#1162)."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with fresh(self.gh):
+            return method(self, *args, **kwargs)
+    return wrapper

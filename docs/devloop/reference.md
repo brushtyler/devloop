@@ -4105,12 +4105,19 @@ one tick, the first read with the same arguments:
   and authorization of the actions (the history of the issue at the start, the reviews and the
   labels before the merge, #519), never come from the reads of the tick. The actions running in
   other threads read GitHub themselves while a tick reads.
+- **The commands applied within the tick.** Where the tick checks who wrote a command and
+  applies it, the choice of the implementer and of the reviewers of an issue, that of the
+  reviewers and of the implementer of a PR, and the runtime defaults on `[report] issue`
+  (`tickreads.reads_fresh`), the thread, its comments included, is read from GitHub again: a
+  command deleted or edited after the reads that planned is never applied or recorded from
+  them. That read takes the place of the one kept, for the reads after it.
 - **Scope.** The reads are kept in memory, for the reads of one tick of one project, with the
   client and the credentials already configured for it: nothing is shared between projects,
   identities or ticks, nor written to the `state_dir`. `devloop status` reads as before.
 
 The calls saved are counted in the tests on a simulated tick (`tests/test_devloop_tick_reads.py`):
-none of those reads reaches GitHub twice while no write changes it.
+none of those reads reaches GitHub twice while no write changes it, besides the reads again
+where a command is applied, which reach GitHub as they did without the reuse.
 
 ### Clone and fetch of the managed repository
 

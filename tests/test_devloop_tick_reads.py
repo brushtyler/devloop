@@ -6,11 +6,15 @@ start, read GitHub themselves. The tests count the calls that reach the in-memor
 simulated tick, with the reuse and without it (``REUSED`` empty: the reads as before #1162)."""
 
 import collections
+import contextlib
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from devloop import markdown, tickreads
+from devloop.agentdefault import Store
 from devloop.dispatcher import Dispatcher, Workers
 from devloop.github import GitHubError, GitHubUncertain
 from devloop.planning import Action
@@ -19,8 +23,14 @@ from devloop.tickreads import READS, REUSED, WRITES, TickReads
 
 from helpers.devloop_fakes import PORT_METHODS
 from test_devloop import CFG, FakeRunner, FakeWS, finding, implemented, norm, raw_review
+from test_devloop_agent_choice import ChoiceGH
+from test_devloop_agent_choice import dispatcher as choice_dispatcher
+from test_devloop_agent_default import REPORT, DefaultGH
+from test_devloop_agent_default import dispatcher as default_dispatcher
 from test_devloop_merge import REV_NAME, STRICT, Case, header
 from test_devloop_ports_equivalence import TrackerGH, raw_pr
+from test_devloop_reviewer_choice import PRGH, the_pr
+from test_devloop_reviewer_choice import make as pr_dispatcher
 
 
 class Counted:
@@ -126,6 +136,23 @@ class TickReadsTests(unittest.TestCase):
         gh.issue_comments = read
         self.assertEqual(reads.issue_comments(7), [{'body': 'a'}, {'body': 'b'}])
 
+    def test_a_fresh_block_reads_github_and_keeps_the_latest(self):
+        gh = Counted()
+        reads = TickReads(gh)
+        reads.issue_comments(7)
+        gh.comments[7] = [{'body': 'edited'}]
+        with tickreads.fresh(reads):
+            with reads.fresh():
+                self.assertEqual(reads.issue_comments(7), [{'body': 'edited'}])
+            self.assertEqual(reads.issue_comments(7), [{'body': 'edited'}])
+        self.assertEqual(gh.calls['issue_comments', 7], 3)
+        # After the block, the latest read is the one reused.
+        self.assertEqual(reads.issue_comments(7), [{'body': 'edited'}])
+        self.assertEqual((gh.calls['issue_comments', 7], reads.reused), (3, 1))
+        # Without the reads of a tick there is nothing to do.
+        with tickreads.fresh(gh) as same:
+            self.assertIs(same, gh)
+
     def test_every_method_of_the_ports_is_a_read_or_a_write(self):
         methods = {name for port in PORTS for name in port_methods(port)}
         self.assertLessEqual(WRITES, methods)
@@ -158,9 +185,24 @@ def counting(base):
     return cls, calls
 
 
+FRESH = TickReads.fresh
+
+
+@contextlib.contextmanager
+def counted_fresh(reads):
+    """``TickReads.fresh``, with the calls of the block counted in the phase ``fresh``."""
+    before, reads.gh.phase = reads.gh.phase, 'fresh'
+    try:
+        with FRESH(reads):
+            yield reads
+    finally:
+        reads.gh.phase = before
+
+
 def reads_of_a_tick(scenario, reuse=True, continuous=False):
     """The calls of the reads of a tick in ``scenario`` that reach GitHub, up to the first
-    action, which does not run."""
+    action, which does not run; those of the blocks that read again what they apply
+    (``tickreads.reads_fresh``) in the phase ``fresh``."""
     cls, calls = counting(TrackerGH)
     gh = cls()
     if scenario == 'ready':
@@ -175,21 +217,33 @@ def reads_of_a_tick(scenario, reuse=True, continuous=False):
         d.workers.start = lambda action, numbers, job: started.append(action)
     else:
         d._run_action = lambda action, prs: started.append(action)
-    with mock.patch.object(tickreads, 'REUSED', REUSED if reuse else frozenset()):
+    with mock.patch.object(tickreads, 'REUSED', REUSED if reuse else frozenset()), \
+            mock.patch.object(TickReads, 'fresh', counted_fresh):
         d.tick()
     assert d.gh is gh, 'the client of before the tick, once its reads are over'
     return calls, started
 
 
 def repeated(calls):
-    """The reads of ``REUSED`` that reached GitHub more than once."""
-    return {key: n for key, n in calls.items() if key[1] in REUSED and n > 1}
+    """The reads of ``REUSED`` that reached GitHub more than once outside the blocks that read
+    again (``fresh``)."""
+    return {key: n for key, n in calls.items()
+            if key[0] == 'reads' and key[1] in REUSED and n > 1}
+
+
+def phase(calls, name, reused=None):
+    """The calls of ``calls`` in the phase ``name``: of the reads of ``REUSED`` only, or of the
+    others only (``reused`` True or False), or all of them."""
+    return {key: n for key, n in calls.items() if key[0] == name
+            and (reused is None or (key[1] in REUSED) == reused)}
 
 
 class TickCountTests(unittest.TestCase):
-    """The criterion: in each simulated tick no read of ``REUSED`` reaches GitHub twice while
-    no write changes it, and the tick reaches GitHub fewer times than without the reuse, by
-    exactly the repetitions it had."""
+    """The criterion: in each simulated tick no read of ``REUSED`` reaches GitHub twice outside
+    the blocks that read again what they apply, while no write changes it; those blocks read
+    GitHub as without the reuse; and the tick reaches GitHub fewer times than without the
+    reuse, by the repetitions it had at least (a read again in a block also answers the later
+    reads with the same arguments)."""
 
     def test_the_reads_of_a_tick_reach_github_fewer_times(self):
         for scenario, continuous in (('idle', False), ('ready', False), ('review', False),
@@ -200,18 +254,30 @@ class TickCountTests(unittest.TestCase):
                 self.assertEqual(planned, same)
                 self.assertTrue(repeated(before))
                 self.assertEqual(repeated(after), {})
+                self.assertEqual(phase(after, 'fresh'), phase(before, 'fresh'))
+                self.assertEqual(phase(after, 'reads', False), phase(before, 'reads', False))
                 saved = sum(n - 1 for n in repeated(before).values())
-                self.assertEqual(sum(after.values()), sum(before.values()) - saved)
-                self.assertEqual(set(after), set(before))
+                self.assertLessEqual(sum(after.values()), sum(before.values()) - saved)
+                self.assertLessEqual(set(after), set(before))
 
     def test_the_repetitions_measured_before_the_reuse(self):
         before, _ = reads_of_a_tick('ready', reuse=False)
         self.assertEqual(repeated(before), {
             ('reads', 'repo_labels', '()'): 2,
-            ('reads', 'issues_with_label', "('agent:ready',)"): 2,
-            ('reads', 'issue_comments', '(7,)'): 2})
-        before, _ = reads_of_a_tick('review', reuse=False)
-        self.assertEqual(repeated(before)[('reads', 'pr_comments', '(100,)')], 2)
+            ('reads', 'issues_with_label', "('agent:ready',)"): 2})
+        # The thread of the issue, read again by its choice and then by the snapshot: the
+        # snapshot reuses the read of the choice.
+        after, _ = reads_of_a_tick('ready')
+        for calls in (before, after):
+            self.assertEqual(calls['fresh', 'issue_comments', '(7,)'], 1)
+        self.assertEqual((before['reads', 'issue_comments', '(7,)'],
+                          after['reads', 'issue_comments', '(7,)']), (1, 0))
+        # The thread of a PR, read by the snapshot and again by the choice of its reviewers,
+        # which checks and applies its commands: both read GitHub, with the reuse too.
+        for reuse in (False, True):
+            calls, _ = reads_of_a_tick('review', reuse=reuse)
+            self.assertEqual((calls['reads', 'pr_comments', '(100,)'],
+                              calls['fresh', 'pr_comments', '(100,)']), (1, 1))
 
 
 class FreshReadsTests(unittest.TestCase):
@@ -247,6 +313,60 @@ class FreshReadsTests(unittest.TestCase):
         self.assertEqual(d.tick(), [Action('implement', 7)])
         self.assertEqual((runner.calls, gh.created), ([], []))
         self.assertEqual(gh.labels[7], {'agent:needs-operator'})
+
+
+class CommandsReadAgainTests(unittest.TestCase):
+    """A command checked and applied within the reads of the tick is read again there: one
+    deleted after the reads that planned is not applied (``tickreads.reads_fresh``)."""
+
+    def test_a_command_deleted_before_its_choice_is_answered_is_not_applied(self):
+        for body, label in (('/devloop agent implementer codex', 'impl:codex'),
+                            ('/devloop agent reviewers codex', 'rev:codex')):
+            for deleted in (False, True):
+                with self.subTest(body=body, deleted=deleted):
+                    gh = ChoiceGH()
+                    gh.labels[7] = set()  # not ready: the scan at the start reads its thread
+                    gh.command(body)
+                    d = choice_dispatcher(gh)
+                    settle = d._settle_choice
+
+                    def late(number, gh=gh, deleted=deleted):
+                        if deleted:
+                            gh.people.clear()
+                            gh.timeline[:] = [e for e in gh.timeline if e[0] != 'comment']
+                        return settle(number)
+                    d._settle_choice = late
+                    d.tick()
+                    self.assertEqual(bool(gh.records()), not deleted)
+                    self.assertEqual(label in gh.labels[7], not deleted)
+
+    def test_a_command_on_a_pr_deleted_after_the_snapshot_is_not_applied(self):
+        gh = PRGH()
+        d = pr_dispatcher(gh)
+        change = the_pr(gh)
+        gh.command('/devloop agent reviewers agy')
+        with d._tick_reads():
+            d.gh.pr_comments(100)
+            gh.people.clear()
+            gh.timeline.clear()
+            d._settle_pr_reviewers(change)
+        self.assertEqual(gh.records(), [])
+        self.assertIsNone(change.reviewer_choice)
+        self.assertNotIn('rev:agy', gh.labels[100])
+
+    def test_a_default_command_deleted_after_a_read_of_the_tick_is_not_applied(self):
+        for deleted in (False, True):
+            with self.subTest(deleted=deleted), tempfile.TemporaryDirectory() as state:
+                gh = DefaultGH()
+                gh.report_command('/devloop agent implementer codex')
+                d = default_dispatcher(gh, Store(Path(state)))
+                with d._tick_reads():
+                    d.gh.issue_comments(REPORT)
+                    if deleted:
+                        gh.report_people.clear()
+                    d._agent_defaults()
+                self.assertEqual(bool(gh.defaults()), not deleted)
+                self.assertEqual(bool(d._runtime_defaults()), not deleted)
 
 
 class MergeAfterTheReadsTests(Case):

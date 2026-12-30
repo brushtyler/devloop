@@ -60,6 +60,7 @@ from .markdown import (carries_record, render_agent_choice, render_pr_implemente
                        render_reviewer_choice)
 from .planning import implementer_decision, label_names
 from .policy import MAX_LEVEL, MIN_LEVEL, evaluate, profile_of, recorded_level, valid_profile
+from .tickreads import reads_fresh
 from .workspace import WorkspaceError
 
 # How far back, in seconds, from the previous read the comments are read again: a comment
@@ -264,12 +265,13 @@ class ChoiceMixin:
                      f'in the state_dir ({exc}): this process keeps it')
             return self.choice_start.at(now)
 
+    @reads_fresh
     def _settle_choice(self, number):
         """Answer the choices of the implementer of issue ``number`` not answered yet, oldest
         first, then make its ``impl:`` labels the projection of the record in effect. Returns
         ``(records, labels)``: every ``agent-choice`` record, oldest first, and the ``impl:``
         labels the issue has now; ``(None, None)`` for an issue that is not open. Everything
-        is read again here."""
+        is read again here, never from the reads of the tick (``tickreads.reads_fresh``)."""
         issue = self.gh.issue(number)
         if str(issue.get('state') or 'OPEN').upper() != 'OPEN':
             self._choice_counts.pop(number, None)
@@ -673,6 +675,7 @@ class ChoiceMixin:
         as ``_choice_events`` gives them."""
         return self._choice_events({'timeline': timeline}, REVIEWER_LABEL)
 
+    @reads_fresh
     def _settle_pr_reviewers(self, pr, timeline=None):
         """Answer the choices of the reviewers of ``pr`` (of the snapshot) not answered yet,
         oldest first, then make its ``rev:`` labels the projection of the records; ``pr`` gets
@@ -684,7 +687,8 @@ class ChoiceMixin:
         before a choice of the reviewers. Only the trusted users choose on a PR (D8 (a)); a
         command for another role is refused. The commands and the label events are those of
         the PR's timeline (``timeline``, read here without it), in its order, which also orders
-        those of the same second."""
+        those of the same second. Its thread is read again here, never from the reads of the
+        tick (``tickreads.reads_fresh``)."""
         cfg, number = self.cfg, pr.number
         comments = self.gh.pr_comments(number)
         history = {'timeline': self.gh.label_timeline(number) if timeline is None else timeline}
