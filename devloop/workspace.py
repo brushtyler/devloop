@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .agentuser import BASH, SHARED_DIR, TMP, SharedDir, with_git_config
-from .localtests import command_output_tail, failed_cases, prepared_output
+from .localtests import command_output_tail, failed_cases, failed_suites, prepared_output
 from .testcost import SAMPLE_SECONDS, Meter
 from .turnunit import split_outcome
 
@@ -481,6 +481,8 @@ class Workspace:
         # The identities of the failed tests of the latest run in each worktree (#459,
         # ``failed_cases``), read from its whole output.
         self._failed = {}
+        # The failed Jest suites of the latest run in each worktree (#1201, ``failed_suites``).
+        self._suites = {}
         # The fingerprint with which each worktree was last prepared (#696, ``prepare_stamp``),
         # forgotten when the worktree is created again or removed.
         self._prepared = {}
@@ -1991,14 +1993,18 @@ class Workspace:
         dispatcher's user (#500, ``AgentUser.git_env``). The identities of the failed tests,
         read from the whole output, are kept for ``failed_cases`` (#459). Python writes no
         bytecode (``NO_BYTECODE``, #660). The tail is ``command_output_tail``: each line cut, and
-        at most its lines and characters, the failures first (#1122)."""
+        at most its lines and characters, the failures first (#1122). The failed Jest suites,
+        read from the whole output too, are kept for ``failed_suites`` (#1201)."""
         self._failed[str(path)] = None
+        self._suites[str(path)] = None
         done = self._run_command(path, command, timeout)
         if done is None:
             return False, f'Test command timed out after {timeout}s'
         output = (done.stdout + '\n' + done.stderr).strip()
         tail = command_output_tail(output)
         self._failed[str(path)] = [] if done.returncode == 0 else failed_cases(output)
+        if done.returncode != 0:
+            self._suites[str(path)] = failed_suites(output, path)
         return done.returncode == 0, tail
 
     def prepare_stamp(self, path, command, inputs):
@@ -2142,6 +2148,12 @@ class Workspace:
         (#459, ``localtests.failed_cases``): ``[]`` when it passed, None when they cannot be
         told (a timeout, an output without them, no run)."""
         return self._failed.get(str(path))
+
+    def failed_suites(self, path):
+        """The failed Jest suites of the latest ``run_tests`` in ``path`` (#1201,
+        ``localtests.failed_suites``), relative to the repository, so that those of the base
+        copy and of the branch compare; None when it passed, timed out, had none, or no run."""
+        return self._suites.get(str(path))
 
     def merge_base_copy(self, path):
         """``(name, copy, commit)``: a disposable worktree detached at ``commit``, the merge base
