@@ -250,6 +250,40 @@ class ChildWatch(stall.StallWatch):
         return gated
 
 
+class EventWatch(stall.StallWatch):
+    """A watch that checks a turn once for each event the agent writes to ``transcript``, on
+    simulated time (#1206). The clock stays still between checks, and each check moves it to the
+    time of the newest write plus one check interval, so a pause of the scheduler between two
+    writes is no silence. After each check the watch writes the number of events it saw to
+    ``observed``, which the agent waits for before it writes the next one. CPU is never activity:
+    only the transcript keeps the turn active. ``checks`` holds the events seen and the clock of
+    each check."""
+
+    def __init__(self, transcript, observed, *args, **kwargs):
+        super().__init__(*args, clock=Clock(), cpu=lambda pid: {}, **kwargs)
+        self.transcript, self.observed, self.checks = transcript, observed, []
+
+    def turn(self, agent, workdir):
+        check = None
+
+        def synced(pid):
+            nonlocal check
+            try:
+                written = self.transcript.stat().st_mtime
+                events = len(self.transcript.read_text().splitlines())
+            except FileNotFoundError:
+                return
+            if events <= (self.checks[-1][0] if self.checks else 0):
+                return  # no new event since the previous check
+            self.clock.now = written + self.interval
+            if check is None:
+                check = stall.StallWatch.turn(self, agent, workdir)
+            self.checks.append((events, self.clock.now))
+            check(pid)
+            self.observed.write_text(str(events))
+        return synced
+
+
 @unittest.skipUnless(HAS_PROC, 'needs /proc')
 class StalledTickTests(unittest.TestCase):
     """A tick with a real agent process, a stand-in for the CLI."""
@@ -305,13 +339,23 @@ class StalledTickTests(unittest.TestCase):
                                         'for '), line)
 
     def test_agent_writing_events_is_not_reported(self):
+        # The agent writes an event, then waits until a check has seen it (#1206): the checks
+        # follow the writes, on the clock of the writes, whatever the load of the runner.
         folder = follow.claude_dirs(self.home, self.root / 'worktrees' / 'issue-5')[0]
         folder.mkdir(parents=True)
-        transcript = shlex.quote(str(folder / 's.jsonl'))
-        self.tick(f'for i in $(seq 15); do echo "{{}}" >> {transcript}; sleep 0.1; done; '
-                  f'{self.finish()}')
+        transcript, observed = folder / 's.jsonl', self.root / 'observed'
+        t, o = shlex.quote(str(transcript)), shlex.quote(str(observed))
+        self.tick(f'for i in $(seq 10); do echo "{{}}" >> {t}; sleep 0.1; n=0; '
+                  f'until [ "$(cat {o} 2>/dev/null)" = "$i" ] || [ $n -ge 400 ]; do '
+                  f'sleep 0.05; n=$((n+1)); done; done; {self.finish()}',
+                  watch=functools.partial(EventWatch, transcript, observed))
         self.assertEqual([line for line in self.logs if 'stalled' in line], [], self.logs)
         self.assertNotIn('stalled', json.loads(self.seen.read_text()))
+        # One check for each event, spanning more than the stall limit: without the events,
+        # the last checks would find the turn silent.
+        checks = self.watch.checks
+        self.assertEqual([events for events, _ in checks], list(range(1, 11)))
+        self.assertGreater(checks[-1][1] - checks[0][1], self.watch.seconds)
 
     def test_agent_with_a_busy_child_is_not_reported(self):
         # The child starts late, as under a loaded parallel runner (#1193): the silence before
