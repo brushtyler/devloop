@@ -279,7 +279,10 @@ echo "sudo $*" >> "$OPS_TEST_CALLS"''')
         done, errors = self.check_for_real()
         self.assertIn(f"  ok: sudo: {SUDO_FLAVORS['classic sudo']}", done.stdout)
         self.assertIn("  ok: l'ambiente arriva a root con sudo -E", done.stdout)
-        self.assertEqual([line for line in errors if 'sudo' in line and 'sudoers' not in line],
+        # The errors of the check of sudo by their text, not by the word sudo, which a path of
+        # the test may contain (#1220).
+        self.assertEqual([line for line in errors
+                          if 'ERRORE: sudo è' in line or "l'ambiente non arriva" in line],
                          [], done.stdout)
 
     def test_a_rule_without_setenv_is_an_error(self):

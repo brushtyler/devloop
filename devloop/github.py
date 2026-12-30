@@ -23,6 +23,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from .apilimit import LENGTHENED
+from .apipages import Pages
 from .ports import summarize_checks
 
 _RUN_ID = re.compile(r'/actions/runs/(\d+)')
@@ -208,6 +209,11 @@ _HEADER_BLOCK = (r'HTTP/\d+(?:\.\d+)? \d{3}[^\r\n]*\r?\n'
 _HEADERS_AT = re.compile(_HEADER_BLOCK)
 _PAGE_HEADERS = re.compile(r'(?m)^' + _HEADER_BLOCK)
 _HEADERS_AT_BYTES = re.compile(_HEADER_BLOCK.encode())
+# The next page of a paginated REST answer (#1161), in its ``Link`` header, and the prefix of
+# the addresses of the API that `gh api` takes as a path.
+_LINK = re.compile(r'^\s*link:\s*(.*?)\s*$', re.I | re.M)
+_LINK_NEXT = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
+_API_PREFIX = 'https://api.github.com/'
 # The fields of a GitHub Actions job that ``CI.failed_log`` reads to keep its failed steps
 # (#1159, ``localtests.failed_step_slices``).
 _LOG_JOB = '{id, name, status, conclusion, steps}'
@@ -328,6 +334,18 @@ def split_headers(out, paginated=False):
     return _PAGE_HEADERS.sub('', out), blocks[-1]
 
 
+def next_page(headers):
+    """The endpoint of the next page that the ``headers`` of a paginated REST answer link
+    (``Link: <…>; rel="next"``, #1161), as `gh api` takes it, or None on the last page: a path
+    for an address of ``api.github.com``, the whole address otherwise."""
+    for link in _LINK.finditer(headers or ''):
+        found = _LINK_NEXT.search(link.group(1))
+        if found:
+            url = found.group(1)
+            return url[len(_API_PREFIX):] if url.startswith(_API_PREFIX) else url
+    return None
+
+
 def exhausted_reset(rate_limit):
     """The latest reset among the resources ``GET /rate_limit`` reports exhausted (#1159), an
     epoch, or None."""
@@ -365,6 +383,26 @@ def _transient(stderr):
     return bool(_TRANSIENT.search(stderr))
 
 
+def _endpoint_at(args):
+    """The index of the endpoint of the `gh api` with ``args``: its first argument after
+    ``api`` that is not an option; None without one."""
+    return next((i for i, a in enumerate(args) if i > 0 and not a.startswith('-')), None)
+
+
+def _endpoint(args):
+    """The endpoint of the `gh api` with ``args`` (``_endpoint_at``), or None."""
+    at = _endpoint_at(args)
+    return args[at] if at is not None else None
+
+
+def _resumable(done):
+    """Whether a page of a paginated read that failed with ``done`` may give its answer at a
+    new attempt (#1161): not sent or refused for a limit of the GitHub API, or failed for a
+    transient error of GitHub (``_transient``). Any other answer (the object no longer exists,
+    a query refused) would come again."""
+    return getattr(done, 'limited', None) is not None or _transient(done.stderr or '')
+
+
 def _read_only(args):
     """Whether the `gh` with ``args`` only reads (#1081): a porcelain command of
     ``_PORCELAIN_READS``, a ``gh api`` GET (no ``-X``, no field) or a GraphQL query. Any other
@@ -374,7 +412,7 @@ def _read_only(args):
     if not args or args[0] != 'api' or any(a in ('-X', '--method') or a.startswith('--method=')
                                            for a in args):
         return False
-    endpoint = next((a for a in args[1:] if not a.startswith('-')), None)
+    endpoint = _endpoint(args)
     if endpoint == 'graphql':
         queries = [value for flag, value in zip(args, args[1:])
                    if flag in ('-f', '--raw-field', '-F', '--field')
@@ -465,6 +503,11 @@ class GitHub:
         # (``apilimit.Limit``, #1159), shared by the processes of the project, or None: then a
         # refusal for a limit is a failed call as any other.
         self.limit = limit
+        # The checkpoints of the paginated REST reads of the same identity in the same
+        # state_dir (``apipages.Pages``, #1161), with ``limit`` alone: its `gh api` print the
+        # headers of the answers, where GitHub links the next page.
+        self.pages = (Pages(limit.state_dir, limit.key, clock=limit.now)
+                      if limit is not None else None)
         self._run = run
         self._token = token
         # Where the repetitions of the reads are recorded (#1081): devloop's log (``run.log``),
@@ -526,7 +569,13 @@ class GitHub:
         ``GitHubRateLimited`` with ``check``; the first call that succeeds after the wait ends
         the episode. Each opening, extension and end is logged once, by the client that made
         it. The wait is asked again before each repetition of a read: one opened during its
-        pause, by another client, stops it unsent."""
+        pause, by another client, stops it unsent.
+
+        With ``pages`` (#1161), a paginated REST read (`gh api --paginate`) is read one page at
+        a time, each page as any call, with a checkpoint after each (``_paged``)."""
+        if (self.pages is not None and not write and not binary and '--paginate' in args
+                and _read_only(args) and _endpoint(args) not in (None, 'graphql')):
+            return self._paged(args, check)
         hold = self.limit.held() if self.limit is not None else None
         if hold is not None:
             return self._not_sent(args, hold, check, write, binary)
@@ -586,6 +635,69 @@ class GitHub:
         if check:
             self._failed(args, done, write, attempts=attempts)
         return done
+
+    def _paged(self, args, check):
+        """The paginated REST read with ``args`` (`gh api --paginate`, #1161), read one page at
+        a time from the ``Link`` of each answer (``next_page``), each page a call of ``_gh``
+        with the wait, the repetitions and the record of the limits of any call; its result
+        the output of every page, in their order, as `gh api --paginate` gives it.
+
+        After each page with a next one, the checkpoint of the logical read
+        (``apipages.Checkpoint``: the repository, the identity of ``pages`` and ``args``) holds
+        the pages read and the next one; the same read asked again, after an interruption or a
+        restart, starts from there. A page that fails ends the read as a call that fails, with
+        no partial result: the checkpoint stays for a failure that a new attempt may not have
+        (``_resumable``, a timeout, no time left), and goes for any other. The read that
+        reaches its last page drops it. A checkpoint that cannot be read or written is logged:
+        the read goes on as without it."""
+        query = [a for a in args if a != '--paginate']
+        at = _endpoint_at(query)
+        call = _without_host_details(' '.join(query[:2]))
+        checkpoint = self.pages.of(self.repo, query)
+        try:
+            saved = checkpoint.load()
+        except OSError as exc:
+            self.log(f'gh {call}: the checkpoint of the paginated read could not be read '
+                     f'({type(exc).__name__}); read from the first page')
+            saved = None
+        pages, endpoint = saved if saved is not None else ([], query[at])
+        if saved is not None:
+            self.log(f'gh {call}: resumed from page {len(pages) + 1}, after the {len(pages)} '
+                     f'pages of the checkpoint of {self.pages.identity}')
+        recorded, failed = saved is not None, False
+        while True:
+            done = self._gh(*query[:at], endpoint, *query[at + 1:], check=False)
+            if done.returncode != 0:
+                if not _resumable(done):
+                    self._checkpoint(call, checkpoint.drop)
+                done.stdout = ''.join(pages) + (done.stdout or '')
+                if check:
+                    self._failed(args, done, attempts=getattr(done, 'attempts', 1))
+                return done
+            pages.append(done.stdout or '')
+            endpoint = next_page(getattr(done, 'headers', ''))
+            if endpoint is None:
+                break
+            if not recorded:
+                self._checkpoint(call, self.pages.prune)
+            recorded = True
+            if not failed:
+                failed = not self._checkpoint(call, lambda: checkpoint.save(pages, endpoint))
+        if recorded:
+            self._checkpoint(call, checkpoint.drop)
+        done.stdout = ''.join(pages)
+        return done
+
+    def _checkpoint(self, call, action):
+        """Run ``action`` on the checkpoints of ``pages`` (#1161): False, and logged, when the
+        file cannot be written."""
+        try:
+            action()
+        except OSError as exc:
+            self.log(f'gh {call}: the checkpoint of the paginated read could not be recorded '
+                     f'({type(exc).__name__})')
+            return False
+        return True
 
     def _limited(self, args, done):
         """The wait of ``limit`` after the call with ``args`` ended with ``done`` (#1159): ended

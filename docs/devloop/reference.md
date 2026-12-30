@@ -3969,6 +3969,54 @@ of the `state_dir` of the project, the same as the loop's: `--state` moves only 
 state of its rounds. A file that cannot be read holds nothing; one that cannot
 be written is logged, and the refusal fails as a call without the wait.
 
+### The checkpoints of the paginated reads
+
+A paginated REST read of a client with the wait of the [limit of the GitHub
+API](#the-limit-of-the-github-api) (#1161, `devloop/apipages.py`: the reads that were a `gh api
+--paginate`, such as the comments since a time, the open issues, the events and the timeline of
+an issue, the check runs of a commit, the jobs of a run) is read one page at a time: devloop
+asks for each page itself, following the `Link: <…>; rel="next"` of the previous answer, each
+page a call with the wait, the repetitions of the transient errors and the record of the limits
+of any call. After each page that has a next one, it records a checkpoint of the logical read in
+`<state_dir>/api-pages/<sha256>.json`, under the lock `api-pages.lock`: the output of the pages
+read, in their order, and the address of the next page. A logical read is the project (its
+`state_dir`), the repository, the identity of the client (the slug of its app, or `gh-login`)
+and the query (the arguments of its `gh api`): another identity, another query, another
+repository or another project starts from the first page, with its own file. Nothing is shared
+between projects, and each reads with the credentials already configured for it.
+
+- **The result is confirmed only complete.** A read stopped on a page (a limit, a transient
+  error, a timeout, no time left, a restart of `devloop run` or of `devloop watch`) fails as a
+  call that fails, with no partial result; the read that reaches its last page returns every
+  page, in the order GitHub gave them, and removes its checkpoint.
+- **Resumption.** The same logical read asked again (the next tick, the next round of `devloop
+  watch` with the same cursor, another process of the project with the same identity) starts
+  from the page after the last one recorded: no page is read twice, none is skipped. `run.log`
+  (stderr for `devloop watch`) records `gh api <endpoint>: resumed from page <N>, after the <N-1>
+  pages of the checkpoint of <identity>`. The pages GitHub numbers by offset can still move
+  between two pages, as without an interruption.
+- **Expiry.** A checkpoint is resumed for two hours after its last page (`MAX_AGE`, more than
+  the wait of a limit, which ends at the reset of the hour at the latest, and than the longest
+  pause of devloop): an older one is dropped, and the read starts from the first page. The
+  stale files, and those that cannot be read, are removed when a read records a checkpoint.
+- **Answers that would come again.** A page refused with an answer that is neither a limit nor
+  a transient error (the object no longer exists, a query refused) fails the read and drops its
+  checkpoint: the next attempt starts from the first page.
+- **Diagnosis.** A checkpoint that cannot be read or written is logged (`the checkpoint of the
+  paginated read could not be recorded`) and the read goes on, from the first page or without
+  a checkpoint. Removing `<state_dir>/api-pages/` with the loop stopped only makes the reads
+  stopped meanwhile start from their first page. A client without the wait (a `GitHub` built
+  without `limit`) leaves the pagination to `gh api --paginate`, as before.
+
+The guarantee is about the results of the paginated reads, not about what is done with them:
+the deliveries of `devloop watch` (stdout, `--exec`: the state saved before the lines are
+delivered, a line lost rather than repeated) and of the [stream of the
+events](#the-stream-of-the-events) keep their own guarantees, and a checkpoint never moves the
+cursor of `devloop watch` nor stands for it ([guide](guide.md#waking-the-supervising-agent)).
+The paginated GraphQL reads have no checkpoint yet (#1218), and a read that the next tick or
+round asks with another query (another `since`) is another logical read, from its first page
+(#1219).
+
 ### Clone and fetch of the managed repository
 
 The managed repository may be private (#716). Every fetch of the dispatcher (the base branch
