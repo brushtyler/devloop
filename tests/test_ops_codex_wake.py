@@ -698,6 +698,45 @@ esac''')
         wd = self.run_watchdog(proj)
         self.assertIn('il supervisore non è più fermo né in anomalia', wd.stdout)
 
+    def test_a_failure_recorded_by_the_closed_session_is_not_of_the_new_start(self):
+        # #1171: the detached waiter of the session of before records its failure with its start
+        # ("avvio=<avvio>"), and after the restart, also newer than the new heartbeat, the
+        # watchdog does not take it for the new session. With the start of the session of
+        # before still current, the same record stays told.
+        old_start, new_start = '4242-1766300000-17', '5151-1767000000-23'
+        for current in (old_start, new_start):
+            with self.subTest(current=current):
+                proj = self.make_project(f'p{current[:4]}')
+                session = proj['session']
+                beats = proj['coord'] / 'heartbeat'
+                failed_marker = beats / 'supervisor.delivery-failed'
+                done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                                     role_session=session, start_id=old_start)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.close_session(session)
+                proj['stream'].append(['issue #88 labels +agent:needs-supervisor'])
+                self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                           'delivery failure recorded on closed session')
+                at, why, start = failed_marker.read_text().split()
+                self.assertEqual((why, start), ('sessione-chiusa', f'avvio={old_start}'))
+                # The session of the start "current" beat before the failure was recorded.
+                (beats / 'supervisor').write_text(f'{int(at) - 5} 3600\n')
+                (beats / 'supervisor.session').write_text(
+                    f'{int(at) - 5} {session} {current}\n')
+                wd = self.run_watchdog(proj)
+                self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+                op_msgs = [p for p in (proj['coord'] / 'to-operator').iterdir()
+                           if p.is_file() and not p.name.startswith('.')]
+                if current == old_start:
+                    self.assertIn("avviso all'operatore:", wd.stdout)
+                    self.assertEqual(len(op_msgs), 1)
+                else:
+                    self.assertIn(f'({failed_marker}) è di un avvio precedente del ruolo: non '
+                                  'conta', wd.stdout)
+                    self.assertIn('supervisore ok', wd.stdout)
+                    self.assertNotIn("avviso all'operatore", wd.stdout)
+                    self.assertEqual(op_msgs, [])
+
     def test_busy_session_waits_for_idle_and_never_sends_enter_into_approval_dialog(self):
         proj = self.make_project('alpha')
         session = proj['session']

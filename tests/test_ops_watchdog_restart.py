@@ -5,7 +5,9 @@ the session of before, with its start of ``start-role.sh``, and the new one, wit
    with a wake delivered and with a failed delivery, and ``role-watchdog.sh`` counts them only
    when they are of the start of the last heartbeat or rest (``heartbeat/<role>.session``,
    ``ops_delivery_current`` of ``ops/lib.sh``): those of the session of before open no episode
-   on the new one, those of the current session stay told, with the same key.
+   on the new one, those of the current session stay told, with the same key. The failure
+   recorded by the detached waiter of a closed session, with its start, is in
+   ``CodexWakeDeliveryTests`` (tests/test_ops_codex_wake.py), which has the fixture of tmux.
 2. The switch to the backend ``mailbox`` before ``devloop run`` publishes it: the watchdog,
    which still writes its notice itself, marks it in ``operator-box`` (``<since> controllo``), and
    ``watchdog alarm`` of the devloop command of the host does not have ``devloop notify`` write it
