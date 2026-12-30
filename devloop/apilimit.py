@@ -102,6 +102,9 @@ class Limits(LockedState):
 
     def __init__(self, state_dir, clock=time.time):
         super().__init__(state_dir, FILE, LOCK)
+        # The state_dir of the project, where the clients keep the checkpoints of their
+        # paginated reads too (``apipages``, #1161).
+        self.state_dir = state_dir
         self._clock = clock
 
     def now(self):
@@ -197,6 +200,10 @@ class Limit:
 
     def now(self):
         return self.limits.now()
+
+    @property
+    def state_dir(self):
+        return self.limits.state_dir
 
     def held(self):
         return self.limits.held(self.key)
