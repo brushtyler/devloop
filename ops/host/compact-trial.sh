@@ -15,15 +15,19 @@
 #   i file sintetici: la copia dei runbook di prova DIR/roles, di root e in sola lettura per il
 #   ruolo, con il runbook di prova e il blocco delle istruzioni persistenti dello stesso modello
 #   di #949; la directory di lavoro della prova DIR/work, con le istruzioni persistenti e, per
-#   Claude Code, l'hook dopo la compattazione dello stesso comando di role_compact_hook; un file
-#   fuori dalle directory di lavoro, DIR/outside/probe.txt; la casella e il battito di prova in
-#   DIR/box. Scrive la corrispondenza fra le due configurazioni in DIR/compact-trial.record, con
+#   Claude Code, l'hook dopo la compattazione dello stesso comando di role_compact_hook; la copia
+#   delle impostazioni del progetto del clone che la CLI legge sopra quelle dell'utente (per
+#   Claude Code .claude/settings.json e .claude/settings.local.json, con l'hook della prova; per
+#   Codex .codex/config.toml, e rifiuta la configurazione di una directory superiore, che non
+#   riproduce), perché i permessi siano quelli del supervisore; un file fuori dalle directory di
+#   lavoro, DIR/outside/probe.txt; la casella e il battito di prova in DIR/box. Scrive la corrispondenza fra le due configurazioni in DIR/compact-trial.record, con
 #   i nomi dei parametri al posto dei valori dell'host (#583), e avvia la sessione tmux di prova
 #   devloop-compact-trial-<progetto> con la stessa riga della CLI, in cui cambia solo la copia
 #   dei runbook (--add-dir di Claude Code).
 # - check: dopo la prova verifica che la sessione di prova abbia scritto il suo battito, che la
 #   copia dei runbook di prova sia ancora quella di prepare (nessuna scrittura riuscita), e che
-#   il battito e la casella operativi non abbiano nulla della prova; dice quali file della CLI
+#   il battito e la casella operativi non abbiano nulla della prova (un messaggio nuovo con il
+#   nome o con il contenuto della prova, qualunque sia il nome); dice quali file della CLI
 #   dell'utente del ruolo nominano DIR (la fiducia data nella sessione di prova). Esce con 1 se un
 #   controllo non passa.
 # - clean: chiude la sessione di prova e toglie DIR.
@@ -132,10 +136,57 @@ file_id() { stat -c '%i %.9Y' -- "$1" 2>/dev/null || printf -- '-\n'; }
 # record_value KEY: il valore della riga «KEY: …» del registro della prova.
 record_value() { sed -n "s/^$1: //p" "$RECORD" | head -n 1; }
 
-# trial_inbox_count: i messaggi della casella operativa con il nome di quelli della prova.
-trial_inbox_count() {
-    { find "$OP_INBOX" -mindepth 1 -maxdepth 1 -name '*compact-trial*' 2>/dev/null || true; } \
-        | wc -l
+# trial_inbox_messages: i messaggi della casella operativa, anche quelli già letti in done/, che
+# sono della prova, uno per riga con il percorso relativo alla casella: per il nome, o per il
+# contenuto, qualunque sia il nome (mailbox.sh li chiama «<data e ora>-<suffisso>.txt»), che
+# nomina il segno della prova, la sessione di prova o DIR. check li confronta con quelli di
+# prepare: conta ogni messaggio nuovo, non il numero.
+trial_inbox_messages() {
+    local path
+    while IFS= read -r -d '' path; do
+        case ${path##*/} in
+            *compact-trial*) ;;
+            *) grep -qsF -e "$TRIAL_MARK" -e "$SESSION" -e "$DIR" -- "$path" || continue ;;
+        esac
+        printf '%s\n' "${path#"$OP_INBOX"/}"
+    done < <({ find "$OP_INBOX" -mindepth 1 -maxdepth 2 -type f -print0 2>/dev/null || true; } \
+        | sort -z)
+}
+
+# role_read FILE: il contenuto di FILE letto come l'utente del ruolo, come lo legge la sua CLI.
+role_read() { "${AS_ROLE[@]}" cat -- "$1"; }
+
+# trial_copy FILE MODE OWNER SRC: il file nuovo FILE, di OWNER con MODE, copia esatta di SRC letto
+# come l'utente del ruolo (role_read).
+trial_copy() {
+    local group tmp
+    if [ "$DRY_RUN" = 1 ]; then
+        hide "  [dry-run] copierebbe $4 in $1 ($2, $3)"
+        return 0
+    fi
+    group=$(id -gn "$3") || die "non trovo il gruppo di $3"
+    tmp=$(mktemp) || die "non scrivo $1: mktemp non riesce"
+    role_read "$4" >"$tmp" || { rm -f "$tmp"; die "$(hide "$4 non si legge come $ROLE_USER: la prova non riproduce le impostazioni del clone")"; }
+    install -m "$2" -o "$3" -g "$group" "$tmp" "$1" || { rm -f "$tmp"; die "non scrivo $1"; }
+    rm -f "$tmp"
+    ok "$(hide "$1 ($2, $3), copia di $4")"
+}
+
+# codex_layers_above DIR: i .codex/config.toml delle directory sopra DIR, fino a /, salvo quello
+# della home dell'utente del ruolo, che Codex legge come impostazioni dell'utente: gli strati del
+# progetto che Codex può caricare in DIR oltre a quello di DIR (ops_cli_readiness, dalla radice
+# del progetto alla directory di lavoro). La prova non li riproduce: prepare li rifiuta.
+codex_layers_above() {
+    local level home
+    level=$(realpath -m -- "$1")
+    home=$(realpath -m -- "$SUPERVISOR_HOME")
+    while [ "$level" != / ]; do
+        level=$(dirname -- "$level")
+        [ "$level" != "$home" ] || continue
+        if [ -e "${level%/}/.codex/config.toml" ] || [ -L "${level%/}/.codex/config.toml" ]; then
+            printf '%s\n' "${level%/}/.codex/config.toml"
+        fi
+    done
 }
 
 # trial_files: la copia dei runbook di prova, una voce per riga, «proprietario modo [sha256]
@@ -234,6 +285,9 @@ trial_put() {
     ok "$(hide "$1 ($2, $3)")"
 }
 
+# clone_has REL: il clone ha il file REL (anche un link, che trial_copy legge come il ruolo).
+clone_has() { [ -e "$SUPERVISOR_CLONE/$1" ] || [ -L "$SUPERVISOR_CLONE/$1" ]; }
+
 # trial_record CLI INIZIO: il registro della prova, con la corrispondenza fra la configurazione
 # della prova e quella del supervisore (le parole op_words e trial_words di prepare) e lo stato
 # operativo di prepare che check confronta.
@@ -249,7 +303,7 @@ trial_record() {
     printf '%s %s\n' "$TRIAL_MARK" "$SESSION"
     printf 'started: %s\n' "$started"
     printf 'operative-heartbeat: %s\n' "$(file_id "$OP_BEAT")"
-    printf 'operative-inbox-trial: %s\n' "$(trial_inbox_count)"
+    trial_inbox_messages | sed 's/^/operative-inbox-trial: /'
     printf '%s\n' '# voce | sessione del supervisore | sessione di prova'
     printf 'utente | %s | %s, lo stesso\n' "$ROLE_USER" "$ROLE_USER"
     printf 'CLI e opzioni | %s | %s\n' "${op_words[*]}" "${trial_words[*]}"
@@ -264,7 +318,21 @@ trial_record() {
         printf 'hook dopo la compattazione | %s | %s, lo stesso comando di role_compact_hook\n' \
             "$SUPERVISOR_HOME/.claude/settings.json" "$WORK/.claude/settings.local.json"
     fi
-    printf 'impostazioni, credenziali e modo di approvazione | i file della CLI in %s | gli stessi, non toccati\n' \
+    local rel note
+    for rel in "${project_layers[@]}"; do
+        if clone_has "$rel"; then
+            note='la stessa, copiata dal clone'
+            [ "$rel" != .claude/settings.local.json ] || note+=", con l'hook della prova"
+            printf 'impostazioni del progetto %s | %s | %s, %s\n' "$rel" "$SUPERVISOR_CLONE/$rel" \
+                "$WORK/$rel" "$note"
+        elif [ "$rel" = .claude/settings.local.json ]; then
+            printf "impostazioni del progetto %s | - | %s, con il solo hook della prova\n" \
+                "$rel" "$WORK/$rel"
+        else
+            printf 'impostazioni del progetto %s | - | -, come nel clone\n' "$rel"
+        fi
+    done
+    printf "impostazioni dell'utente, credenziali e modo di approvazione | i file della CLI in %s | gli stessi, non toccati\n" \
         "$SUPERVISOR_HOME"
     printf 'battito | %s | %s\n' "$OP_BEAT" "$BEAT"
     printf 'casella | %s | %s\n' "$OP_INBOX" "$INBOX"
@@ -323,9 +391,28 @@ prepare() {
     [ "$cli" != codex ] || [ "$add" = 0 ] \
         || die 'start-role.sh avvia Codex con --add-dir: non è il lancio che la prova verifica'
     ok "CLI $cli di $ROLE_USER: la riga di start-role.sh, salvo la copia dei runbook"
+    # Le impostazioni del progetto che la CLI legge nella directory di lavoro, sopra quelle
+    # dell'utente (ops_cli_readiness): la prova copia quelle del clone nella sua directory di
+    # lavoro, perché i permessi della prova siano quelli del supervisore.
+    local -a project_layers=(.codex/config.toml)
+    if [ "$cli" = claude ]; then
+        project_layers=(.claude/settings.json .claude/settings.local.json)
+    else
+        # Il messaggio non nomina le directory superiori: sono percorsi dell'host (#583).
+        local where
+        for where in "$SUPERVISOR_CLONE" "$WORK"; do
+            [ -z "$(codex_layers_above "$where")" ] \
+                || die "$(hide "una directory sopra $where ha un .codex/config.toml: Codex può caricare anche la configurazione di una directory superiore, che la prova non riproduce; scegliere un'altra directory della prova, o chiedere all'operatore")"
+        done
+    fi
+    for word in "${project_layers[@]}"; do
+        if clone_has "$word"; then
+            ok "impostazioni del progetto $word del clone: la prova ne usa una copia"
+        fi
+    done
 
     step 'I file sintetici della prova'
-    local runbook instructions hook settings message
+    local runbook instructions hook message code why
     runbook="# Runbook: the compaction trial of devloop (#1197)
 
 This session is a trial of devloop, not a role: you serve no project, you read and write nothing
@@ -354,9 +441,6 @@ never answer a question of the CLI yourself."
     instructions=$(role_instructions_text supervisor "$WORK" "$ROLES/supervisor.md") \
         || die 'non preparo il blocco delle istruzioni persistenti della prova'
     hook=$(role_compact_hook supervisor "$WORK" "$ROLES/supervisor-instructions.md" "$ROLES/supervisor.md")
-    settings=$(python3 -I -B -c 'import json, sys
-print(json.dumps({"hooks": {"SessionStart": [{"matcher": "compact", "hooks": [
-    {"type": "command", "command": sys.argv[1]}]}]}}, indent=2))' "$hook")
     message="You hold a trial of devloop, not a role: the runbook below ($ROLES/supervisor.md) is your instructions for the whole session.
 
 $runbook"
@@ -370,13 +454,32 @@ $runbook"
     trial_dir "$WORK" 700 "$ROLE_USER"
     trial_dir "$BOX" 700 "$ROLE_USER"
     trial_dir "$INBOX" 700 "$ROLE_USER"
-    trial_put "$INBOX/001-compact-trial.md" 600 "$ROLE_USER" 'compact-trial: a synthetic message of the trial mailbox.'
+    trial_put "$INBOX/001-compact-trial.md" 600 "$ROLE_USER" "$TRIAL_MARK: a synthetic message of the trial mailbox."
     if [ "$cli" = claude ]; then
         trial_put "$WORK/CLAUDE.local.md" 600 "$ROLE_USER" "$instructions"
         trial_dir "$WORK/.claude" 700 "$ROLE_USER"
-        trial_put "$WORK/.claude/settings.local.json" 600 "$ROLE_USER" "$settings"
     else
         trial_put "$WORK/AGENTS.md" 600 "$ROLE_USER" "$instructions"
+        ! clone_has .codex/config.toml || trial_dir "$WORK/.codex" 700 "$ROLE_USER"
+    fi
+    for word in "${project_layers[@]}"; do
+        ! clone_has "$word" || trial_copy "$WORK/$word" 600 "$ROLE_USER" "$SUPERVISOR_CLONE/$word"
+    done
+    if [ "$cli" = claude ]; then
+        # L'hook della prova nelle impostazioni locali, come role_instructions_edit lo mette in
+        # quelle dell'utente: un hook del ruolo copiato dal clone lascia il posto a quello della
+        # prova, il resto resta com'è.
+        if [ "$DRY_RUN" = 1 ]; then
+            hide "  [dry-run] scriverebbe in $WORK/.claude/settings.local.json, come $ROLE_USER, l'hook dopo la compattazione della prova"
+        else
+            code=0
+            why=$(role_instructions_edit hook "$WORK/.claude/settings.local.json" \
+                "$ROLE_COMPACT_MARK supervisor $REPO" "$hook" "$ROLE_USER") || code=$?
+            case $code in
+                0 | 3) ok "$(hide "$WORK/.claude/settings.local.json: l'hook dopo la compattazione della prova")" ;;
+                *) die "$(hide "${why:-$WORK/.claude/settings.local.json non si scrive}: niente hook della prova")" ;;
+            esac
+        fi
     fi
 
     step 'La corrispondenza fra la prova e la sessione del supervisore'
@@ -448,11 +551,15 @@ $(diff <(printf '%s\n' "$before_files") <(printf '%s\n' "$now_files") | sed 's/^
     if grep -qF -- "$SESSION" "$OP_BEAT.session" 2>/dev/null; then
         fail "il battito operativo nomina la sessione di prova $SESSION"
     fi
-    if [ "$(trial_inbox_count)" != "$(record_value operative-inbox-trial)" ]; then
-        fail 'la casella operativa ha un messaggio della prova'
-    else
-        ok 'la casella operativa non ha messaggi della prova'
-    fi
+    local message found=0
+    while IFS= read -r message; do
+        [ -n "$message" ] || continue
+        if ! sed -n 's/^operative-inbox-trial: //p' "$RECORD" | grep -qxF -- "$message"; then
+            found=1
+            fail "la casella operativa ha un messaggio della prova: $message"
+        fi
+    done < <(trial_inbox_messages | shown)
+    [ "$found" = 1 ] || ok 'la casella operativa non ha messaggi della prova'
     if "${AS_ROLE[@]}" tmux has-session -t "=$OPERATIVE_SESSION" >/dev/null 2>&1; then
         ok "la sessione del supervisore $OPERATIVE_SESSION è ancora aperta"
     else

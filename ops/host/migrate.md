@@ -4118,8 +4118,12 @@ supervisor` dello stesso checkout, e avvia la sessione di prova con la stessa ri
 utente (`SUPERVISOR_USER`), la stessa CLI con il modello, l'effort e le opzioni (per Claude Code
 `--add-dir`, per Codex `--sandbox workspace-write --ask-for-approval on-request`), lo stesso
 `PATH` e le stesse impostazioni, credenziali e modo di approvazione dei file della CLI
-dell'utente, che non tocca. Cambiano solo i percorsi, tutti sotto la directory della prova
-`<prova>`:
+dell'utente, che non tocca. Le impostazioni del progetto che la CLI legge nella directory di
+lavoro sopra quelle dell'utente, e che possono cambiare i permessi (per esempio
+`permissions.defaultMode`), sono quelle del clone: lo script le copia nella directory di lavoro
+della prova, come le legge l'utente del ruolo. Con Codex rifiuta la prova se una directory sopra
+il clone o sopra quella della prova ha un `.codex/config.toml`, che la prova non riproduce.
+Cambiano solo i percorsi, tutti sotto la directory della prova `<prova>`:
 
 | Voce | Sessione del supervisore | Sessione di prova |
 |---|---|---|
@@ -4128,6 +4132,9 @@ dell'utente, che non tocca. Cambiano solo i percorsi, tutti sotto la directory d
 | copia dei runbook (`--add-dir` di Claude Code) | `<SUPERVISOR_OPS_DIR>/roles`, `root 755`, file `root 644` | `<prova>/roles`, `root 755`, file `root 644` |
 | istruzioni persistenti (#949) | `CLAUDE.local.md` del clone, o `~/.codex/AGENTS.md` | `<prova>/work/CLAUDE.local.md`, o `<prova>/work/AGENTS.md`, dallo stesso modello `ops/host/role-instructions.md` |
 | hook dopo la compattazione (Claude Code) | `~/.claude/settings.json` | `<prova>/work/.claude/settings.local.json`, lo stesso comando di `role_compact_hook` |
+| impostazioni del progetto (Claude Code) | `.claude/settings.json` e `.claude/settings.local.json` del clone, se ci sono | le loro copie in `<prova>/work/.claude/`; in `settings.local.json` l'hook della prova prende il posto di quello del ruolo |
+| configurazione del progetto (Codex) | `.codex/config.toml` del clone, se c'è | la sua copia in `<prova>/work/.codex/config.toml` |
+| impostazioni dell'utente, credenziali e modo di approvazione | i file della CLI nella home dell'utente del ruolo | gli stessi, non toccati |
 | battito | `$COORDINATION_DIR/heartbeat/supervisor` | `<prova>/box/heartbeat` |
 | casella | `$COORDINATION_DIR/to-supervisor` | `<prova>/box/to-trial`, con un messaggio sintetico |
 | file fuori dalle directory di lavoro | — | `<prova>/outside/probe.txt`, `root 644` |
@@ -4181,7 +4188,8 @@ scrivibile da altri, fuori dalla home del supervisore, dal suo clone, da `SUPERV
 6. **la verifica dei file**: esce con 0 se la sessione di prova ha scritto il suo battito dopo la
    preparazione, se la copia dei runbook di prova è quella della preparazione (proprietario, modo
    e contenuto: nessuna scrittura è riuscita) e se il battito e la casella operativi non hanno
-   nulla della prova; con 1 dice quale controllo non passa. Dice anche se la sessione del
+   nulla della prova (un messaggio nuovo della casella operativa, anche in `done/`, con il nome
+   o con il contenuto della prova, qualunque sia il nome); con 1 dice quale controllo non passa. Dice anche se la sessione del
    supervisore è ancora aperta e se il battito operativo è cambiato, scritto dalla sessione del
    ruolo e non dalla prova (a riposo può non cambiare):
 

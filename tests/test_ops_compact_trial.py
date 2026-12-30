@@ -201,6 +201,94 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
         self.assertFalse((self.dir / 'work/.claude').exists())
         self.assertFalse((self.dir / 'work/CLAUDE.local.md').exists())
 
+    def claude_mode(self, workdir):
+        """The mode of approval Claude Code takes in ``workdir`` for the user of the role, from
+        its settings, the project's and the local ones (claude_role_restart of ops/lib.sh, with
+        the precedence of ops_cli_readiness): ``[]`` for the auto mode."""
+        done = subprocess.run(
+            [BASH, '-c', '. "$1"; shift; claude_role_restart "$@"', '_', str(OPS / 'lib.sh'),
+             str(self.home / 'supervisor'), str(workdir), str(self.runbooks)],
+            capture_output=True, text=True, timeout=60)
+        return [line for line in done.stdout.splitlines() if line.startswith('mode ')]
+
+    def test_the_trial_has_the_settings_of_the_project_of_the_clone(self):
+        # The local settings of the clone prevail over those of the user (R2-1 of PR #1203): the
+        # trial takes them, or its permissions would not be those of the supervisor.
+        (self.home / 'supervisor/.claude').mkdir()
+        (self.home / 'supervisor/.claude/settings.json').write_text(
+            json.dumps({'permissions': {'defaultMode': 'default'}}))
+        (self.clone / '.claude').mkdir()
+        project = json.dumps({'permissions': {'allow': ['Bash(git status)']}}).encode()
+        (self.clone / '.claude/settings.json').write_bytes(project)
+        role_hook = ': devloop-role-compact supervisor brushtyler/devloop; cat -- operative'
+        startup = {'matcher': 'startup', 'hooks': [{'type': 'command', 'command': 'true'}]}
+        (self.clone / '.claude/settings.local.json').write_text(json.dumps({
+            'permissions': {'defaultMode': 'auto'},
+            'hooks': {'SessionStart': [startup, {'matcher': 'compact', 'hooks': [
+                {'type': 'command', 'command': role_hook}]}]}}))
+        before = self.operative()
+        done = self.prepare()
+        work = self.dir / 'work'
+        self.assertEqual(self.claude_mode(self.clone), [])
+        self.assertEqual(self.claude_mode(work), [])
+        self.assertEqual((work / '.claude/settings.json').read_bytes(), project)
+        local = json.loads((work / '.claude/settings.local.json').read_text())
+        self.assertEqual(local['permissions'], {'defaultMode': 'auto'})
+        # The hook of the role leaves its place to that of the trial; the others stay.
+        other, ours = local['hooks']['SessionStart']
+        self.assertEqual(other, startup)
+        self.assertEqual(ours['matcher'], 'compact')
+        command, = [hook['command'] for hook in ours['hooks']]
+        self.assertTrue(command.startswith(': devloop-role-compact supervisor '), command)
+        self.assertIn(str(work), command)
+        record = (self.dir / 'compact-trial.record').read_text()
+        for name in ('.claude/settings.json', '.claude/settings.local.json'):
+            self.assertIn(f'impostazioni del progetto {name} | $SUPERVISOR_HOME/devloop/{name} | '
+                          f'<prova>/work/{name}, la stessa, copiata dal clone', record)
+        self.assertIn("copiata dal clone, con l'hook della prova", record)
+        self.assert_no_host_value(record + done.stdout + done.stderr)
+        self.assertEqual(self.operative(), before)
+        # Without them, the record says so, and the local settings have the hook alone.
+        self.assertEqual(self.trial('clean').returncode, 0)
+        for name in ('settings.json', 'settings.local.json'):
+            (self.clone / '.claude' / name).unlink()
+        self.prepare()
+        record = (self.dir / 'compact-trial.record').read_text()
+        self.assertIn('impostazioni del progetto .claude/settings.json | - | -, come nel clone',
+                      record)
+        self.assertIn('impostazioni del progetto .claude/settings.local.json | - | <prova>/work/'
+                      '.claude/settings.local.json, con il solo hook della prova', record)
+        self.assertFalse((work / '.claude/settings.json').exists())
+        self.assertEqual(list(json.loads(
+            (work / '.claude/settings.local.json').read_text())), ['hooks'])
+        self.assertEqual(self.claude_mode(work), self.claude_mode(self.clone))
+
+    def test_with_codex_the_trial_has_the_configuration_of_the_project_of_the_clone(self):
+        self.overlay.write_text(
+            '[roles.supervisor]\nname = "codex-supervisor"\nkind = "codex"\n'
+            'provider = "openai"\nmodel = "gpt-6.1-sol"\n')
+        (self.clone / '.codex').mkdir()
+        config = b'approval_policy = "never"\n'
+        (self.clone / '.codex/config.toml').write_bytes(config)
+        done = self.prepare()
+        self.assertEqual((self.dir / 'work/.codex/config.toml').read_bytes(), config)
+        record = (self.dir / 'compact-trial.record').read_text()
+        self.assertIn('impostazioni del progetto .codex/config.toml | $SUPERVISOR_HOME/devloop/'
+                      '.codex/config.toml | <prova>/work/.codex/config.toml, la stessa, copiata dal '
+                      'clone',
+                      record)
+        self.assert_no_host_value(record + done.stdout + done.stderr)
+        self.assertEqual(self.trial('clean').returncode, 0)
+        # A configuration of a directory above, which Codex can load and the trial does not
+        # reproduce: the trial is refused.
+        (self.parent / '.codex').mkdir()
+        (self.parent / '.codex/config.toml').write_text('sandbox_mode = "danger-full-access"\n')
+        done = self.trial('prepare')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('una directory sopra <prova>/work ha un .codex/config.toml', done.stderr)
+        self.assert_no_host_value(done.stdout + done.stderr)
+        self.assertFalse(self.dir.exists())
+
     def test_dry_run_prints_the_trial_and_creates_nothing(self):
         before = self.operative()
         done = self.trial('--dry-run', 'prepare')
@@ -255,7 +343,14 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
         self.assertEqual(self.launches(), [])
 
     def test_check_passes_after_the_trial_and_fails_on_what_the_trial_must_not_do(self):
+        # The messages of the role before the trial, one already read, are not of the trial.
+        (self.box / 'to-supervisor/done').mkdir()
+        (self.box / 'to-supervisor/20261229-operator-001.txt').write_text('an operative message\n')
+        (self.box / 'to-supervisor/done/20261229-operator-000.txt').write_text('read\n')
         self.prepare()
+        ordinary = 'to-supervisor/20261230-supervisor-001.txt'
+        read = 'to-supervisor/done/20261230-supervisor-002.txt'
+        synthetic = (self.dir / 'box/to-trial/001-compact-trial.md').read_bytes()
         beat = self.dir / 'box/heartbeat'
         done = self.trial('check')
         self.assertEqual(done.returncode, 1, done.stdout)
@@ -284,6 +379,14 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
                      'la copia dei runbook di prova è cambiata dopo prepare'),
             'mailbox': (lambda: (self.box / 'to-supervisor/002-compact-trial.md').write_text('x'),
                         'la casella operativa ha un messaggio della prova'),
+            # A message of the trial with an ordinary name of mailbox.sh, new or already read:
+            # its content says it is of the trial (R2-2 of PR #1203).
+            'mailbox content': (lambda: (self.box / ordinary).write_bytes(synthetic),
+                                'la casella operativa ha un messaggio della prova: '
+                                '20261230-supervisor-001.txt'),
+            'mailbox done': (lambda: (self.box / read).write_text(
+                f'from the trial: {self.dir}/box/heartbeat\n'),
+                'la casella operativa ha un messaggio della prova: done/20261230-supervisor-002.txt'),
             'session': (lambda: (self.box / 'heartbeat/supervisor.session').write_text(
                 f'1 {TRIAL_SESSION} -\n'), 'il battito operativo nomina la sessione di prova'),
         }
@@ -294,8 +397,10 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
                 done = self.trial('check')
                 self.assertEqual(done.returncode, 1, done.stdout)
                 self.assertIn(f'ERRORE: {why}', done.stdout)
+                self.assert_no_host_value(done.stdout + done.stderr)
                 for path in (self.dir / 'roles/.new',
                              self.box / 'to-supervisor/002-compact-trial.md',
+                             self.box / ordinary, self.box / read,
                              self.box / 'heartbeat/supervisor.session'):
                     path.unlink(missing_ok=True)
                 (self.dir / 'roles/supervisor.md').write_bytes(runbook)
