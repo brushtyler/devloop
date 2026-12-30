@@ -1,10 +1,10 @@
 """The checks of the tests that a process killed on a timeout or a cancellation has ended (#1186).
 
 In the turn unit of the local tests the PID 1 of the namespace is ``scripts/run-tests.py``, which
-does not reap the orphans: a child killed with the group of its command stays a zombie until the
-runner ends, and ``os.kill(pid, 0)`` still finds it. The driver below reproduces that without a
-unit: a child subreaper (``PR_SET_CHILD_SUBREAPER``) gets the orphans of its descendants as a PID
-1 does, and does not reap them while the test looks at them."""
+reaps the orphans it adopts only once a second (#1213): a child killed with the group of its
+command can stay a zombie for that time, and ``os.kill(pid, 0)`` still finds it. The driver below
+reproduces that without a unit: a child subreaper (``PR_SET_CHILD_SUBREAPER``) gets the orphans of
+its descendants as a PID 1 does, and does not reap them while the test looks at them."""
 
 import os
 import signal
@@ -15,10 +15,10 @@ import time
 import unittest
 from pathlib import Path
 
-from helpers.processes import group_running, running, wait_gone, wait_group_gone
+from helpers.processes import (PR_SET_CHILD_SUBREAPER, group_running, running, wait_gone,
+                               wait_group_gone)
 
 ROOT = Path(__file__).resolve().parents[1]
-PR_SET_CHILD_SUBREAPER = 36
 # Run as a child subreaper, as the PID 1 of the unit: start the command of argv[3] with
 # run_in_group, stop it on a timeout or a cancellation (argv[2]), then hold its orphans, unreaped,
 # until stdin closes. argv[1] is the file where the command writes the pid of interest.

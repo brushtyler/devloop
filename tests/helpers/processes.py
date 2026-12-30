@@ -5,7 +5,7 @@ that its parent has not reaped yet. When the parent of a child killed on a timeo
 cancellation dies too, the child is reaped by the reaper of its PID namespace. On a desktop or
 in CI that is an init that reaps at once. In the turn unit of the local tests (``PrivatePIDs=``,
 ADR 0011) it is the PID 1 of the unit, and with ``scripts/run-tests.py`` as that PID 1 the zombie
-stays until the runner ends. A process has ended when ``/proc`` no longer lists it or lists it
+stays until the next pass of the runner's reaper, once a second (#1213). A process has ended when ``/proc`` no longer lists it or lists it
 in state ``Z`` or ``X``. A process in any other state is still running, and the checks below
 fail on it as before.
 """
@@ -16,6 +16,9 @@ import time
 from pathlib import Path
 
 PROC = Path('/proc')
+# The option of prctl(2) that makes a process the reaper of the orphans of its descendants, as the
+# PID 1 of the turn unit is: the tests reproduce that PID 1 with it, without a unit.
+PR_SET_CHILD_SUBREAPER = 36
 # The states of /proc/<pid>/stat of a process that has ended: a zombie, a dead task.
 ENDED = frozenset('ZX')
 
