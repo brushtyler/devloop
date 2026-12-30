@@ -11,6 +11,8 @@ app's key; ``scripts/agent-token.py`` does not expose it, and the supervisor min
 import dataclasses
 import importlib.util
 import os
+import re
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -508,6 +510,53 @@ class SupervisorTokenTests(unittest.TestCase):
                                 'app': (5824243, 'brushtyler-devloop-supervisor', key),
                                 'permissions': {'issues': 'write', 'pull_requests': 'write'}})
 
+    def test_an_issue_opens_through_rest_with_issues_write_alone(self):
+        # #1230: the command of the runbook mints a token of the project's repository with
+        # issues=write alone, no contents, runs the POST of REST as given (no GraphQL of gh
+        # issue create), checks its title and body, and returns the exit of a denial as is.
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'brushtyler-devloop-supervisor.2026-11-18.private-key.pem'
+            key.write_text('k')
+            key.chmod(0o600)
+            body = Path(tmp) / 'body.md'
+            body.write_text('Problem seen in the logs.\n')
+            command = ['gh', 'api', '-X', 'POST', 'repos/{owner}/{repo}/issues',
+                       '-f', 'title=Offline preparation', '-F', f'body=@{body}',
+                       '--jq', '.number, .html_url']
+            seen = {}
+
+            def fake_run(command, env):
+                seen.update(command=command, repo=env['GH_REPO'])
+                return SimpleNamespace(returncode=seen['exit'])
+
+            def token(app, permissions):
+                seen.update(repo_of_token=app.repo, permissions=permissions)
+                return 'sup-tok'
+            argv = ['--state-dir', str(self.state), '--perm', 'issues=write', '--', *command]
+            with mock.patch.dict(os.environ, {'DEVLOOP_APP_KEY_DIR': tmp}), \
+                    mock.patch.object(self.script.AppAuth, 'token', token), \
+                    mock.patch.object(self.script.subprocess, 'run', fake_run):
+                for exit in (0, 1):  # gh exits 1 on a 403 of the endpoint
+                    with self.subTest(exit=exit):
+                        seen.clear()
+                        seen['exit'] = exit
+                        self.assertEqual(self.script.main(argv), exit)
+                        self.assertEqual(seen, {'exit': exit, 'command': command,
+                                                'repo': 'brushtyler/ssdlc',
+                                                'repo_of_token': 'brushtyler/ssdlc',
+                                                'permissions': {'issues': 'write'}})
+                # The title and the body file pass the check of the details of the host.
+                for title, text in (('title=see /home/devloop/run.log', 'ok\n'),
+                                    ('title=ok', 'see /var/lib/devloop/state\n')):
+                    body.write_text(text)
+                    rest = [a if not a.startswith('title=') else title for a in command]
+                    with self.subTest(title=title), mock.patch.object(
+                            self.script.subprocess, 'run') as run, \
+                            self.assertRaisesRegex(SystemExit, 'details of the host'):
+                        self.script.main(['--state-dir', str(self.state), '--perm',
+                                          'issues=write', '--', *rest])
+                    run.assert_not_called()
+
     def test_the_repository_is_the_projects(self):
         # ADR 0006, R6: repo and the app come from the overlay of the state_dir given.
         (self.state / 'config.local.toml').write_text(
@@ -573,6 +622,84 @@ class SupervisorTokenTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, r'no \[apps.supervisor\]'):
                 self.script.main(['--', 'gh', 'x'])
             run.assert_not_called()
+
+
+class IssueCreationRunbookTests(unittest.TestCase):
+    """The runbook of the supervisor opens issues through REST (#1230). Here, not in
+    ``tests/test_ops_runbooks.py``, whose test methods are those of its inventory."""
+
+    def test_the_supervisor_opens_issues_through_rest_with_issues_write_alone(self):
+        # gh issue create reads the default branch through GraphQL, which the token of the
+        # role app does not read; the POST of REST needs issues=write only. A denial is
+        # reported, and an uncertain creation is looked for before a retry.
+        runbook = ROOT / 'docs' / 'devloop' / 'roles' / 'supervisor.md'
+        supervisor = ' '.join(runbook.read_text(encoding='utf-8').split())
+        github = supervisor.split(' ## GitHub ')[1].split(' ## ')[0]
+        for phrase in ('never with `gh issue create`', '`repository.defaultBranchRef`',
+                       '`Resource not accessible by integration`',
+                       "--perm issues=write -- gh api -X POST 'repos/{owner}/{repo}/issues'",
+                       "-f title='<TITLE>' -F body=@<FILE>",
+                       'Never ask the token for more (`contents` included)',
+                       'report it as for any error of GitHub (below)',
+                       'Before you retry a creation whose outcome is uncertain',
+                       "'repos/{owner}/{repo}/issues?state=all&sort=created&direction=desc",
+                       'select(.title == "<TITLE>")', 'create nothing again',
+                       'Retry the `POST` only when none is there',
+                       'A prerequisite written in the text becomes a native block',
+                       'Without the coordinator'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, github)
+        # The REST path asks no permission on the contents, and the denial goes to the
+        # paragraph that already rules the errors of GitHub.
+        rest = github.split('Open an issue with the REST API')[1].split('Before you retry')[0]
+        self.assertNotIn('contents=', rest)
+        self.assertIn('write nothing on GitHub in another way', github)
+        # A failed search is no "none there": it never allows a new POST.
+        self.assertIn('exits with `0` and prints nothing', github)
+        self.assertIn('A search that fails (any other exit, a denial included) tells nothing: '
+                      'retry nothing', github)
+
+    def test_the_search_before_a_retry_reads_every_page(self):
+        # The issue created without its answer has 130 issues opened after it: on the second
+        # page with per_page=100. The search of the runbook, run against a listing that gives
+        # gh its pages as GitHub does, finds it only because it reads every page.
+        text = (ROOT / 'docs' / 'devloop' / 'roles' / 'supervisor.md').read_text(encoding='utf-8')
+        retry = text.split('**Before you retry a creation whose outcome is uncertain**')[1]
+        block = retry.split('```bash\n')[1].split('```')[0]
+        words = shlex.split(block.replace('\\\n', ' '))
+        gh = words[words.index('--') + 1:]
+        self.assertEqual(gh[:2], ['gh', 'api'])
+        self.assertIn('--perm', words)
+        self.assertEqual(words[words.index('--perm') + 1], 'issues=read')
+        title = 'Offline preparation of the host'
+        bot = 'brushtyler-devloop-supervisor[bot]'
+        issues = [{'number': 2000 - i, 'title': f'Other {i}', 'user': {'login': 'someone'},
+                   'html_url': f'https://github.com/o/r/issues/{2000 - i}'} for i in range(130)]
+        issues.append({'number': 1870, 'title': title, 'user': {'login': bot},
+                       'html_url': 'https://github.com/o/r/issues/1870'})
+        issues += [{'number': 1869 - i, 'title': f'Older {i}', 'user': {'login': 'someone'},
+                    'html_url': ''} for i in range(50)]
+
+        def search(args):
+            """What gh api prints: each page read through the filter of --jq."""
+            endpoint = next(a for a in args[2:] if a.startswith('repos/'))
+            query = dict(p.split('=') for p in endpoint.split('?')[1].split('&'))
+            self.assertEqual((query['state'], query['sort'], query['direction']),
+                             ('all', 'created', 'desc'))
+            self.assertNotIn('page', query)
+            size = int(query['per_page'])
+            pages = [issues[i:i + size] for i in range(0, len(issues), size)]
+            jq = args[args.index('--jq') + 1]
+            wanted = re.fullmatch(r'\.\[\] \| select\(\.title == "<TITLE>"\) \| '
+                                  r'"\\\(\.number\) \\\(\.user\.login\) \\\(\.html_url\)"', jq)
+            self.assertIsNotNone(wanted, jq)
+            read = pages if '--paginate' in args else pages[:1]
+            return [f"{i['number']} {i['user']['login']} {i['html_url']}"
+                    for page in read for i in page if i['title'] == title]
+
+        self.assertEqual(search(gh), [f'1870 {bot} https://github.com/o/r/issues/1870'])
+        # The same search without --paginate reads the first page only and misses it.
+        self.assertEqual(search([a for a in gh if a != '--paginate']), [])
 
 
 if __name__ == '__main__':
