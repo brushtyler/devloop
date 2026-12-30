@@ -150,9 +150,9 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
         self.assertIn('red 1182', done.stdout)
         self.assertNotIn('FAILED MODULE test_one', done.stdout)
 
-    @unittest.skipUnless(hasattr(os, 'sched_setaffinity'), 'no CPU affinity on this platform')
     def test_without_jobs_the_workers_are_the_cpus_the_process_may_run_on(self):
         # #1200: the default of -j is the affinity of the process, not every CPU of the host.
+        # The affinity is replaced inside the process, so the check holds on every platform.
         passing = '''
             import unittest
             class T(unittest.TestCase):
@@ -160,10 +160,12 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
                     pass
         '''
         root = self.project({f'tests/test_m{i}.py': passing for i in range(3)})
-        one = sorted(os.sched_getaffinity(0))[:1]
-        done = subprocess.run([sys.executable, 'scripts/run-tests.py'], cwd=root,
-                              capture_output=True, text=True, timeout=120,
-                              preexec_fn=lambda: os.sched_setaffinity(0, one))
+        one_cpu = ('import os, runpy, sys\n'
+                   'os.sched_getaffinity = lambda pid: {0}\n'
+                   'sys.argv = ["scripts/run-tests.py"]\n'
+                   'runpy.run_path("scripts/run-tests.py", run_name="__main__")\n')
+        done = subprocess.run([sys.executable, '-c', one_cpu], cwd=root,
+                              capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('(3 modules, 0 split by class, 1 jobs)', done.stdout)
 
