@@ -20,6 +20,7 @@ from devloop.github import GitHub, GitHubError
 from devloop.housekeeping import Housekeeping
 from devloop.ledger import LedgerError
 from helpers import devloop_project
+from helpers.github_graphql import graphql_out, query_of
 from test_devloop import CFG, FakeRunner, FakeWS
 from devloop.workspace import Workspace
 from test_devloop_pin import GitCase, git
@@ -437,19 +438,22 @@ class LogRetentionTests(HousekeepingCase):
         calls = []
 
         def run(argv, **kwargs):
-            calls.append(argv[1:3])
-            if argv[1:3] == ['pr', 'view']:
-                number = int(argv[3])
+            # #1159: every read of a PR with `gh api graphql`, `gh pr view` as before.
+            query = query_of(argv)
+            calls.append('pullRequest(' in query)
+            if 'pullRequest(' in query:
+                number = int(next(a for a in argv if a.startswith('number='))[len('number='):])
                 labels = [{'name': 'agent:needs-supervisor'}] if number == 250 else []
-                out = {'state': 'OPEN', 'labels': labels}
+                out = graphql_out(argv, view={'state': 'OPEN', 'labels': labels})
             else:  # a list: the first 200 open PRs, without #250
-                out = [{'number': n, 'labels': []} for n in range(1, 201)]
-            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+                out = graphql_out(argv, prs=[{'number': n, 'labels': []}
+                                             for n in range(1, 201)])
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
 
         self.keeper(GitHub('o/r', run=run)).run(gc_cfg(logs=True, worktrees=False))
         self.assertEqual(self.left(), ['20261101T101010-pr-250-fix-r1-claude.log',
                                        'timeout-pr-250-fix-r1.diff'])
-        self.assertEqual(sorted(calls), [['pr', 'view'], ['pr', 'view']])
+        self.assertEqual(calls, [True, True])
 
     def test_the_retention_is_off_by_default(self):
         self.write('20261101T101010-issue-7-implement-1-claude.log', 400)

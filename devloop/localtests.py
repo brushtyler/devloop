@@ -632,10 +632,18 @@ def extract_failed_step_log(log, job):
     the failed step(s) of ``job`` (``CI.job_details``), in order (#1109). Empty when ``job`` is
     not a completed failed job, has no failed step in its metadata, or none of its failed steps
     has lines in ``log``."""
+    return '\n'.join(line for _, line in failed_step_slices(log, job))
+
+
+def failed_step_slices(log, job):
+    """The lines of ``extract_failed_step_log``, in order, each as ``(step, line)``: the name of
+    the failed step it belongs to (the first, for a line two of them claim) and the line as
+    ``log`` has it. ``CI.failed_log`` (#1159) reads them to print each line after its job and
+    step, as `gh run view --log-failed` did."""
     if not log or not isinstance(job, dict):
-        return ''
+        return []
     if job.get('status') != 'completed' or job.get('conclusion') not in FAILED_CONCLUSIONS:
-        return ''
+        return []
     steps = [s for s in (job.get('steps') or ()) if isinstance(s, dict)]
     steps = [s for _, s in sorted(
         enumerate(steps),
@@ -644,21 +652,18 @@ def extract_failed_step_log(log, job):
     )]
     failed_indices = [i for i, s in enumerate(steps) if s.get('conclusion') in FAILED_CONCLUSIONS]
     if not failed_indices:
-        return ''
+        return []
     parsed = _parse_rest_log(log)
     has_ts = any(ts is not None for _, ts, _ in parsed)
-    chosen, seen = [], set()
+    chosen = {}
     for idx in failed_indices:
         if has_ts and _parse_ts(steps[idx].get('started_at')) is not None:
             indices = _step_window_indices(parsed, steps, idx)
         else:
             indices = _step_group_indices(parsed, steps, idx)
         for i in indices:
-            if i not in seen:
-                seen.add(i)
-                chosen.append(i)
-    chosen.sort()
-    return '\n'.join(parsed[i][0] for i in chosen)
+            chosen.setdefault(i, (steps[idx].get('name') or '').strip())
+    return [(chosen[i], parsed[i][0]) for i in sorted(chosen)]
 
 
 def rest_failed_step_lines(log, job, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CHARS):

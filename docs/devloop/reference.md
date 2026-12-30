@@ -1674,7 +1674,7 @@ The tick log says `not promoted: final CI final.yml dispatched on agent/issue-7 
 A CI failure normally becomes a round (`ci_failed`). A failure that does not depend on the PR,
 such as a flaky test already on `main`, would spend one for nothing. So at the **first** CI
 failure of a head the dispatcher first reads, in the log of each failed job on its own
-(`gh run view --job <id> --log-failed`, whole; the job is the one in the check's link), the test
+(`CI.failed_log` of the job, whole; the job is the one in the check's link), the test
 modules that failed: `scripts/run-tests.py` prints `FAILED MODULE <name>` for each of them and a
 final `FAILED (modules=N, worker problems=M)` (#200). Every failed job must say it: a run where
 the suite fails only in modules not pertinent to the PR and another job fails without naming any
@@ -1706,8 +1706,8 @@ the suite fails only in modules not pertinent to the PR and another job fails wi
   A new head starts again from its first failure.
 
 Every `gh` of the dispatcher runs with a temporary directory of its own,
-`<state_dir>/gh-tmp` (`TMPDIR`, created with mode `700`; #545): `gh run view --log-failed` keeps
-there the cache of the logs it downloads (`gh-cli-cache`), which in the system's `/tmp` may belong
+`<state_dir>/gh-tmp` (`TMPDIR`, created with mode `700`; #545): `gh` keeps there its cache
+(`gh-cli-cache`, where `gh run view --log-failed` kept the logs it downloaded before #1159), which in the system's `/tmp` may belong
 to another user, such as `root`, and not be writable by devloop's user.
 
 The rerun needs **`actions: write`** on the dispatcher's app. Its token is minted with only that
@@ -1759,9 +1759,11 @@ operator](guide.md#granting-a-review-round-on-an-escalation-to-the-operator)).
 
 A CI failure that becomes a round, or joins one, is a `ci` finding of the dispatcher, whose
 detail says why the CI failed (#873). For each failed GitHub Actions job of the head (the job is
-the one in the check's link) the dispatcher reads the log of its failed step (`gh run view --job
-<id> --log-failed`), whatever the project's `ci_log_format`. When that read fails or returns no
-lines for a job that `job_details` reports as completed and failed, the dispatcher falls back to
+the one in the check's link) the dispatcher reads the log of its failed step (`CI.failed_log`:
+since #1159 the job and its REST log with `gh api`, of which it keeps the failed steps, each line
+after its job and step as `gh run view --job <id> --log-failed` printed it), whatever the
+project's `ci_log_format`. When that read fails or returns no lines for a job that
+`job_details` reports as completed and failed, the dispatcher reads again
 the single-job REST log endpoint (`GET /repos/<repo>/actions/jobs/<id>/logs`, #1109), extracts
 the failed step(s) from the job's step metadata (by `started_at`/`completed_at` window with
 same-second boundary trimming—treating a window whose lines fall only in seconds shared with a
@@ -1807,9 +1809,10 @@ the colour codes:
   that character (as the marker serializes it) of every job fit, with hundreds of jobs or a
   budget cut by the rest of the record, are the last ones just named, in at most 1000
   characters and a quarter of the budget. The comment stays within the size GitHub accepts.
-- **Log not available (#1055, #1109).** GitHub gives the run archive that `gh run view --job
-  --log-failed` reads only once the whole run is complete (and even then it can return no lines):
-  for a completed failed job the dispatcher tries the single-job REST log endpoint first (#1109).
+- **Log not available (#1055, #1109).** The log of a failed job may not be readable yet, or have
+  no lines for its failed step (the run archive that `gh run view --job --log-failed` read before
+  #1159 came only once the whole run was complete): for a completed failed job the dispatcher
+  reads the single-job REST log endpoint again (#1109).
   When neither source yields lines for the failed step of every failed job, the finding never
   goes out without them: the
   `ci_failed` action ends without a finding, a round or a label changed, and the next tick reads
@@ -1846,7 +1849,8 @@ a **CI of the head** section that the dispatcher reads with its own identity (#3
   `completed_at` of the check run; `still running` for one in progress, `duration not known`
   for a commit status).
 - **The suite.** For each completed GitHub Actions job, the dispatcher reads the whole job log
-  (`gh run view --job <id> --log`; the job is the one in the check's link) and, when the job
+  (`CI.job_log`: its REST log, `GET /repos/<repo>/actions/jobs/<id>/logs`, since #1159; the job
+  is the one in the check's link) and, when the job
   runs `scripts/run-tests.py`, shows its final lines `Ran N tests in S (… modules, … split by
   class, … jobs)` and `Slowest: …`. A job without the first of these lines (unittest's own
   `Ran N tests in S` has no parentheses) shows only its outcome and duration. The dispatcher
@@ -1977,7 +1981,7 @@ stops as `blocked` and asks for a `/devloop fix` that cites its run or job. Of a
 (`https://github.com/<owner>/<repo>/actions/runs/<run>`) and jobs (`…/job/<job>`) of
 the project's `repo` that the requests cite, and adds to the prompt, after the requests, the
 section "Logs cited in the requests": for each run or job, the error lines of its failed jobs
-(`gh run view --log-failed`, the last 80 lines, the limit of the `ci` finding), in a fenced
+(`CI.failed_log`, the last 80 lines, the limit of the `ci` finding), in a fenced
 block that cannot carry a marker, or that its log could not be read. It reads at most 5 per fix
 (`MAX_CITED_LOGS`) and names the rest; a link of another repository is never read, and is named
 as ignored, in the prompt and in the run.log. The output of a fix has the field `title`, empty
@@ -3841,7 +3845,8 @@ object not found, a refusal of the plan and a timeout of the call are never repe
 neither is any write, those with an uncertain outcome (`GitHubUncertain`, reconciled by the
 outbox) and the others (a merge, a label, a workflow dispatched) alike. When the last attempt
 fails too, the error and the escalation are those of a single failed read, and the message
-says how many attempts were made. An actor
+says how many attempts were made; a refusal for a [limit of the GitHub
+API](#the-limit-of-the-github-api) is not a transient error, and is not repeated. An actor
 without an app uses the ambient `gh` login and its records must come from `trusted_users`, as
 before. With `publication_outbox` on (#385), `Identities.github` hands out each client with its
 `comment`, `edit_comment`, `submit_review` and `create_pr` through the
@@ -3904,6 +3909,62 @@ environment are kept. `PYTHONDONTWRITEBYTECODE=1` is always set, whatever the op
 the commits](#generated-files-in-the-commits)). This prevents accidental use of the operator's credentials, not
 deliberate access: code running as the same system user can still read files. The isolation
 comes from the [agent user](#agent-user), which cannot read the keys at all.
+
+### The limit of the GitHub API
+
+GitHub limits the calls of each installation of an app, and of a user's login (#1159,
+`devloop/apilimit.py`). devloop tells three refusals apart in what `gh` reports
+(`github.api_limit`):
+
+- the **primary** limit: GitHub's `API rate limit exceeded` (REST) or `already exceeded`
+  (GraphQL), its type `RATE_LIMITED`, or a 429 that names no other limit;
+- the **secondary** limit, when GitHub names it: `secondary rate limit`, or the older `abuse
+  detection mechanism`;
+- the refusal of a **permission**: a 403 that names no limit. It opens no wait, and fails as
+  before (`permission` in `devloop watch`, a failed tick in `devloop run`).
+
+A refusal for a limit opens an episode for the identity of the client (the slug of its app, or
+`gh-login` for the ambient login: each installation has its own limit), recorded in
+`<state_dir>/api-limit.json` under the lock `api-limit.lock`, as the quota is. Until the end of
+its wait no `gh` of that identity starts, in `devloop run`, in its reader of the events and in
+`devloop watch` of the project alike, reads and writes: a call that does not start fails at
+once, with nothing written (`GitHubRateLimited`, never an uncertain outcome), and a read whose
+caller goes on without it (a log of the CI) is missing as when GitHub cannot give it. The end of
+the wait:
+
+- is the one GitHub declares, never shortened: the `Retry-After` of the answer, or its
+  `X-RateLimit-Reset` when its `X-RateLimit-Remaining` is 0, or, for a primary limit without
+  them, the latest reset of the resources that `GET /rate_limit` reports exhausted (that read
+  counts in no limit). Each `gh api` of a client with the wait runs with `--include`: devloop
+  reads the headers of the answer that refused the call, and takes them out of the output
+  before its callers parse it. The porcelain commands of `gh` (`gh pr list`, `gh issue view`,
+  …) cannot print them, so devloop no longer uses them: the reads that were porcelain (the open
+  PRs and issues every round starts with, an issue with its comments, a PR, the labels) are
+  GraphQL or REST queries of `gh api` with the same fields, and the merge and the labels are
+  written with REST. `gh run view` cannot print them either, so the logs of GitHub Actions are
+  read with `gh api` too: the failed jobs (`GET .../actions/jobs/<id>`, or the jobs of the latest
+  attempt of the run) and the REST log of each (`GET .../actions/jobs/<id>/logs`), of which
+  devloop keeps the failed steps, each line after its job and step as `gh run view
+  --log-failed` printed it; the whole log of a job is its REST log;
+- without one, pauses of 60, 300 and then 1800 seconds, the 1800 again at each further refusal,
+  until a call succeeds.
+
+The first call after the wait tries again: a refusal extends the same episode (`extended`), a
+success ends it, and records when (`resumed_at`); the next refusal opens a new episode, from the
+first pause. A refusal that arrives while the wait runs (a call sent before it began) leaves the
+wait as it is, or makes it longer when GitHub declares a later end (`lengthened`), without
+reading `GET /rate_limit`. A read repeated after a transient error asks for the wait again
+after its pause: one opened meanwhile, by another client, stops it unsent. `run.log` (stderr
+for `devloop watch`) records the opening and each extension, with the call, the kind, the end and whether
+GitHub declared it, and the end of the episode, each once, by the client that made it; never the
+token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
+repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
+run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
+next round, without counting a failed round and without moving its state past the latest
+complete round ([guide](guide.md#continuous-loop)). The wait in `devloop watch` is always the one
+of the `state_dir` of the project, the same as the loop's: `--state` moves only its cursor, the
+state of its rounds. A file that cannot be read holds nothing; one that cannot
+be written is logged, and the refusal fails as a call without the wait.
 
 ### Clone and fetch of the managed repository
 

@@ -43,6 +43,7 @@ sign of life stop. At its start the producer goes on from the state the watcher 
 changed while the loop was stopped is an event too.
 """
 
+import math
 import os
 import re
 import secrets
@@ -52,7 +53,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .watch import ERROR_LINE, ERROR_ROUNDS, NOTHING_NEW, failure_class, load_state
+from .watch import ERROR_LINE, ERROR_ROUNDS, LIMITED, NOTHING_NEW, failure_class, load_state
 
 DIRECTORY = 'events'
 CURRENT = 'events.log'
@@ -295,7 +296,16 @@ class Producer:
                 return
             except Exception as exc:  # a read never ends the thread: the next one tries again
                 self.log(f'events: the read failed ({failure_class(exc)})')
-            self._closing.wait(self.interval)
+            self._closing.wait(self._pause())
+
+    def _pause(self):
+        """The seconds before the next read: ``interval``, or the wait of the limit of the
+        GitHub API that stopped the latest one when longer (#1159)."""
+        limited = getattr(self.watcher, 'limited', 0)
+        if limited:
+            self.watcher.limited = 0
+            return max(self.interval, math.ceil(limited))
+        return self.interval
 
     def _load(self):
         """The state the watcher saved before this start, once, before its first read: what
@@ -322,6 +332,10 @@ class Producer:
         lines = self.watcher.round(deliver=deliver)
         if undelivered:
             return None  # GitHub was read: no read failure, the same events at the next read
+        if lines is LIMITED:
+            # The limit of the GitHub API (#1159): no failed read, no sign of life; the next
+            # read after its wait (``_pause``), from the state of the latest complete one.
+            return None
         if lines is None:
             self._failures += 1
             if self._failures == ERROR_ROUNDS:

@@ -1,6 +1,7 @@
 """Re-run of a CI failure in test modules not pertinent to the PR, without a round (issue #200)."""
 
 import dataclasses
+import json
 import os
 import stat
 import sys
@@ -337,19 +338,38 @@ class AdapterTests(unittest.TestCase):
             gh.rerun_failed_jobs(RUN)
 
     def test_the_whole_failed_log(self):
-        gh = GitHub('o/r', run=lambda argv, **kw: SimpleNamespace(
-            returncode=0, stdout='\n'.join(f'line {i}' for i in range(200)), stderr=''))
+        job = {'id': 7, 'name': 'tests', 'status': 'completed', 'conclusion': 'failure',
+               'steps': [{'name': 'Run tests', 'number': 1, 'conclusion': 'failure'}]}
+        log = '##[group]Run tests\n' + '\n'.join(f'line {i}' for i in range(199))
+
+        def run(argv, **kw):
+            body = log if argv[-1].endswith('/logs') else json.dumps(job)
+            return SimpleNamespace(returncode=0, stdout=body, stderr='')
+        gh = GitHub('o/r', run=run)
         self.assertEqual(len(gh.failed_log(RUN).splitlines()), 80)
         self.assertEqual(len(gh.failed_log(RUN, max_lines=None).splitlines()), 200)
 
     def test_the_failed_log_of_one_job(self):
-        gh = self.make(0)
+        # #1159: with `gh api`, whose answers carry the wait of a limit of the GitHub API: the
+        # job, then the REST log of a failed one; the jobs of the run without a job.
+        job = {'id': 7, 'name': 'tests', 'status': 'completed', 'conclusion': 'failure',
+               'steps': []}
+        self.calls = []
+
+        def run(argv, **kw):
+            self.calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout='' if argv[-1].endswith('/logs')
+                                   else json.dumps(job), stderr='')
+        gh = GitHub('o/r', run=run)
         gh.failed_log(RUN, max_lines=None, job_id=7)
-        self.assertEqual(self.calls, [['gh', 'run', 'view', '--job', '7', '-R', 'o/r',
-                                       '--log-failed']])
+        self.assertEqual(self.calls, [['gh', 'api', 'repos/o/r/actions/jobs/7', '--jq',
+                                       '{id, name, status, conclusion, steps}'],
+                                      ['gh', 'api', 'repos/o/r/actions/jobs/7/logs']])
         gh.failed_log(RUN)
-        self.assertEqual(self.calls[-1], ['gh', 'run', 'view', str(RUN), '-R', 'o/r',
-                                          '--log-failed'])
+        self.assertEqual(self.calls[2], ['gh', 'api', '--paginate',
+                                         f'repos/o/r/actions/runs/{RUN}/jobs?per_page=100',
+                                         '--jq', '.jobs[] | {id, name, status, conclusion, '
+                                                 'steps}'])
 
     def test_a_failed_log_gh_cannot_read_raises_with_its_stderr(self):
         gh = self.make(1, 'failed to get run log: open /tmp/gh-cli-cache/run-log-42-1.zip: '
@@ -357,9 +377,11 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(LogUnreadable) as caught:
             gh.failed_log(RUN, job_id=1)
         self.assertEqual(str(caught.exception),
-                         'gh run view --job 1: failed to get run log: open '
+                         'gh api repos/o/r/actions/jobs/1: failed to get run log: open '
                          '/tmp/gh-cli-cache/run-log-42-1.zip: permission denied')
-        with self.assertRaisesRegex(LogUnreadable, r'^gh run view 42: exit 1$'):
+        with self.assertRaisesRegex(LogUnreadable,
+                                    r'^gh api repos/o/r/actions/runs/42/jobs\?per_page=100: '
+                                    r'exit 1$'):
             self.make(1).failed_log(RUN)
 
     def test_the_job_of_a_check_link(self):
@@ -409,7 +431,8 @@ class TmpDirTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, 'root writes in any directory')
     def test_the_shared_cache_of_another_user_makes_the_log_unreadable(self):
         with self.assertRaisesRegex(LogUnreadable, 'permission denied'):
-            GitHub('o/r').failed_log(RUN, job_id=1)
+            # #1159: the log of a job, as ``failed_log`` reads it, is ``job_rest_log``.
+            GitHub('o/r').job_rest_log(1)
 
     def test_the_failed_log_reads_with_the_tmp_dir_of_devloop(self):
         state = self.root / 'state'
@@ -418,7 +441,7 @@ class TmpDirTests(unittest.TestCase):
         for gh in (GitHub('o/r', tmp_dir=tmp_dir),
                    GitHub('o/r', token=lambda: 'tok', tmp_dir=tmp_dir)):
             with self.subTest(token=gh._token is not None):
-                self.assertEqual(gh.failed_log(RUN, job_id=1), 'the failed log')
+                self.assertEqual(gh.job_rest_log(1), 'the failed log\n')
                 self.assertEqual(stat.S_IMODE(tmp_dir.stat().st_mode), 0o700)
                 self.assertTrue((tmp_dir / 'gh-cli-cache' / 'run-log-42-1.zip').is_file())
         self.assertEqual(list((self.shared / 'gh-cli-cache').iterdir()), [])
@@ -427,7 +450,7 @@ class TmpDirTests(unittest.TestCase):
         tmp_dir = self.root / GH_TMP_DIR
         tmp_dir.mkdir(mode=0o755)
         tmp_dir.chmod(0o755)
-        GitHub('o/r', tmp_dir=tmp_dir).failed_log(RUN, job_id=1)
+        GitHub('o/r', tmp_dir=tmp_dir).job_rest_log(1)
         self.assertEqual(stat.S_IMODE(tmp_dir.stat().st_mode), 0o700)
 
     def test_a_tmp_dir_that_cannot_be_made_is_a_github_error(self):

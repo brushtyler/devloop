@@ -17,6 +17,7 @@ from devloop.github import GitHub
 from devloop.planning import MERGE_ONLY, Action, Snapshot, plan
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
+from helpers.github_graphql import graphql_out, query_of
 from test_devloop import (CFG, IMPL_NAME, REV, REV_NAME, SHA1, SHA2, FakeRunner, FakeWS,
                           SnapshotGH, finding, fixed, norm, pr, raw_review, receipt)
 from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
@@ -29,6 +30,10 @@ SUPERVISOR_LOGIN = 'agy-agent[bot]'
 STRICT = dataclasses.replace(CFG, merge=MergePolicy(mode='strict'))
 AUTO = dataclasses.replace(CFG, merge=MergePolicy(mode='auto'), supervisor=SUPERVISOR)
 MERGE = Action('merge', 100, 'merge mode strict')
+# The merge of PR 100 at SHA1 with REST (#1159), as `gh pr merge --merge --match-head-commit`
+# merged it: only `gh api` prints the headers of the answer.
+MERGE_ARGV = ['gh', 'api', '-X', 'PUT', 'repos/o/r/pulls/100/merge', '-f', 'merge_method=merge',
+              '-f', f'sha={SHA1}']
 
 
 def header(name=IMPL_NAME):
@@ -265,19 +270,23 @@ class AdapterTests(unittest.TestCase):
 
         def fake_run(argv, **kw):
             calls.append((argv, kw))
-            return SimpleNamespace(returncode=0, stdout='{"state": "OPEN"}', stderr='')
+            out = (graphql_out(argv, view={'state': 'OPEN', 'labels': [{'name': HOLD}]})
+                   if argv[1:3] == ['api', 'graphql'] else '{}')
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
 
         gh = GitHub('o/r', run=fake_run)
         gh.merge_pr(100, SHA1)
-        self.assertEqual(calls[0][0], ['gh', 'pr', 'merge', '100', '-R', 'o/r', '--merge',
-                                       '--match-head-commit', SHA1])
+        self.assertEqual(calls[0][0], MERGE_ARGV)
         # No token: the merge runs with the local gh login, and the branch is kept.
         self.assertNotIn('env', calls[0][1])
-        self.assertEqual(gh.pr_state(100), {'state': 'OPEN'})
+        self.assertEqual(gh.pr_state(100), {'state': 'OPEN', 'labels': [{'name': HOLD}]})
         argv = calls[1][0]
-        self.assertEqual(argv[:6], ['gh', 'pr', 'view', '100', '-R', 'o/r'])
-        self.assertEqual(argv[argv.index('--json') + 1],
-                         'state,headRefOid,mergeable,mergeStateStatus,labels,mergeCommit')
+        self.assertEqual(argv[1:3], ['api', 'graphql'])
+        self.assertIn('number=100', argv)
+        self.assertIn('pullRequest(number:$number){state headRefOid mergeable mergeStateStatus '
+                      'labels(first:100){nodes{id name description color}} mergeCommit{oid}}',
+                      query_of(argv))
+        self.assertIn('Accept: application/vnd.github.merge-info-preview+json', argv)
 
     def test_commands(self):
         self.assertEqual(merge_command('/devloop hold aspetto la #182'), ('hold', 'aspetto la #182'))
@@ -763,8 +772,7 @@ class MergerAppTests(unittest.TestCase):
         self.assertEqual(merger.asked, [])  # the token is asked for when the merge runs
         gh = self.merge_with(ids, MergerIdentities)
         (argv, env), = run.calls
-        self.assertEqual(argv, ['gh', 'pr', 'merge', '100', '-R', 'o/r', '--merge',
-                                '--match-head-commit', SHA1])
+        self.assertEqual(argv, MERGE_ARGV)
         self.assertEqual(env['GH_TOKEN'], 'merger-tok')
         # Only the permissions a merge needs, and no other app is asked for a token.
         self.assertEqual(merger.asked, [{'contents': 'write', 'pull_requests': 'write'}])
@@ -787,8 +795,7 @@ class MergerAppTests(unittest.TestCase):
         ids = apps.Identities('o/r', {'dispatcher': dispatcher}, run=run)
         gh = self.merge_with(ids, Identities)
         (argv, env), = run.calls
-        self.assertEqual(argv, ['gh', 'pr', 'merge', '100', '-R', 'o/r', '--merge',
-                                '--match-head-commit', SHA1])
+        self.assertEqual(argv, MERGE_ARGV)
         self.assertIsNone(env)  # no GH_TOKEN: the local gh login, as before #201
         self.assertEqual(dispatcher.asked, [])
         # The record is the one of #172, without merged_by.
@@ -815,7 +822,8 @@ class MergerAppTests(unittest.TestCase):
                     _, _, dispatcher = devloop_main.build(args)
                 dispatcher.merger.merge_pr(7, SHA1)
                 (argv, env), = run.calls
-                self.assertEqual(argv[:4], ['gh', 'pr', 'merge', '7'])
+                self.assertEqual(argv[:5], ['gh', 'api', '-X', 'PUT',
+                                            f'repos/{CFG.repo}/pulls/7/merge'])
                 if configured:
                     self.assertEqual(env['GH_TOKEN'], 'merger-tok')
                 else:

@@ -1,9 +1,11 @@
 """Thin wrapper over the `gh` CLI. All GitHub state devloop relies on goes through here.
 
-Checks, labels, comments and pull request creation use the REST API through `gh api`, which
-behaves the same across `gh` versions. Porcelain commands are used only for reads whose `--json`
-fields are long-standing (`issue list/view`, `pr list/view`); a field newer `gh` added (such as
-an issue's ``stateReason``) is read with REST instead.
+Every call goes to GitHub through `gh api`, REST or GraphQL, which behaves the same across `gh`
+versions and, alone among the commands of `gh`, prints the headers of the answers, where GitHub
+declares the wait of a limit of its API (#1159): the reads that were porcelain commands (`issue
+list/view`, `pr list/view`, `label list`) are GraphQL or REST queries that give the same fields,
+and the merge and the labels are written with REST. Only the logs of GitHub Actions are read
+with `gh run view`, which downloads and cuts them.
 
 ``GitHub`` is the concrete adapter of the ports of ``devloop.ports`` (``Tracker``,
 ``CodeReview`` and ``CI``); the dispatcher depends on the ports, not on this class.
@@ -20,6 +22,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
+from .apilimit import LENGTHENED
 from .ports import summarize_checks
 
 _RUN_ID = re.compile(r'/actions/runs/(\d+)')
@@ -60,6 +63,93 @@ _ISSUE_DEPENDENCIES = (
     'pageInfo{hasPreviousPage startCursor} nodes{__typename '
     '... on BlockedByAddedEvent{createdAt actor{__typename login} '
     'blockingIssue{number repository{nameWithOwner}}}}}}}}')
+# The reads that were porcelain commands of `gh` (`gh issue list/view`, `gh pr list/view`),
+# made with `gh api graphql` (#1159): only `gh api` prints the headers of the answers, where
+# GitHub declares the wait of a limit. ``_porcelain`` gives their nodes the form the porcelain
+# ``--json`` gave them: an author as ``_porcelain_author``, the labels as a list.
+_AUTHOR = 'author{__typename login ... on User{id name}}'
+_LABELS = 'labels(first:100){nodes{id name description color}}'
+_PAGE = 'pageInfo{hasNextPage endCursor}'
+_PR = f'number title body {_LABELS} headRefName headRefOid {_AUTHOR} isCrossRepository'
+# The fields of a comment of `gh issue view --json comments`; its author a bare login, as there.
+_ISSUE_COMMENT = ('id author{login} authorAssociation body createdAt includesCreatedEdit '
+                  'isMinimized minimizedReason url viewerDidAuthor')
+# GraphQL gives ``mergeStateStatus`` with this preview, as `gh` asks for it.
+_MERGE_INFO = ('-H', 'Accept: application/vnd.github.merge-info-preview+json')
+
+
+def _pr_list_query(states, fields, head=False):
+    """The query of the PRs of the repository in ``states`` (GraphQL, comma separated), newest
+    first as `gh pr list` lists them, with ``_PR`` and ``fields``; only those whose head is
+    ``$head`` with ``head``."""
+    branch = ',$head:String!' if head else ''
+    return ('query($owner:String!,$name:String!,$first:Int!,$after:String' + branch + '){'
+            'repository(owner:$owner,name:$name){'
+            f'pullRequests(states:[{states}],{"headRefName:$head," if head else ""}'
+            'first:$first,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){'
+            f'{_PAGE} nodes{{{_PR} {fields}}}}}}}}}')
+
+
+def _issue_list_query(label=False):
+    """The query of the open issues, newest first as `gh issue list` lists them, with
+    ``$label`` only with ``label``."""
+    labels = ',$label:String!' if label else ''
+    return ('query($owner:String!,$name:String!,$first:Int!,$after:String' + labels + '){'
+            'repository(owner:$owner,name:$name){'
+            f'issues(states:[OPEN],{"labels:[$label]," if label else ""}'
+            'first:$first,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){'
+            f'{_PAGE} nodes{{number title {_AUTHOR} {_LABELS}}}}}}}}}')
+
+
+# An issue or a PR, as `gh issue view` reads either, with its comments one page at a time. Its
+# ``state`` under an alias of its own for each kind: ``IssueState`` and ``PullRequestState`` are
+# two types, which GraphQL does not merge under one name, even in fragments that exclude each
+# other; ``issue`` gives it back as ``state``.
+_ISSUE_STATES = (('Issue', 'issueState'), ('PullRequest', 'prState'))
+_COMMENTS = f'comments(first:100,after:$after){{{_PAGE} nodes{{{_ISSUE_COMMENT}}}}}'
+_ISSUE_VIEW = ('query($owner:String!,$name:String!,$number:Int!,$after:String){'
+               'repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){'
+               + ''.join(f'... on {kind}{{number title body {alias}:state {_LABELS} '
+                         f'{_COMMENTS}}} '
+                         for kind, alias in _ISSUE_STATES) + '}}}')
+
+
+def _pr_view_query(fields):
+    """The query of a PR, as `gh pr view` reads it, with ``fields``."""
+    return ('query($owner:String!,$name:String!,$number:Int!){'
+            f'repository(owner:$owner,name:$name){{pullRequest(number:$number){{{fields}}}}}}}')
+
+
+# The PRs a search finds, as `gh pr list --search` does.
+_PR_SEARCH = ('query($q:String!,$first:Int!,$after:String){'
+              'search(query:$q,type:ISSUE,first:$first,after:$after){'
+              f'{_PAGE} nodes{{... on PullRequest{{number body {_AUTHOR} createdAt mergedAt}}}}'
+              '}}')
+
+
+def _porcelain_author(actor):
+    """A GraphQL ``actor`` as `gh`'s porcelain ``--json`` reports an author (#1159): a user with
+    its ``id`` and ``name``, any other actor (an app) as ``app/<slug>`` with ``is_bot``, which
+    ``author_login`` reads as ``<slug>[bot]``; None for an author that no longer exists."""
+    if not isinstance(actor, dict):
+        return None
+    if actor.get('__typename') == 'User':
+        return {'id': actor.get('id'), 'is_bot': False, 'login': actor.get('login'),
+                'name': actor.get('name')}
+    return {'is_bot': True, 'login': f'app/{actor.get("login")}'}
+
+
+def _porcelain(node):
+    """A node of the GraphQL reads that replace the porcelain ones (#1159) in the form of their
+    ``--json``: its ``author`` as ``_porcelain_author``, its ``labels`` as a list."""
+    out = dict(node)
+    if 'author' in out:
+        out['author'] = _porcelain_author(out['author'])
+    if 'labels' in out:
+        out['labels'] = [label for label in ((out['labels'] or {}).get('nodes') or ()) if label]
+    return out
+
+
 FAILED_CONCLUSIONS = frozenset({'failure', 'timed_out', 'cancelled', 'action_required',
                                 'startup_failure', 'stale'})
 _FAILED_CONCLUSIONS = FAILED_CONCLUSIONS
@@ -69,7 +159,8 @@ _FAILED_STATUSES = {'failure', 'error'}
 ARTIFACT_QUOTA = 'Failed to CreateArtifact: Artifact storage quota has been hit'
 _ERROR_ANNOTATION = '##[error]'
 # What `gh` reports for an issue or PR that does not exist (deleted, transferred): GraphQL for
-# `gh pr view` and `gh issue view`, the HTTP status for `gh api`.
+# the queries of a PR and of an issue (``pullRequest``, ``issueOrPullRequest``), as for `gh pr
+# view` and `gh issue view` before them (#1159), the HTTP status for a REST call.
 _NOT_FOUND = re.compile(r'Could not resolve to an? (?:PullRequest|issue)\b|\(HTTP (?:404|410)\)')
 # A failed write whose outcome is unknown (#364): GitHub answered 5xx, or the connection failed
 # without proof that the request was never sent. An answer 4xx, and a failure before the
@@ -96,6 +187,30 @@ _PLAN = re.compile(r'Upgrade to GitHub Pro or make this repository public to ena
 _TRANSIENT = re.compile(r'No server is currently available to service your request'
                         r'|\bconnection refused\b|\bconnection reset\b|\bunexpected EOF\b'
                         r'|\bbroken pipe\b', re.IGNORECASE)
+# The limits of the GitHub API (#1159, ``api_limit``), in `gh`'s stderr:
+# the secondary one by its name (or the older "abuse detection"), the primary one by GitHub's
+# "API rate limit exceeded" (REST) or "already exceeded" (GraphQL), or its type ``RATE_LIMITED``,
+# or a 429 without a message. A 403 that names no limit is a refusal of a permission: no limit.
+_SECONDARY_LIMIT = re.compile(r'\bsecondary rate limit|\babuse detection mechanism', re.I)
+_PRIMARY_LIMIT = re.compile(r'\bAPI rate limit (?:already )?exceeded\b|\bRATE_LIMITED\b'
+                            r'|\bHTTP 429\b', re.I)
+# The wait an answer declares (#1159), in its headers: seconds, or the epoch of the reset once
+# no call is left.
+_RETRY_AFTER = re.compile(r'^\s*retry-after:\s*(\d+)\s*$', re.I | re.M)
+_RATE_RESET = re.compile(r'^\s*x-ratelimit-reset:\s*(\d+)\s*$', re.I | re.M)
+_RATE_REMAINING = re.compile(r'^\s*x-ratelimit-remaining:\s*(\d+)\s*$', re.I | re.M)
+# The headers of an answer as `gh api --include` prints them before its body (#1159), for each
+# page of a paginated read: the status line, then a ``Name: value`` line for each header, then
+# an empty line. ``_HEADERS_AT`` finds the first, at the start of the output; ``_PAGE_HEADERS``
+# those of the next pages, at the start of a line.
+_HEADER_BLOCK = (r'HTTP/\d+(?:\.\d+)? \d{3}[^\r\n]*\r?\n'
+                 r"(?:[!#$%&'*+\-.^_`|~0-9A-Za-z]+:[^\r\n]*\r?\n)*\r?\n")
+_HEADERS_AT = re.compile(_HEADER_BLOCK)
+_PAGE_HEADERS = re.compile(r'(?m)^' + _HEADER_BLOCK)
+_HEADERS_AT_BYTES = re.compile(_HEADER_BLOCK.encode())
+# The fields of a GitHub Actions job that ``CI.failed_log`` reads to keep its failed steps
+# (#1159, ``localtests.failed_step_slices``).
+_LOG_JOB = '{id, name, status, conclusion, steps}'
 # The porcelain commands of `gh` that only read (#1081): any other one may write.
 _PORCELAIN_READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'list'), ('pr', 'view'),
                     ('label', 'list'), ('run', 'view')}
@@ -138,6 +253,89 @@ class GitHubUncertain(GitHubError):
     have taken effect: ``ports.reconcile_comment`` tells whether a comment did, the outbox of
     the publications (``outbox.Outbox``) whether any of them did. Being a ``GitHubError``, it is
     handled as a failed write wherever nothing reconciles it."""
+
+
+class GitHubRateLimited(GitHubError):
+    """A call refused by a limit of the GitHub API (#1159, ``api_limit``), or not sent because
+    the wait of that limit (``apilimit.Limits``) still runs for the identity of the client:
+    nothing was written. ``kind`` is ``primary`` or ``secondary``, ``left`` the seconds of the
+    wait still to go when it was raised. Never a refusal of a permission."""
+
+    def __init__(self, message, kind=None, left=0):
+        super().__init__(message)
+        self.kind = kind
+        self.left = left
+
+
+def rate_limited(exc):
+    """The ``GitHubRateLimited`` of ``exc`` or of the errors it was raised from, or None: a tick
+    that failed for a limit of the GitHub API (#1159), whatever error the dispatcher made of
+    it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GitHubRateLimited):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def api_limit(text):
+    """The limit of the GitHub API that refused a call whose `gh` reported ``text`` on stderr
+    (#1159): ``secondary``, ``primary`` or None, a refusal of a permission (a 403 that names no
+    limit) included."""
+    if _SECONDARY_LIMIT.search(text):
+        return 'secondary'
+    if _PRIMARY_LIMIT.search(text):
+        return 'primary'
+    return None
+
+
+def declared_wait(headers, now):
+    """The end of the wait an answer of GitHub declares in its ``headers`` (#1159), an epoch,
+    or None: its ``Retry-After`` seconds from ``now``, else its ``X-RateLimit-Reset`` when its
+    ``X-RateLimit-Remaining`` is 0, as GitHub documents them. Every answer carries the reset of
+    the hour: with calls still left it declares no wait (a secondary limit without
+    ``Retry-After``)."""
+    retry = _RETRY_AFTER.search(headers)
+    if retry:
+        return now + int(retry.group(1))
+    remaining, reset = _RATE_REMAINING.search(headers), _RATE_RESET.search(headers)
+    if remaining and reset and int(remaining.group(1)) == 0:
+        return float(reset.group(1))
+    return None
+
+
+def split_headers(out, paginated=False):
+    """``(body, headers)`` of the stdout ``out`` of a `gh api --include` (#1159): the output
+    without the headers `gh` printed before each answer, as the callers parse it, and the
+    headers of the last answer, the one that failed when the call failed ('' without any: `gh`
+    got no answer). ``out`` may be bytes (``binary``): its headers are decoded. The headers of
+    the first answer are looked for only at the start of the output; those of the next pages
+    of a ``paginated`` read at the start of a line, where its pages (the JSON lines of its
+    ``--jq``) never put an ``HTTP/`` line."""
+    if isinstance(out, bytes):
+        found = _HEADERS_AT_BYTES.match(out)
+        if not found:
+            return out, ''
+        return out[found.end():], found.group(0).decode('utf-8', 'replace')
+    found = _HEADERS_AT.match(out or '')
+    if not found:
+        return out, ''
+    if not paginated:
+        return out[found.end():], found.group(0)
+    blocks = [m.group(0) for m in _PAGE_HEADERS.finditer(out)]
+    return _PAGE_HEADERS.sub('', out), blocks[-1]
+
+
+def exhausted_reset(rate_limit):
+    """The latest reset among the resources ``GET /rate_limit`` reports exhausted (#1159), an
+    epoch, or None."""
+    resources = rate_limit.get('resources') if isinstance(rate_limit, dict) else None
+    resets = [r['reset'] for r in (resources.values() if isinstance(resources, dict) else ())
+              if isinstance(r, dict) and r.get('remaining') == 0
+              and isinstance(r.get('reset'), (int, float)) and not isinstance(r['reset'], bool)]
+    return float(max(resets)) if resets else None
 
 
 class LogUnreadable(GitHubError):
@@ -261,8 +459,12 @@ class GitHub:
     READ_RETRY_PAUSES = (5, 15)
 
     def __init__(self, repo, run=subprocess.run, token=None, time_left=None, tmp_dir=None,
-                 log=None, sleep=time.sleep):
+                 log=None, sleep=time.sleep, limit=None):
         self.repo = repo
+        # The wait on the limit of the GitHub API of the identity of this client
+        # (``apilimit.Limit``, #1159), shared by the processes of the project, or None: then a
+        # refusal for a limit is a failed call as any other.
+        self.limit = limit
         self._run = run
         self._token = token
         # Where the repetitions of the reads are recorded (#1081): devloop's log (``run.log``),
@@ -315,7 +517,19 @@ class GitHub:
         longer than the pause; ``log`` records each repetition. Once they are over the failure
         is the one of a single attempt, with the number of attempts made: in the error raised,
         a repetition's timeout included, and in ``done.attempts`` for the callers that build
-        their own (``check=False``)."""
+        their own (``check=False``).
+
+        With ``limit`` (#1159), no call starts while the wait of a limit of the GitHub API runs
+        for the identity of the client: its result is a failure that names the wait, never sent
+        (``GitHubRateLimited`` with ``check``). A call refused for a limit (``api_limit``)
+        opens or extends that wait, with the end GitHub declares when there is one, and raises
+        ``GitHubRateLimited`` with ``check``; the first call that succeeds after the wait ends
+        the episode. Each opening, extension and end is logged once, by the client that made
+        it. The wait is asked again before each repetition of a read: one opened during its
+        pause, by another client, stops it unsent."""
+        hold = self.limit.held() if self.limit is not None else None
+        if hold is not None:
+            return self._not_sent(args, hold, check, write, binary)
         reads = not write and _read_only(args)
         attempt = 1
         while True:
@@ -347,15 +561,89 @@ class GitHub:
                      f'({reason}); attempt {attempt + 1} in {pause}s')
             self._sleep(pause)
             attempt += 1
+            hold = self.limit.held() if self.limit is not None else None
+            if hold is not None:
+                return self._not_sent(args, hold, check, write, binary, attempts=attempt - 1)
         if attempt > 1:
             # For the callers that build their own error (``check=False``, ``failed_log``).
             done.attempts = attempt
+        if self.limit is not None:
+            self._limited(args, done)
         if check and done.returncode != 0:
             self._failed(args, done, write, attempts=attempt)
         return done
 
+    def _not_sent(self, args, hold, check, write, binary, attempts=1):
+        """The result of the call with ``args`` not sent because the wait ``hold`` of
+        ``limit`` runs (#1159): a failure that names it, after the ``attempts`` already made
+        (more than one: a read repeated after a transient error), raised with ``check``."""
+        done = subprocess.CompletedProcess(
+            ['gh', *args], 1, b'' if binary else '',
+            f'devloop: not sent: {hold.describe()} ({int(math.ceil(hold.left))}s left)')
+        done.limited, done.sent = hold, False
+        if attempts > 1:
+            done.attempts = attempts
+        if check:
+            self._failed(args, done, write, attempts=attempts)
+        return done
+
+    def _limited(self, args, done):
+        """The wait of ``limit`` after the call with ``args`` ended with ``done`` (#1159): ended
+        by a success, opened or extended by a refusal for a limit of the GitHub API, which
+        ``done.limited`` then names. A file of the waits that cannot be written is logged: the
+        call ends as without ``limit``."""
+        call = _without_host_details(' '.join(args[:3]))
+        try:
+            self._record_limit(call, done)
+        except OSError as exc:
+            self.log(f'gh {call}: the wait on the limit of the GitHub API could not be recorded '
+                     f'({type(exc).__name__})')
+
+    def _record_limit(self, call, done):
+        if done.returncode == 0:
+            ended = self.limit.resume()
+            if ended is not None:
+                self.log(f'gh {call}: calls resumed after {ended.describe()}')
+            return
+        # Only stderr, where `gh` writes GitHub's message: the stdout of a paginated read that
+        # failed holds the pages already read, whose texts may name a limit.
+        kind = api_limit(done.stderr or '')
+        if kind is None:
+            return
+        # Another client may have opened the wait meanwhile: the same episode, which the end
+        # this answer declares makes longer when later (``Limits.hit``), with no other call.
+        held = self.limit.held()
+        headers = getattr(done, 'headers', '')
+        declared = declared_wait(headers, self.limit.now())
+        if declared is None and held is None and kind == 'primary':
+            declared = self._exhausted_reset()
+        hold, change = self.limit.hit(kind, declared)
+        if change is None and held is not None and hold.until > held.until:
+            change = LENGTHENED
+        done.limited = hold
+        if change is not None:
+            self.log(f'gh {call}: refused by the {kind} limit of the GitHub API; no call of '
+                     f'{self.limit.key} until the end of the wait, {change}: {hold.describe()}')
+
+    def _exhausted_reset(self):
+        """The end of the wait of a primary limit whose answer declared none (#1159): the
+        reset of the resources exhausted, read from ``GET /rate_limit``, which counts in no
+        limit, or None; a failed read of it declares nothing."""
+        try:
+            done = self._attempt(('api', 'rate_limit'), None, False, False)
+            if done.returncode != 0:
+                return None
+            return exhausted_reset(json.loads(done.stdout or 'null'))
+        except (GitHubError, ValueError):
+            return None
+
     def _attempt(self, args, stdin, write, binary):
-        """One run of the `gh` of ``_gh``, its result whatever its exit code."""
+        """One run of the `gh` of ``_gh``, its result whatever its exit code. With ``limit``
+        (#1159) a `gh api` runs with ``--include``: its stdout loses the headers of the
+        answers (``split_headers``), and ``headers`` holds those of the last one, where GitHub
+        declares the wait of a limit. Every read and write of the client is a `gh api`, the
+        logs of GitHub Actions included (``failed_log``, ``job_log``): any other `gh` cannot
+        print them ('')."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -372,6 +660,10 @@ class GitHub:
         if left is not None:
             timeout = min(timeout, left)
         command = ['gh', *args]
+        included = self.limit is not None and bool(args) and args[0] == 'api'
+        if included:
+            # Last, so that the command reads as without it.
+            command.append('--include')
         if held:
             command = ['timeout', '-k', str(self.KILL_AFTER), str(max(1, math.ceil(timeout))),
                        *command]
@@ -390,6 +682,8 @@ class GitHub:
                                   f'{max(1, math.ceil(timeout))}s (exit {done.returncode})')
         if binary and isinstance(done.stderr, bytes):
             done.stderr = done.stderr.decode('utf-8', 'replace')
+        if included:
+            done.stdout, done.headers = split_headers(done.stdout, '--paginate' in args)
         return done
 
     @staticmethod
@@ -397,15 +691,22 @@ class GitHub:
         """Raise the error of the `gh` with ``args`` that failed with ``done``, at the last of
         ``attempts`` (#1081: named when more than one)."""
         stderr = done.stderr or ''
+        message = f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{_attempts(attempts)}'
+        # A limit of the GitHub API (#1159): a call never sent, or a refusal, certain unless a
+        # write's answer leaves its outcome unknown as before.
+        hold = getattr(done, 'limited', None)
         if _NOT_FOUND.search(stderr):
             error = GitHubNotFound
+        elif hold is not None and not (write and getattr(done, 'sent', True)
+                                       and _uncertain(stderr)):
+            raise GitHubRateLimited(message, hold.kind, hold.left)
         elif write and _uncertain(stderr):
             error = GitHubUncertain
         elif _FORBIDDEN.search(stderr) and _PLAN.search(stderr):
             error = GitHubPlanUnavailable
         else:
             error = GitHubError
-        raise error(f'gh {" ".join(args[:3])}: {stderr.strip()[:500]}{_attempts(attempts)}')
+        raise error(message)
 
     def _tmp(self, args):
         """``tmp_dir``, created if missing, with mode 700 (#545)."""
@@ -430,21 +731,74 @@ class GitHub:
     def _json_lines(self, *args):
         return [json.loads(line) for line in self._gh(*args).stdout.splitlines() if line.strip()]
 
+    def _graphql(self, query, variables=(), repo=True, headers=()):
+        """The ``data`` of the GraphQL ``query`` read with `gh api graphql` (#1159), with the
+        ``variables`` (``(name, value)``: an int as a number, anything else as a string),
+        ``$owner`` and ``$name`` of the repository with ``repo``, and the extra ``headers`` of
+        `gh api` (``-H``)."""
+        args = ['api', 'graphql', '-f', f'query={query}']
+        if repo:
+            owner, name = self.repo.split('/', 1)
+            variables = (('owner', owner), ('name', name), *variables)
+        for key, value in variables:
+            args += ['-F' if isinstance(value, int) else '-f', f'{key}={value}']
+        args += headers
+        return (self._json(*args) or {}).get('data') or {}
+
+    def _graphql_nodes(self, query, path, limit, variables=(), repo=True, headers=()):
+        """The nodes of the connection at ``path`` (its keys from ``data``) of the GraphQL
+        ``query``, read a page of at most 100 at a time from ``$after`` (``$first``), up to
+        ``limit``, as the porcelain read it replaces gave them (``_porcelain``, #1159)."""
+        nodes, after = [], None
+        for _ in range(_HISTORY_PAGES):
+            page = (*variables, ('first', min(100, limit - len(nodes))),
+                    *((('after', after),) if after else ()))
+            connection = self._graphql(query, page, repo=repo, headers=headers)
+            for key in path:
+                connection = (connection or {}).get(key)
+            connection = connection or {}
+            nodes.extend(_porcelain(node) for node in connection.get('nodes') or () if node)
+            info = connection.get('pageInfo') or {}
+            after = info.get('endCursor')
+            if len(nodes) >= limit or info.get('hasNextPage') is not True or not after:
+                break
+        return nodes[:limit]
+
     # Reads ---------------------------------------------------------------
     def issues_with_label(self, label):
-        return self._json('issue', 'list', '-R', self.repo, '--state', 'open', '--label', label,
-                          '--limit', '200', '--json', 'number,title,labels,author')
+        """The open issues with ``label``, newest first, up to 200, as ``gh issue list``
+        reported them: ``{number, title, labels, author}``. Read with `gh api graphql`, as every
+        read that was a porcelain command (#1159), whose answers carry their headers."""
+        return self._graphql_nodes(_issue_list_query(label=True), ('repository', 'issues'),
+                                   200, (('label', label),))
 
     def issue(self, number):
-        return self._json('issue', 'view', str(number), '-R', self.repo,
-                          '--json', 'number,title,body,labels,comments,state')
+        """Issue or PR ``number`` as ``gh issue view`` reported it: ``{number, title, body,
+        labels, comments, state}``, every comment as there, its author a bare login. Raises
+        ``GitHubNotFound`` when it does not exist."""
+        issue, comments, after = None, [], None
+        for _ in range(_HISTORY_PAGES):
+            page = (('number', int(number)), *((('after', after),) if after else ()))
+            read = (self._graphql(_ISSUE_VIEW, page).get('repository') or {}).get(
+                'issueOrPullRequest') or {}
+            issue = issue or read
+            listed = read.get('comments') or {}
+            comments.extend(c for c in listed.get('nodes') or () if c)
+            info = listed.get('pageInfo') or {}
+            after = info.get('endCursor')
+            if info.get('hasNextPage') is not True or not after:
+                break
+        issue = dict(issue)
+        for _, alias in _ISSUE_STATES:  # the fragment of its kind holds it
+            if alias in issue:
+                issue['state'] = issue.pop(alias)
+        return dict(_porcelain(issue), comments=comments)
 
     def open_issues(self, limit=300):
         """Every open issue (pull requests excluded), up to ``limit``, as ``gh issue list``
-        reports it: ``{number, title, author, labels}``, with the author as ``author_login``
+        reported it: ``{number, title, author, labels}``, with the author as ``author_login``
         reads it."""
-        return self._json('issue', 'list', '-R', self.repo, '--state', 'open', '--limit',
-                          str(limit), '--json', 'number,title,author,labels')
+        return self._graphql_nodes(_issue_list_query(), ('repository', 'issues'), limit)
 
     def open_issue_numbers(self):
         """The numbers of every open issue, pull requests excluded, read with REST page by page
@@ -527,8 +881,8 @@ class GitHub:
     def search_prs(self, query):
         """The PRs, in any state, that the GitHub search ``query`` finds (#256), as ``{number,
         body, author, createdAt, mergedAt}``, with the author as ``author_login`` reads it."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'all', '--search', query,
-                         '--limit', '500', '--json', 'number,body,author,createdAt,mergedAt')
+        prs = self._graphql_nodes(_PR_SEARCH, ('search',), 500,
+                                  (('q', f'{query} repo:{self.repo} is:pr'),), repo=False)
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def edit_issue_body(self, number, body):
@@ -738,18 +1092,18 @@ class GitHub:
         return logins[-1] if logins else None
 
     def open_prs(self):
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'open', '--limit', '200',
-                         '--json', 'number,title,body,labels,headRefName,headRefOid,author,'
-                                   'isCrossRepository,mergeable,mergeStateStatus')
+        """The open PRs, newest first, up to 200: ``{number, title, body, labels, headRefName,
+        headRefOid, author, isCrossRepository, mergeable, mergeStateStatus}``, the author in REST
+        form. Read with `gh api graphql` (#1159), as `gh pr list` read them."""
+        prs = self._graphql_nodes(_pr_list_query('OPEN', 'mergeable mergeStateStatus'),
+                                  ('repository', 'pullRequests'), 200, headers=_MERGE_INFO)
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def merged_prs(self, branch):
         """The merged PRs whose head branch is ``branch``, newest first, with the fields of
         :meth:`open_prs` (the mergeability ones aside) and ``mergeCommit`` (#228)."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'merged', '--head', branch,
-                         '--limit', '20', '--json', 'number,title,body,labels,headRefName,'
-                                                    'headRefOid,author,isCrossRepository,'
-                                                    'mergeCommit')
+        prs = self._graphql_nodes(_pr_list_query('MERGED', 'mergeCommit{oid}', head=True),
+                                  ('repository', 'pullRequests'), 20, (('head', branch),))
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def commit_prs(self, sha):
@@ -764,10 +1118,9 @@ class GitHub:
     def branch_prs(self, branch):
         """The PRs whose head branch is ``branch``, in any state, newest first, with the fields
         of :meth:`open_prs` (the mergeability ones aside), ``state`` and ``createdAt`` (#384)."""
-        prs = self._json('pr', 'list', '-R', self.repo, '--state', 'all', '--head', branch,
-                         '--limit', '20', '--json', 'number,title,body,labels,headRefName,'
-                                                    'headRefOid,author,isCrossRepository,'
-                                                    'state,createdAt')
+        prs = self._graphql_nodes(_pr_list_query('OPEN,CLOSED,MERGED', 'state createdAt',
+                                                 head=True),
+                                  ('repository', 'pullRequests'), 20, (('head', branch),))
         return [dict(raw, author={'login': author_login(raw.get('author'))}) for raw in prs]
 
     def find_pr(self, number):
@@ -779,10 +1132,15 @@ class GitHub:
                           '--jq', '{pull_request: (.pull_request != null)}') or {}
         if not kind.get('pull_request'):
             return None
-        raw = self._json('pr', 'view', str(int(number)), '-R', self.repo, '--json',
-                         'number,title,body,labels,headRefName,headRefOid,author,'
-                         'isCrossRepository,state,mergeCommit')
+        raw = self._pr_view(number, f'{_PR} state mergeCommit{{oid}}')
         return dict(raw, author={'login': author_login(raw.get('author'))})
+
+    def _pr_view(self, number, fields):
+        """PR ``number`` with the GraphQL ``fields``, as `gh pr view --json` gave them
+        (``_porcelain``, #1159). Raises ``GitHubNotFound`` when it does not exist."""
+        data = self._graphql(_pr_view_query(fields), (('number', int(number)),),
+                             headers=_MERGE_INFO if 'mergeStateStatus' in fields else ())
+        return _porcelain((data.get('repository') or {}).get('pullRequest') or {})
 
     def merge_state(self, pr):
         """``clean``, ``conflict`` or ``unknown`` for ``pr`` as :meth:`open_prs` returns it."""
@@ -815,8 +1173,8 @@ class GitHub:
     def pr_state(self, number):
         """The PR as a merge needs it, read fresh: ``{state, headRefOid, mergeable,
         mergeStateStatus, labels, mergeCommit}`` (``mergeCommit``: ``{oid}`` once merged)."""
-        return self._json('pr', 'view', str(number), '-R', self.repo, '--json',
-                          'state,headRefOid,mergeable,mergeStateStatus,labels,mergeCommit')
+        return self._pr_view(number, f'state headRefOid mergeable mergeStateStatus {_LABELS} '
+                                     'mergeCommit{oid}')
 
     def checks(self, sha):
         """``(state, failed_names, failed_run_ids)`` for commit ``sha``.
@@ -876,20 +1234,48 @@ class GitHub:
     def failed_log(self, run_id, max_lines=80, job_id=None):
         """The last ``max_lines`` of the failed steps of run ``run_id`` (all of them with None),
         or only of its job ``job_id`` when given (#200). When `gh` cannot read the log it raises
-        ``LogUnreadable``, with its stderr (#545)."""
-        target = ('--job', str(int(job_id))) if job_id is not None else (str(run_id),)
-        done = self._gh('run', 'view', *target, '-R', self.repo, '--log-failed', check=False)
-        if done.returncode != 0:
-            raise _log_unreadable(f'gh run view {" ".join(target)}', done)
-        lines = done.stdout.splitlines()
+        ``LogUnreadable``, with its stderr (#545).
+
+        Each line as `gh run view --log-failed` printed it, after the name of its job and of
+        its step, with a tab. Read with `gh api` (#1159), whose answers carry the wait of a
+        limit of the GitHub API: the failed jobs (the job, or the jobs of the latest attempt of
+        the run), then the REST log of each (``job_rest_log``), of which ``failed_step_slices``
+        keeps the failed steps."""
+        from .localtests import failed_step_slices  # localtests imports this module
+        if job_id is not None:
+            endpoint = f'repos/{self.repo}/actions/jobs/{int(job_id)}'
+            jobs = [json.loads(self._log_read(endpoint, _LOG_JOB) or 'null')]
+        else:
+            endpoint = f'repos/{self.repo}/actions/runs/{int(run_id)}/jobs?per_page=100'
+            jobs = [json.loads(line) for line in self._log_read(
+                endpoint, f'.jobs[] | {_LOG_JOB}', paginate=True).splitlines() if line.strip()]
+        lines = []
+        for job in jobs:
+            if (not isinstance(job, dict) or job.get('status') != 'completed'
+                    or job.get('conclusion') not in FAILED_CONCLUSIONS):
+                continue
+            name = job.get('name') or ''
+            lines.extend(f'{name}\t{step}\t{line}'
+                         for step, line in failed_step_slices(self.job_rest_log(job['id']), job))
         return '\n'.join(lines if max_lines is None else lines[-max_lines:])
+
+    def _log_read(self, endpoint, jq, paginate=False):
+        """The stdout of the `gh api` GET of ``endpoint`` with the filter ``jq``, for a log of
+        GitHub Actions; ``LogUnreadable`` with its stderr when `gh` cannot read it (#545)."""
+        done = self._gh('api', *(('--paginate',) if paginate else ()), endpoint, '--jq', jq,
+                        check=False)
+        if done.returncode != 0:
+            raise _log_unreadable(f'gh api {endpoint}', done)
+        return done.stdout
 
     def job_log(self, job_id):
         """The whole log of GitHub Actions job ``job_id`` (#300), or None when `gh` cannot read
-        it (expired, deleted, not yet available)."""
-        done = self._gh('run', 'view', '--job', str(int(job_id)), '-R', self.repo, '--log',
-                        check=False)
-        return done.stdout if done.returncode == 0 else None
+        it (expired, deleted, not yet available). The REST log (``job_rest_log``), read with
+        `gh api` (#1159), whose answers carry the wait of a limit of the GitHub API."""
+        try:
+            return self.job_rest_log(job_id)
+        except LogUnreadable:
+            return None
 
     def job_rest_log(self, job_id):
         """The plain-text log of GitHub Actions job ``job_id`` from the REST endpoint
@@ -1102,24 +1488,40 @@ class GitHub:
 
     def merge_pr(self, number, head):
         """Merge PR ``number`` with a merge commit, only if its head is still ``head``. The
-        branch is kept."""
-        self._gh('pr', 'merge', str(number), '-R', self.repo, '--merge',
-                 '--match-head-commit', head)
+        branch is kept. With REST, as every write that was a porcelain command (#1159): only
+        `gh api` prints the headers of the answer, where GitHub declares the wait of a limit;
+        ``sha`` is what ``gh pr merge --match-head-commit`` asked for."""
+        self._gh('api', '-X', 'PUT', f'repos/{self.repo}/pulls/{int(number)}/merge',
+                 '-f', 'merge_method=merge', '-f', f'sha={head}')
 
     def ensure_label(self, name, color, description):
-        self._gh('label', 'create', name, '-R', self.repo, '--color', color,
-                 '--description', description, '--force')
+        """Create label ``name``, or update its color and description when it exists, as
+        ``gh label create --force`` did: GitHub refuses a label that exists with a 422
+        ``already_exists``. With REST (#1159)."""
+        fields = ('-f', f'color={color}', '-f', f'description={description}')
+        args = ('api', '-X', 'POST', f'repos/{self.repo}/labels', '-f', f'name={name}', *fields)
+        done = self._gh(*args, check=False)
+        if done.returncode == 0:
+            return
+        if not (_UNPROCESSABLE.search(done.stderr or '')
+                and _ALREADY.search((done.stderr or '') + '\n' + (done.stdout or ''))):
+            self._failed(args, done)
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/labels/{quote(name, safe="")}',
+                 *fields)
 
     def repo_labels(self):
-        """The names of the repository's labels."""
-        labels = self._json('label', 'list', '-R', self.repo, '--limit', '1000', '--json', 'name')
-        return [label['name'] for label in labels or []]
+        """The names of the repository's labels, read with REST page by page (#1159). Each as
+        an object: `gh --jq` prints a bare string without its quotes, not as JSON."""
+        labels = self._json_lines('api', '--paginate', f'repos/{self.repo}/labels?per_page=100',
+                                  '--jq', '.[] | {name}')
+        return [label.get('name') for label in labels]
 
     def rename_label(self, name, new_name, color, description):
         """Rename label ``name`` to ``new_name`` (#248): an edit, not a new label, so that the
-        issues and pull requests that have it keep it."""
-        self._gh('label', 'edit', name, '-R', self.repo, '--name', new_name, '--color', color,
-                 '--description', description)
+        issues and pull requests that have it keep it. With REST (#1159)."""
+        self._gh('api', '-X', 'PATCH', f'repos/{self.repo}/labels/{quote(name, safe="")}',
+                 '-f', f'new_name={new_name}', '-f', f'color={color}',
+                 '-f', f'description={description}')
 
 
 def merge_state(mergeable, merge_state_status):

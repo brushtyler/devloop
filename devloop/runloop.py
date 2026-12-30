@@ -23,6 +23,11 @@ a notice to the operator's phone that names the issue of the alert. A tick that 
 the count. A new pin (``Repinned``, #174) is not a failure: it propagates, and the process starts
 again from the new copy, unless a stop was requested during that tick: then the loop ends.
 
+A tick stopped by a limit of the GitHub API (#1159, ``github.GitHubRateLimited`` among the
+errors it raised, ``apilimit``) is not a failed tick: the count stays as it is, and the next tick
+starts at the end of the wait of that limit, the one GitHub declares or the pause of devloop,
+instead of after the backoff. The wait ends early on a stop, as any other.
+
 Continuous mode (#227, with ``workers``, ``dispatcher.Workers``): a tick starts its actions in
 the free slots and returns without waiting for them. While some still run, the loop waits for
 one to end; with a slot free, also for news on GitHub, at most ``idle_timeout`` seconds. Either
@@ -47,10 +52,12 @@ limits, never beyond the end of the longest one plus a margin; a turn started af
 does not move that bound.
 """
 
+import math
 import signal
 import time
 from pathlib import Path
 
+from .github import rate_limited
 from .i18n import ENGLISH, Catalog
 from .markdown import dispatcher_header, publishable
 from .notify import TEXTS as NOTIFY_TEXTS
@@ -273,6 +280,16 @@ class Loop:
                     return 0
                 raise
             except Exception as exc:  # a failed tick: counted, never lost
+                limited = rate_limited(exc)
+                if limited is not None:
+                    # The limit of the GitHub API (#1159): its wait, not the backoff of the
+                    # failures, which it does not count.
+                    wait = max(1, math.ceil(limited.left))
+                    self.log(f'tick stopped by the {limited.kind} limit of the GitHub API: '
+                             f'next tick in {wait} seconds, at the end of its wait; not counted '
+                             f'as a failed tick')
+                    self._wait(self.pause, wait)
+                    continue
                 failures.append(failure_class(exc))
                 self.log(f'tick failed ({len(failures)} in a row): {type(exc).__name__}: {exc}')
                 if len(failures) >= MAX_FAILURES:
