@@ -171,12 +171,18 @@ _ANY_PATH = re.compile(r'(?<![\w.~/:$-])/[\w.@+-]+(?:/[\w.@+-]*)*')
 HOST_PATH = '<host path>'
 HOST_KEY_FILE = '<key file>'
 # The workspace of a GitHub Actions runner (#1199), on a host other than the dispatcher's, whose
-# paths no map knows: ``<work>/<name>/<name>``, the directory of the runner's work ``work``
-# (hosted runners, ``/home/runner/work``) or ``_work`` (self-hosted, under the directory of the
-# runner), followed by the name of the repository twice. A path already named by a parameter
-# (``$GITHUB_WORKSPACE/...``, ``$DEVLOOP_HOME/...``) is not one.
-_RUNNER_WORKSPACE = re.compile(r'(?<![\w.~/:$-])/(?:[\w.@+-]+/)*?_?work/([\w.-]+)/\1'
-                               + _AFTER_PATH)
+# paths no map knows: ``<work>/<name>/<name>``, the directory of the runner's work followed by
+# the name of the repository twice. On Unix that directory is ``work`` (hosted runners,
+# ``/home/runner/work``), ``_work`` (self-hosted, under the directory of the runner) or
+# ``/__w`` (a job in a container); on Windows ``<drive>:\a`` (hosted runners, ``D:\a``) or a
+# ``_work`` or ``work`` under the drive, with ``\``, ``\\`` (an escaped string) or ``/`` as the
+# separator. A path already named by a parameter (``$GITHUB_WORKSPACE/...``,
+# ``$DEVLOOP_HOME/...``) is not one.
+_RUNNER_WORKSPACE = re.compile(
+    r'(?:(?<![\w.~/:$-])/(?:[\w.@+-]+/)*?(?:_?work|__w)/(?P<unix>[\w.-]+)/(?P=unix)'
+    r'|(?<![\w.~/:$\\-])[A-Za-z]:(?P<sep>\\{1,2}|/)'
+    r'(?:a|(?:[\w.@+-]+(?P=sep))*?_?work)(?P=sep)(?P<win>[\w.-]+)(?P=sep)(?P=win))'
+    + _AFTER_PATH)
 RUNNER_WORKSPACE = '$GITHUB_WORKSPACE'
 
 

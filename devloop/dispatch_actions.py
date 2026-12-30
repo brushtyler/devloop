@@ -52,7 +52,8 @@ from .operatorstep import latest as latest_operator_step
 from .operatorstep import render_step as render_operator_step
 from .ledger import FixRegister, attempt_branch, attempt_marker, fix_register
 from .localtests import (RUN_TESTS_LOG, extract_failed_step_log, failed_modules,
-                         failed_step_lines, select_modules, step_log_lines, suite_summary)
+                         failed_step_lines, select_modules, step_log_lines, suite_summary,
+                         without_colour_codes)
 from .markdown import (dispatcher_header, marker_room, publishable, read_marker, render_fix,
                        render_native_review, render_review, rewrite_declarations,
                        split_markers, with_record, without_attribution)
@@ -1760,11 +1761,12 @@ class ActionsMixin:
 
     def _redact_step_log(self, log):
         """A log of a CI run without the details of the hosts, before ``failed_step_lines``
-        enforces its character limit: ``$GITHUB_WORKSPACE`` in place of the workspace of the
-        runner, which may be another host (#1199, ``without_runner_workspace``), then the names
-        of the parameters in place of the values of the dispatcher's host, when a redactor is
-        configured (#583, #1109)."""
-        log = without_runner_workspace(log)
+        enforces its character limit: without the colour codes, which would hide a path just
+        after one, then ``$GITHUB_WORKSPACE`` in place of the workspace of the runner, which may
+        be another host (#1199, ``without_runner_workspace``), then the names of the parameters
+        in place of the values of the dispatcher's host, when a redactor is configured (#583,
+        #1109)."""
+        log = without_runner_workspace(without_colour_codes(log))
         redactor = getattr(self.identities, 'redactor', None)
         if redactor is None or not log:
             return log

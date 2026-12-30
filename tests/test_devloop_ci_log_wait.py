@@ -607,11 +607,16 @@ class WaitTests(Case):
     def test_the_workspace_of_a_remote_runner_becomes_github_workspace(self):
         # #1199: a traceback of a runner on another host than the dispatcher's, whose paths
         # the redactor of the dispatcher does not know; the workspace of a self-hosted runner
-        # too, under its own directory.
+        # too, under its own directory, of a job in a container and of a Windows runner, and a
+        # path after a colour code.
         hosted, own = '/home/runner/work/r/r', '/srv/ci/actions-runner/_work/r/r'
+        container, windows = '/__w/r/r', 'D:\\a\\r\\r'
         lines = ('Traceback (most recent call last):',
                  f'  File "{hosted}/tests/test_x.py", line 7, in test_total',
                  f'  File "{own}/devloop/x.py", line 3, in total',
+                 f'  File "\x1b[31m{hosted}/tests/test_c.py\x1b[0m", line 5, in test_colour',
+                 f'  File "{container}/tests/test_k.py", line 9, in test_container',
+                 f'  File "{windows}\\tests\\test_w.py", line 4, in test_windows',
                  'AssertionError: 3 != 4', ERROR)
         d = self.make()
         d.identities.redactor = Redactor(paths=[('STATE_DIR', '/home/devloop/state')])
@@ -629,9 +634,12 @@ class WaitTests(Case):
             with self.subTest(text=text[:40]):
                 self.assertIn('File "$GITHUB_WORKSPACE/tests/test_x.py", line 7', text)
                 self.assertIn('File "$GITHUB_WORKSPACE/devloop/x.py", line 3', text)
-                self.assertNotIn(hosted, text)
-                self.assertNotIn(own, text)
-                self.assertNotIn('/home/runner', text)
+                self.assertIn('File "$GITHUB_WORKSPACE/tests/test_c.py", line 5', text)
+                self.assertIn('File "$GITHUB_WORKSPACE/tests/test_k.py", line 9', text)
+                self.assertIn('File "$GITHUB_WORKSPACE\\tests\\test_w.py", line 4', text)
+                for workspace in (hosted, own, container, windows, '/home/runner', '/__w/',
+                                  'D:\\a\\'):
+                    self.assertNotIn(workspace, text)
                 self.assertIn(ERROR, text)
         # The verdict and the identifiers of the review and of the CI as before.
         self.assertEqual((review['source'], review['round'], review['verdict']),
