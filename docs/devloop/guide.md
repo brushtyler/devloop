@@ -1916,9 +1916,10 @@ defaults are in the [reference](reference.md#cost-of-the-local-tests).
 The local tests of parallel actions share the CPUs of the host (#1200): the parallel runner
 `scripts/run-tests.py` starts with as many workers as the CPUs devloop may run on less the load
 at its start, at least one, and any other test command, such as Jest, runs one at a time in each
-dispatcher, in the order of the requests. The wait is recorded apart from the duration, and a
-wait longer than `test_timeout_seconds` leaves the tests pending, neither passed nor failed,
-never an attempt spent ([reference](reference.md#the-cpu-of-the-host)). Nothing is shared
+dispatcher, in the order of the requests. The wait is recorded apart from the duration, and at
+the end of each wait of `test_timeout_seconds` the tests stay pending, neither passed nor
+failed, never an attempt spent, and the same action waits again in their place
+([reference](reference.md#the-cpu-of-the-host)). Nothing is shared
 between the projects of a host.
 
 The quota of the agents is alerted in the same way (#1093, ADR 0010): a quota group beyond 80%

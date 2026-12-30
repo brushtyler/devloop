@@ -5,7 +5,8 @@ parallel runner gets as workers the CPUs the dispatcher may run on less the load
 start, at least 1; any other command, whose processes devloop does not govern (such as Jest),
 runs in the one slot of the dispatcher, in the order of the requests. The wait, the load before
 the start and the duration are recorded apart; the time limit starts with the process; a wait
-that reaches its limit leaves the verification pending, neither passed nor failed, in its place.
+that reaches its limit leaves the verification pending, neither passed nor failed, in its place,
+and the same action examines it again; a cancelled wait leaves the queue without a verdict.
 """
 
 import dataclasses
@@ -17,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from devloop import ledger, testcost
+from devloop.agents import AgentRunner, TurnCancelled
 from devloop.config import RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.ledger import Ledger
@@ -66,34 +68,6 @@ class RunnerCommandTests(unittest.TestCase):
             self.assertIsNone(runner_command(command, 2), command)
 
 
-class Holder:
-    """A thread that takes ``slot`` and keeps it until ``release`` is set."""
-
-    def __init__(self, slot, limit=60, expired=None):
-        self.slot, self.limit, self.expired = slot, limit, expired
-        self.holding, self.release, self.error, self.waited = (threading.Event(),
-                                                                threading.Event(), None, None)
-        self.thread = threading.Thread(target=self._run, daemon=True)
-
-    def _run(self):
-        try:
-            self.waited = self.slot.acquire(self.limit, expired=self.expired)
-        except BaseException as exc:  # recorded for the test
-            self.error = exc
-            return
-        self.holding.set()
-        self.release.wait(10)
-        self.slot.release()
-
-    def start(self):
-        self.thread.start()
-        return self
-
-    def join(self):
-        self.release.set()
-        self.thread.join(10)
-
-
 def queued(slot, count, timeout=5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -105,80 +79,89 @@ def queued(slot, count, timeout=5):
 
 
 class SlotTests(unittest.TestCase):
+    """One wait at a time (``Slot.wait``): the caller examines the request again at its end."""
+
     def test_the_requests_take_the_slot_in_order(self):
         slot = Slot()
-        first = Holder(slot).start()
-        started(first.holding)
-        second = Holder(slot).start()
-        queued(slot, 1)
-        third = Holder(slot).start()
-        queued(slot, 2)
-        self.assertFalse(second.holding.is_set())
-        first.join()
-        started(second.holding)
-        self.assertFalse(third.holding.is_set())
-        second.join()
-        started(third.holding)
-        third.join()
+        first, second, third = slot.request(), slot.request(), slot.request()
+        self.assertFalse(slot.wait(second, 0))  # the first asked before it
+        self.assertTrue(slot.wait(first, 0))
+        self.assertFalse(slot.wait(third, 0.01))
+        slot.release()
+        self.assertFalse(slot.wait(third, 0.01))  # the second, still queued, comes first
+        self.assertTrue(slot.wait(second, 0))
+        slot.release()
+        self.assertTrue(slot.wait(third, 0))
+        slot.release()
         self.assertFalse(slot.busy())
-        self.assertGreater(second.waited.seconds, 0)
-        self.assertEqual(second.waited.expired, 0)
 
     def test_an_expired_wait_stays_pending_in_its_place(self):
-        """The wait of the second request reaches its limit more than once while the first
-        holds the slot: each time it is told, and the third, which asked later, never
-        overtakes it."""
+        """Each wait of the second request ends at its limit while the first holds the slot:
+        it is still queued before the third, which asked later and never overtakes it."""
         slot = Slot()
-        first = Holder(slot).start()
-        started(first.holding)
-        told = []
-        second = Holder(slot, limit=0.05, expired=lambda n, s: told.append((n, s))).start()
-        queued(slot, 1)
-        third = Holder(slot, limit=0.05).start()
-        queued(slot, 2)
-        deadline = time.monotonic() + 5
-        while len(told) < 3 and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertGreaterEqual(len(told), 3)
-        self.assertEqual([n for n, _ in told[:3]], [1, 2, 3])
-        self.assertTrue(all(b >= a for (_, a), (_, b) in zip(told, told[1:])))
-        first.join()
-        started(second.holding)
-        self.assertFalse(third.holding.is_set())
-        second.join()
-        started(third.holding)
-        third.join()
-        self.assertGreaterEqual(second.waited.expired, 3)
+        first, second, third = slot.request(), slot.request(), slot.request()
+        self.assertTrue(slot.wait(first, 0))
+        for _ in range(3):
+            begun = time.monotonic()
+            self.assertFalse(slot.wait(second, 0.05))
+            self.assertGreaterEqual(time.monotonic() - begun, 0.05)
+        with slot._ready:
+            self.assertEqual(list(slot._queue), [second, third])
+        slot.release()
+        self.assertFalse(slot.wait(third, 0))
+        self.assertTrue(slot.wait(second, 0))
 
-    def test_a_cancelled_wait_leaves_the_queue_and_the_next_one_goes_on(self):
+    def test_a_wait_ends_at_its_limit_whatever_wakes_it(self):
+        """The end of a wait is absolute: the notices of other requests leaving the queue do
+        not move it."""
         slot = Slot()
-        first = Holder(slot).start()
-        started(first.holding)
+        holder, waiting = slot.request(), slot.request()
+        self.assertTrue(slot.wait(holder, 0))
+        stop = threading.Event()
 
-        def cancel(count, seconds):
-            raise KeyboardInterrupt  # the wait ends without the slot
+        def churn():
+            while not stop.is_set():
+                slot.leave(slot.request())
+                time.sleep(0.005)
+        thread = threading.Thread(target=churn, daemon=True)
+        thread.start()
+        try:
+            begun = time.monotonic()
+            self.assertFalse(slot.wait(waiting, 0.2))
+            took = time.monotonic() - begun
+        finally:
+            stop.set()
+            thread.join(5)
+        self.assertGreaterEqual(took, 0.2)
+        self.assertLess(took, 1.0)
 
-        second = Holder(slot, limit=0.05, expired=cancel).start()
-        queued(slot, 1)
-        third = Holder(slot).start()
-        second.thread.join(5)
-        self.assertIsInstance(second.error, KeyboardInterrupt)
-        first.join()
-        started(third.holding)
-        third.join()
+    def test_a_cancelled_wait_ends_before_its_limit_and_leaves_the_queue(self):
+        slot = Slot()
+        first, second = slot.request(), slot.request()
+        self.assertTrue(slot.wait(first, 0))
+        cancel = threading.Event()
+        threading.Timer(0.05, cancel.set).start()
+        begun = time.monotonic()
+        self.assertFalse(slot.wait(second, 60, cancel, poll=0.01))
+        self.assertLess(time.monotonic() - begun, 5)
+        third = slot.request()
+        slot.leave(second)
+        slot.leave(second)  # once out, nothing
+        with self.assertRaises(ValueError):
+            slot.wait(second, 0)
+        slot.release()
+        self.assertTrue(slot.wait(third, 0))
+        slot.release()
         self.assertFalse(slot.busy())
 
     def test_a_persistent_load_does_not_hold_the_slot(self):
         """The load is only a measure: under it the released slot goes to the next request."""
         slot = Slot()
         with host_loaded():
-            first = Holder(slot).start()
-            started(first.holding)
-            second = Holder(slot).start()
-            queued(slot, 1)
-            first.join()
-            started(second.holding)
-            second.join()
+            first, second = slot.request(), slot.request()
+            self.assertTrue(slot.wait(first, 0))
+            threading.Timer(0.05, slot.release).start()
+            self.assertTrue(slot.wait(second, 5))
 
 
 class SlowWS(MeasuredTreeWS):
@@ -274,22 +257,122 @@ class DispatcherCapacityTests(unittest.TestCase):
         self.assertTrue(any('waiting for the CPU' in line for line in self.logs))
         self.assertFalse(d.capacity.busy())
 
-    def test_an_expired_wait_is_pending_not_failed_nor_recorded(self):
-        """The wait of the second reaches its limit, ``test_timeout_seconds``: the log says
-        capacity, no verification is recorded, the command keeps its whole time limit, and
-        the verification passes once it gets the slot."""
-        d = self.make(SlowWS(measures=[QUIET]), timeout=0.1)
-        results = self.both(d, Path('/wt/issue-7'), Path('/wt/issue-8'))
-        self.assertTrue(results[8][0])
+    def test_an_expired_wait_is_pending_and_resumed_in_the_same_action(self):
+        """Each wait of the second reaches its limit, ``test_timeout_seconds``, while the first
+        runs: at each end the verification is pending, reason capacity, with no command of its
+        own started and no record, and the same call examines it again in its place; once the
+        slot is free the same call runs it, with the same tree and attempt, and its whole time
+        limit. The wait and the duration are recorded apart."""
+        seen = []
+
+        def log(line):
+            self.logs.append(line)
+            if 'reason capacity' in line:  # the state at the end of a wait
+                seen.append((threading.current_thread().name, len(self.gh.records(8)),
+                             len(self.ws.spans)))
+        d = self.make(SlowWS(measures=[QUIET]), timeout=0.05)
+        d.log.sink = log
+        results = {}
+
+        def run(number):
+            results[number] = d._run_tests((number, 'implement'), Path(f'/wt/issue-{number}'),
+                                           1, 'npx jest')
+        one = threading.Thread(target=run, args=(7,), name='action-7')
+        one.start()
+        started(self.ws.running)
+        two = threading.Thread(target=run, args=(8,), name='action-8')
+        two.start()
+        one.join(10)
+        two.join(10)
+        self.assertGreaterEqual(len(seen), 2)
+        # Every end of a wait is in the action of #8, before anything of #8 ran or was recorded.
+        self.assertEqual({s[0] for s in seen}, {'action-8'})
+        self.assertTrue(all(s[1] == 0 for s in seen))
+        self.assertEqual(seen[0][2], 0)
         pending = [line for line in self.logs if 'reason capacity' in line]
-        self.assertTrue(pending)
-        self.assertIn('no pass, no fail, no attempt spent', pending[0])
+        self.assertIn('no pass, no fail, no attempt spent; examined again in this action',
+                      pending[0])
+        self.assertIn('wait 2 of at most 0.05 s', pending[0])
+        self.assertTrue(results[8][0])
         (second,) = self.gh.records(8, 'verification')
-        self.assertEqual(second['outcome'], 'pass')
-        self.assertGreaterEqual(second['measures']['wait_expired'], 1)
-        self.assertEqual(self.ws.timeouts, [0.1, 0.1])
+        self.assertEqual((second['outcome'], second['attempt']), ('pass', 1))
+        self.assertEqual(second['tree_before'], 't1')
+        self.assertEqual(second['measures']['wait_expired'], len(seen))
+        self.assertGreaterEqual(second['measures']['wait_ms'], 50 * len(seen))
+        self.assertGreaterEqual(second['duration_ms'], RUN * 1000 - 10)
+        self.assertLess(second['duration_ms'], RUN * 1000 + second['measures']['wait_ms'])
+        self.assertEqual(self.ws.timeouts, [0.05, 0.05])
+        a, b = self.ws.spans
+        self.assertFalse(overlap(a, b))
         # One run each in the history: a pending wait is no run, and no evidence to reuse.
         self.assertEqual(len(History(self.state).runs()), 2)
+        self.assertFalse(d.capacity.busy())
+
+    def cancellable(self, d, events):
+        """The runner gives each thread the cancel event ``events`` holds under its name."""
+        d.runner.cancel_event = lambda: events.get(threading.current_thread().name)
+
+    def test_a_cancelled_wait_leaves_the_queue_without_a_verdict(self):
+        """The cancellation of the turns of a thread (#521) ends its wait for the CPU before
+        its limit: ``TurnCancelled``, nothing run nor recorded, the request out of the queue,
+        and the next one gets the slot at the release of the holder."""
+        d = self.make(SlowWS(measures=[QUIET]))
+        cancel = threading.Event()
+        self.cancellable(d, {'action-8': cancel})
+        holder = d.capacity.request()  # another verification holds the slot
+        self.assertTrue(d.capacity.wait(holder, 0))
+        errors, results = {}, {}
+
+        def run(number):
+            try:
+                results[number] = d._run_tests((number, 'implement'),
+                                               Path(f'/wt/issue-{number}'), 1, 'npx jest')
+            except BaseException as exc:  # recorded for the test
+                errors[number] = exc
+        with mock.patch('devloop.dispatcher.CANCEL_POLL_SECONDS', 0.01):
+            two = threading.Thread(target=run, args=(8,), name='action-8')
+            two.start()
+            queued(d.capacity, 1)
+            three = threading.Thread(target=run, args=(9,), name='action-9')
+            three.start()
+            queued(d.capacity, 2)
+            cancel.set()
+            two.join(5)
+            self.assertFalse(two.is_alive())  # while the slot is still held
+            self.assertIsInstance(errors[8], TurnCancelled)
+            with d.capacity._ready:
+                self.assertEqual(len(d.capacity._queue), 1)  # only #9 waits
+            self.assertEqual(self.ws.spans, [])
+            d.capacity.release()
+            three.join(10)
+        self.assertEqual(self.gh.records(8), [])
+        self.assertEqual([command for command, _, _ in self.ws.spans], ['npx jest'])
+        self.assertTrue(results[9][0])
+        self.assertEqual(len(History(self.state).runs()), 1)
+        self.assertFalse(d.capacity.busy())
+
+    def test_a_cancelled_thread_does_not_wait(self):
+        """A thread already cancelled when it asks for a busy slot leaves the queue at once."""
+        d = self.make(SlowWS(measures=[QUIET]))
+        cancel = threading.Event()
+        cancel.set()
+        self.cancellable(d, {'action-8': cancel})
+        holder = d.capacity.request()
+        self.assertTrue(d.capacity.wait(holder, 0))
+        error = []
+
+        def run():
+            try:
+                d._run_tests((8, 'implement'), Path('/wt/issue-8'), 1, 'npx jest')
+            except TurnCancelled as exc:
+                error.append(exc)
+        thread = threading.Thread(target=run, name='action-8')
+        thread.start()
+        thread.join(5)
+        self.assertEqual(len(error), 1)
+        d.capacity.release()
+        self.assertFalse(d.capacity.busy())
+        self.assertEqual(self.ws.spans, [])
 
     def test_a_failing_command_releases_the_slot(self):
         d = self.make(SlowWS(measures=[QUIET], boom=True))
@@ -338,6 +421,21 @@ class DispatcherCapacityTests(unittest.TestCase):
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'npx jest')
         body = self.gh.thread[7][-1]['body']
         self.assertIn('Attesa della CPU prima dell\'avvio (ms, esclusa dalla durata)', body)
+
+
+class CancelEventTests(unittest.TestCase):
+    def test_the_event_of_the_cancellable_block_of_this_thread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = AgentRunner(tmp, 60)
+        event, other = threading.Event(), []
+        self.assertIsNone(runner.cancel_event())
+        with runner.cancellable(event):
+            self.assertIs(runner.cancel_event(), event)
+            thread = threading.Thread(target=lambda: other.append(runner.cancel_event()))
+            thread.start()
+            thread.join(5)
+        self.assertEqual(other, [None])  # only the thread of the block
+        self.assertIsNone(runner.cancel_event())
 
 
 class MergeTests(unittest.TestCase):

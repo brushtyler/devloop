@@ -280,8 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
                       reconcile_command)
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
-from .localtests import (Slot, environment_print, free_jobs, module_command, parallel_runner,
-                         reusable, runner_command, select_modules)
+from .localtests import (Slot, Waited, environment_print, free_jobs, module_command,
+                         parallel_runner, reusable, runner_command, select_modules)
 from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
@@ -342,7 +342,8 @@ from .conditional import verifiable_rules
 from .visualci import REVIEW as VISUAL_REVIEW
 from .visualci import materialize as materialize_comparison
 from .visualci import prompt_section as comparison_section
-from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import (CANCEL_POLL_SECONDS, CLI_CONFIG, PrepareFailed, TransientPushError,
+                        WorkspaceError)
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
 # descriptions, in the project's ``language`` (#635), are ``label_*`` of ``TEXTS``.
@@ -4736,9 +4737,18 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ``run`` with ``jobs`` workers, the CPUs this process may run on less the load measured
         now (``free_jobs``), and waits for nothing: ``waited`` None. Any other command runs as
         it is, ``jobs`` None, once it holds the ``Slot``, which the caller releases: ``waited``
-        (``localtests.Waited``). Each wait has ``test_timeout_seconds`` as its limit; at its end
-        the verification stays pending, neither passed nor failed, with no attempt spent nor
-        record, and waits again in its place, the reason, capacity, in the log."""
+        (``localtests.Waited``).
+
+        The wait is a loop of waits, each of at most ``test_timeout_seconds``, the limit the
+        action holds, from its own start (``Slot.wait``). At the end of one the verification
+        stays pending, neither passed nor failed, with no record nor attempt spent, the reason,
+        capacity, in the log, and this same action examines it again: the same request, in its
+        place in the queue, for the same tree and attempt, waits once more. The cancellation of
+        the turns of this thread (#521, ``AgentRunner.cancellable``), looked at during each wait,
+        ends it: the request leaves the queue, the next one goes on, and ``TurnCancelled``
+        propagates, no verification recorded. Any other error leaves the queue in the same
+        way. No other deadline of devloop bounds the wait: the time limit of the command starts
+        with its process."""
         if parallel_runner(path, self.cfg.tests):
             count = allowed_cpus()
             load = load_per_cpu()
@@ -4750,17 +4760,35 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                              f'{load:.2f} at the start')
                 return run, jobs, None
         limit = self.cfg.test_timeout_seconds
+        cancel = self._cancel_event()
         if self.capacity.busy():
             self.log('  local tests waiting for the CPU: another local verification of this '
                      'dispatcher holds it')
-
-        def expired(count, seconds):
-            self.log(f'  local tests still pending after {int(seconds)} s, reason capacity: no '
-                     f'pass, no fail, no attempt spent; wait {count + 1}, of at most {limit} s')
-        waited = self.capacity.acquire(limit, expired=expired)
+        ticket = self.capacity.request()
+        started, expired = time.monotonic(), 0
+        try:
+            while not self.capacity.wait(ticket, limit, cancel, CANCEL_POLL_SECONDS):
+                if cancel is not None and cancel.is_set():
+                    raise TurnCancelled('local tests cancelled while they waited for the CPU: '
+                                        'no pass, no fail, no verification recorded')
+                expired += 1
+                self.log(f'  local tests still pending after {int(time.monotonic() - started)} '
+                         f's, reason capacity: no pass, no fail, no attempt spent; examined '
+                         f'again in this action, in their place, wait {expired + 1} of at most '
+                         f'{limit} s')
+        except BaseException:
+            self.capacity.leave(ticket)
+            raise
+        waited = Waited(time.monotonic() - started, expired)
         if waited.seconds >= 1:
             self.log(f'  local tests start after {int(waited.seconds)} s of wait for the CPU')
         return command, None, waited
+
+    def _cancel_event(self):
+        """The event that cancels the turns of this thread (#521, ``AgentRunner.cancel_event``),
+        or None: also the wait of its local tests for the CPU (#1200)."""
+        hook = getattr(self.runner, 'cancel_event', None)
+        return hook() if hook is not None else None
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None

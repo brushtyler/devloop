@@ -1227,12 +1227,18 @@ tests, the modules run on the base commit; not `[prepare] cmd`) first takes its 
 
 The load is only a measure, never a condition of the start: under a persistent load the runner
 starts with 1 worker, and the slot passes on at each release. The time limit of the command,
-`test_timeout_seconds`, and its duration start with its process, after the wait. Each wait has
-`test_timeout_seconds` as its own limit: at its end the verification stays **pending**, reason
-capacity, in a line of the log (`local tests still pending after N s, reason capacity`): no
-pass, no fail, no `verification` record nor run of the history, no attempt of
-`implement_test_retries` spent, and the request keeps its place in the queue for the next wait.
-A wait that ends with an error leaves the queue, and the next request goes on. The wait, the
+`test_timeout_seconds`, and its duration start with its process, after the wait. The wait is a
+loop of waits in the action itself, each with `test_timeout_seconds`, the limit the action
+holds, as its own limit from its own start, which no wake-up moves: at its end the
+verification stays **pending**, reason capacity, in a line of the log (`local tests still
+pending after N s, reason capacity`): no pass, no fail, no `verification` record nor run of the
+history, no attempt of `implement_test_retries` spent, and the same action examines it again:
+the same request, in its place in the queue, for the same tree and attempt, waits once more.
+The cancellation of the turns of the action's thread (#521) ends the wait during any of them:
+the request leaves the queue, no verification is recorded, and the cancellation propagates as
+that of a turn. A wait that ends with another error leaves the queue in the same way, and the
+next request goes on. No other deadline of devloop bounds the wait; a pending verification is
+not resumed across ticks or restarts: the whole wait belongs to its action. The wait, the
 waits that reached their limit and the workers join the [measures](#cost-of-the-local-tests) of
 the command. The slot is of one dispatcher, a project: no state is shared between the projects of
 a host.

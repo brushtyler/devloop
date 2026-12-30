@@ -40,8 +40,8 @@ command of the parallel runner its workers (``-j``), the CPUs the dispatcher may
 load measured at its start, at least 1 (``free_jobs``); any other command, whose processes devloop
 does not govern (such as Jest), runs only in the dispatcher's ``Slot``, one at a time, in the
 order of the requests. A wait has a limit of its own; at its end the verification stays pending,
-neither passed nor failed, and keeps its place in the queue: the load is only a measure, never a
-condition of the start. No state is shared between projects.
+neither passed nor failed, and the same action examines it again, in its place in the queue: the
+load is only a measure, never a condition of the start. No state is shared between projects.
 
 The project declares both (ADR 0006, R5, ``Tests``): the selection is a strategy of the
 installation, with a name, and the project's name rules as its parameters (``SELECTIONS``); the
@@ -826,7 +826,8 @@ def runner_command(command, jobs):
 @dataclass(frozen=True)
 class Waited:
     """How long a request waited for the ``Slot`` (#1200): ``seconds``, and ``expired``, how
-    many of its waits reached their limit, each leaving the verification pending."""
+    many of its waits reached their limit, each leaving the verification pending until the
+    next one, in the same action."""
     seconds: float = 0.0
     expired: int = 0
 
@@ -834,12 +835,13 @@ class Waited:
 class Slot:
     """The one local verification at a time of a dispatcher (#1200) for the commands whose
     processes devloop does not govern (``runner_command`` None): its threads, those of the
-    parallel actions, take it in the order they ask for it, and the release of the holder gives
-    it to the first one waiting, whatever the load of the host. ``acquire`` waits at most
-    ``limit`` seconds at a time: at the end of each wait ``expired(count, seconds)`` is called,
-    the verification stays pending, neither passed nor failed, and the request keeps its place
-    for the next wait, so that it still gets the slot under a persistent load. A wait that ends
-    with an exception, of ``expired`` too, leaves the queue, and the next request goes on."""
+    parallel actions, take it in the order they ask for it (``request``, a place at the end of
+    the queue), and the release of the holder gives it to the first one waiting, whatever the
+    load of the host. ``wait`` is one wait of a request, of at most ``limit`` seconds from its
+    start, an absolute end that no wake-up moves, or until its ``cancel`` is set: at its end the
+    caller examines the request again, and the request keeps its place for the next wait until
+    it holds the slot or ``leave`` takes it out of the queue, so that it still gets the slot
+    under a persistent load."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
@@ -847,31 +849,40 @@ class Slot:
         self._queue = deque()
         self._held = False
 
-    def acquire(self, limit, expired=None):
-        """Wait for the slot, ``limit`` seconds at a time; return a ``Waited``. ``release``
-        gives it back."""
+    def request(self):
+        """A place at the end of the queue: the ticket of ``wait`` and ``leave``."""
         ticket = object()
         with self._ready:
             self._queue.append(ticket)
-            started = period = self._clock()
-            count = 0
-            try:
-                while self._held or self._queue[0] is not ticket:
-                    left = period + limit - self._clock()
-                    if left > 0:
-                        self._ready.wait(left)
-                        continue
-                    count += 1
-                    period = self._clock()
-                    if expired is not None:
-                        expired(count, period - started)
-            except BaseException:
-                self._queue.remove(ticket)
-                self._ready.notify_all()
-                raise
+        return ticket
+
+    def wait(self, ticket, limit, cancel=None, poll=1.0):
+        """One wait of ``ticket`` for the slot: True once it holds it, which ``release`` gives
+        back; False at the end of ``limit`` seconds, or as soon as ``cancel`` (a
+        ``threading.Event``, looked at every ``poll`` seconds) is set, the ticket still in its
+        place."""
+        with self._ready:
+            if ticket not in self._queue:
+                raise ValueError('the request is not in the queue of the slot')
+            until = self._clock() + limit
+            while self._held or self._queue[0] is not ticket:
+                if cancel is not None and cancel.is_set():
+                    return False
+                left = until - self._clock()
+                if left <= 0:
+                    return False
+                self._ready.wait(left if cancel is None else min(left, poll))
             self._queue.popleft()
             self._held = True
-            return Waited(self._clock() - started, count)
+            return True
+
+    def leave(self, ticket):
+        """Take ``ticket`` out of the queue, its wait cancelled or ended by an error: the next
+        request goes on. Nothing for a ticket no longer queued."""
+        with self._ready:
+            if ticket in self._queue:
+                self._queue.remove(ticket)
+                self._ready.notify_all()
 
     def release(self):
         with self._ready:
