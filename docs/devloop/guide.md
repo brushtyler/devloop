@@ -1931,7 +1931,8 @@ group in a window (24 hours by default) on `[run].alert_issue`, for the supervis
 group, the window, the latest reading and the reset; no ping to the operator, and the work that
 can still run goes on. The kinds, the thresholds and their defaults are in the
 [reference](reference.md#alerts-of-the-quota). agy, whose turns give no reading, has one only from
-the offline reader of its `/usage` screen, `ops/host/agy-usage.py` (#1142), and only with
+the offline reader of its `/status` screen (`/usage` before agy 1.6.6), `ops/host/agy-usage.py`
+(#1142, #1224), and only with
 `[quota] agy_reader`, off by default, which the operator turns on after its step on the host.
 
 A verification already green is not run again (#863): when the latest run of the same issue or

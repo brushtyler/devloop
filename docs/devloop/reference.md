@@ -2959,14 +2959,17 @@ dedicated turn:
 
 #### agy quota readings
 
-agy reports no quota in its turns: only the `/usage` screen of its interactive session shows it
-(ADR 0010, sections 2 and 4.3). `python3 ops/host/agy-usage.py --state-dir DIR` reads it offline (#1142,
-Q10-8, decision D-C, option (c)): it opens agy in a virtual terminal (a pseudo-terminal of 50 x
-160, with a minimal screen emulator), waits for the screen to settle, checks that the whole
-input area is empty, types `/usage`, checks again, right before Enter, that the whole input area
-shows `/usage` alone, sends Enter and reads the screen once agy stops drawing (`--settle`, 2
-seconds), within `--timeout` (60 seconds), with the pure parser `devloop.agy_usage.parse`
-(#1144). The input row is the only line that starts with a prompt marker (`>`, `❯` or `›`),
+agy reports no quota in its turns: only a screen of its interactive session shows it (ADR 0010,
+sections 2 and 4.3), `/status` from agy 1.6.6 and `/usage` before (#1224). `python3
+ops/host/agy-usage.py --state-dir DIR --command /status` reads it offline (#1142, Q10-8,
+decision D-C, option (c)): `--command` is required and takes only `/status` or `/usage`, the
+command the reader types, chosen by who runs it (it never tries one command after the other);
+any other value exits with 2 and types nothing. It opens agy in a virtual terminal (a
+pseudo-terminal of 50 x 160, with a minimal screen emulator), waits for the screen to settle,
+checks that the whole input area is empty, types the command, checks again, right before Enter,
+that the whole input area shows the command alone, sends Enter and reads the screen once agy
+stops drawing (`--settle`, 2 seconds), within `--timeout` (60 seconds), with the pure parser
+`devloop.agy_usage.parse` (#1144), which reads both layouts below. The input row is the only line that starts with a prompt marker (`>`, `❯` or `›`),
 after at most the left border of a box (`│`, `┃` or `║`) and spaces; the text after the marker
 is kept whole, frame characters such as `|` included, except the right border of the box, when
 the row has the left one too. The input area is that row and its continuation rows, between
@@ -2976,14 +2979,14 @@ columns, closed above and below by its corners in those columns with only horizo
 (`─`, `━`, `═`) between them; without one, the whole rows between the nearest rows made only of
 horizontal lines, above and below. Only a space is a blank cell. Right before Enter the area
 must have the same limits as before typing, its input row must be the same as before with
-`/usage` written on blank cells after the marker and nothing else changed, and its other rows
+the command written on blank cells after the marker and nothing else changed, and its other rows
 must stay blank: a draft on another row of the area, or one that shows up, moves or makes the
 area grow with what is typed, stops the reading. It types nothing else, so it sends no prompt to the
 model and spends no quota, and it stops agy whatever the outcome: `SIGTERM` to its process group, then, after 2
 seconds, `SIGKILL` to the processes still in the group, even once agy itself has quit. It reads and writes no credentials, never touches agy's `settings.json`
 and installs nothing.
 
-- **The expected screen**, from the fields of the ADR (the comparison with the real screen
+- **The expected screen of `/usage`**, from the fields of the ADR (the comparison with the real screen
   is the trial on the host, under **Host check** below, #1106): a title line per group, `Gemini` (group
   `agy-gemini`) and `Claude and GPT` (also `Claude & GPT`, `Claude e GPT`; group
   `agy-claude-gpt`), the whole line once the box frame is stripped; under it, one line per
@@ -2991,10 +2994,20 @@ and installs nothing.
   left (`72% remaining` or `left`) and the time to the reset (`Resets in 3d 4h`, `2 hours, 15
   minutes`), in this order on the same line. Other lines, such as the models of a group, the
   account or the percentage of the context, are ignored and never recorded.
+- **The block layout of `/status`** (agy 1.6.6, #1224), under `Models & Quota`: the title line
+  of the group (`GEMINI MODELS`, `CLAUDE AND GPT MODELS`, read as the titles above), then, per
+  window, three lines: its label alone, saying that the percentage is the one left (`Weekly
+  Limit Remaining`, `Five Hour Limit Remaining`); the bar with the percentage last, apart from
+  the bar and with no sign (`██████░░░░ 63.50%`); the reset, `Refreshes in 2d 1h 4m`, or `Quota
+  available`, accepted only with 100% left. A line other than the expected one inside a block,
+  a block not finished, or a bar or a reset line outside a block once a group has started,
+  refuses the screen.
 - **The reading** is in the format of the [Claude Code readings](#claude-code-quota-readings)
   (`quota.normalize_entry`): the time of the reading (`read_at`) and, per window,
   `used_percent` (100 minus the percentage left) and `resets_at` (the reading time plus the
-  time to the reset, UTC), with no `status`, which the screen does not give. It is recorded for
+  time to the reset, UTC), with no `status`, which the screen does not give. A window with
+  `Quota available` has `used_percent` 0 and no `resets_at`: the screen gives no reset, and
+  none is invented. Nothing else of the screen, the account included, is recorded. It is recorded for
   the two groups with `quota.Store.record`, under the lock of `quota-state.lock` and written
   atomically; an older reading never overwrites a newer one.
 - **The refusal.** A screen that is not recognised whole records nothing, and counts as a
@@ -3002,12 +3015,14 @@ and installs nothing.
   window twice, a line that names a limit or a percentage left or used and is not a limit line
   (as `28% used`, or the percentage on another line), a percentage above 100 or below 0 (a
   minus sign before it, as `-5% remaining`, is never read as a separator), a reset that is not
-  a duration. So do the CLI absent, the time limit exceeded (a screen that never settles), agy
-  quitting first, an input row not recognised (none, or more than one), an input area whose
+  a duration, a block of `/status` with a field missing, twice or out of place, `Quota
+  available` with less than 100% left. So do the CLI absent, the time limit exceeded (a screen
+  that never settles), agy quitting first, an input row not recognised (none, or more than one:
+  with two rows like a prompt, neither is chosen by its position, and nothing is typed), an input area whose
   limits are not recognised (no box or horizontal lines around it, a box without a right border
   or with a title in its edge: then nothing is typed), an input area not empty before typing (a
   draft, even of frame characters as `|||` or on another row of the area: then nothing is
-  typed), or not showing `/usage` alone once typed, as a draft after the cursor or on another
+  typed), or not showing the command alone once typed, as a draft after the cursor or on another
   row that the typing shows, moves or adds (then Enter is never sent). The script
   exits with 1 and the reason on stderr, without the text of the screen; with 0 once the two
   groups are recorded; with 2 for a wrong argument.
@@ -3025,10 +3040,11 @@ and installs nothing.
   [ops/host/migrate.md](../../ops/host/migrate.md#il-collaudo-del-lettore-della-quota-di-agy-1106-1198)
   (#1198): the reading in a temporary `state_dir`, never devloop's `quota-state.json`, and agy
   started as the agent user with a temporary `HOME`, so that what it writes there during
-  `/usage` (a newer agy writes a `media_cas` cache in the directory of its CLI) never reaches
+  the command (a newer agy writes a `media_cas` cache in the directory of its CLI) never reaches
   the operational home, whose admission check before each turn stays as it is, with no
-  exception for it; then the outcomes with the exit codes, the restore and, last, the switch
-  of `agy_reader`, which stays the operator's.
+  exception for it; the structure of the input area noted before the reading (with two rows
+  like a prompt the reader stops, and neither is assumed harmless); then the outcomes with the
+  exit codes, the restore and, last, the switch of `agy_reader`, which stays the operator's.
 
 #### Codex quota readings
 

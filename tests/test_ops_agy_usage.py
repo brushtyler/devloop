@@ -16,6 +16,7 @@ check unchanged.
 import dataclasses
 import fcntl
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -35,6 +36,7 @@ from devloop.quota import AGY_GROUPS, Alerts, Store, Thresholds, findings
 from helpers import devloop_project
 from helpers.ops import OPS, ROOT
 from test_devloop import CFG, FakeRunner, FakeWS
+from test_devloop_agy_usage import BLOCKS_EXPECTED
 from test_devloop_agent_user import LocalUser, cli_dirs
 from test_devloop_fallback_memory import Clock
 from test_devloop_grade_scale import lite, with_scale
@@ -50,6 +52,7 @@ try:
 finally:
     sys.dont_write_bytecode = _DONT_WRITE
 FAKE = ROOT / 'tests/fixtures/fake_agy_usage.py'
+FAKE_TWO_PROMPTS = '› Resume the last session'  # TWO_PROMPTS of the simulated agy
 NOW = 1_800_000_000  # 2027-01-15T08:00:00Z
 HOUR = 3600
 iso = unavailability.iso
@@ -265,8 +268,8 @@ class ReaderCase(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def run_reader(self, mode=None, timeout=20, agy=None, **kw):
-        argv = [sys.executable, str(SCRIPT), '--state-dir', str(self.state),
+    def run_reader(self, mode=None, timeout=20, agy=None, command='/usage', **kw):
+        argv = [sys.executable, str(SCRIPT), '--state-dir', str(self.state), '--command', command,
                 '--agy', agy or self.agy(mode), '--timeout', str(timeout), '--settle', '0.4']
         return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, **kw)
@@ -277,6 +280,14 @@ class ReaderCase(unittest.TestCase):
 
     def typed(self):
         return self.log.read_bytes() if self.log.exists() else b''
+
+    def assert_nothing_recorded(self, code, err, reason):
+        self.assertEqual(code, 1)
+        self.assertIn(reason, err)
+        self.assertIn('nessuna lettura registrata', err)
+        self.assertNotIn('example.com', err)  # never the text of the screen
+        self.assertFalse((self.state / quota.FILE).exists())
+        self.assertNotIn(b'PROMPT', self.typed())
 
 
 class ReaderTests(ReaderCase):
@@ -331,14 +342,6 @@ class ReaderTests(ReaderCase):
         code, _, err = self.finish(self.run_reader('valid'))
         self.assertEqual(code, 0, err)
         self.assertEqual(Store(self.state).get('agy-gemini'), newer)
-
-    def assert_nothing_recorded(self, code, err, reason):
-        self.assertEqual(code, 1)
-        self.assertIn(reason, err)
-        self.assertIn('nessuna lettura registrata', err)
-        self.assertNotIn('example.com', err)  # never the text of the screen
-        self.assertFalse((self.state / quota.FILE).exists())
-        self.assertNotIn(b'PROMPT', self.typed())
 
     def test_a_screen_not_recognised_records_nothing(self):
         code, _, err = self.finish(self.run_reader('used'))
@@ -444,9 +447,101 @@ class ReaderTests(ReaderCase):
         for extra in (['--timeout', '0'], ['--state-dir', str(self.tmp / 'none')]):
             with self.subTest(extra=extra):
                 done = subprocess.run([sys.executable, str(SCRIPT), '--state-dir',
+                                       str(self.state), '--command', '/usage',
+                                       '--agy', self.agy('valid'), *extra],
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(extra[0], done.stderr)
+                self.assertEqual(self.typed(), b'')
+
+    def test_the_command_is_chosen_explicitly_among_the_supported_ones(self):
+        self.assertEqual(reader.COMMANDS, ('/status', '/usage'))
+        for extra in ([], ['--command', '/help'], ['--command', 'status'],
+                      ['--command', '/status x']):
+            with self.subTest(extra=extra):
+                done = subprocess.run([sys.executable, str(SCRIPT), '--state-dir',
                                        str(self.state), '--agy', self.agy('valid'), *extra],
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn('--command', done.stderr)
+                self.assertEqual(self.typed(), b'')
+        with self.assertRaisesRegex(reader.Problem, 'non è fra quelli supportati'):
+            reader.read(self.agy('valid'), '/help', 5, 0.4)
+        self.assertEqual(self.typed(), b'')
+
+
+class StatusTests(ReaderCase):
+    """The reader with ``--command /status``, against the simulated agy 1.6.6 and its block
+    layout (#1224): the same checks of the input, and the four windows or nothing."""
+
+    def test_the_four_windows_are_recorded_with_only_percentages_resets_and_time(self):
+        before = int(time.time())
+        code, out, err = self.finish(self.run_reader('valid', command='/status'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line.split(':')[0] for line in out.splitlines()], list(AGY_GROUPS))
+        # Only /status and Enter were typed: no prompt to the model.
+        self.assertEqual(self.typed(), b'/status\r')
+        groups = Store(self.state).groups()
+        self.assertEqual(sorted(groups), sorted(AGY_GROUPS))
+        for group, reading in groups.items():
+            read_at = unavailability.parse_iso(reading['read_at'])
+            self.assertTrue(before <= read_at <= time.time() + 1)
+            expected = BLOCKS_EXPECTED[group]['windows']
+            self.assertEqual(sorted(reading['windows']), sorted(expected), group)
+            for name, window in reading['windows'].items():
+                with self.subTest(group=group, window=name):
+                    self.assertEqual(set(window), set(expected[name]))
+                    self.assertEqual(window['used_percent'], expected[name]['used_percent'])
+                    if 'resets_at' in expected[name]:
+                        self.assertEqual(
+                            unavailability.parse_iso(window['resets_at']) - read_at,
+                            unavailability.parse_iso(expected[name]['resets_at']) - NOW)
+        # The quota available: no use, and no reset invented.
+        self.assertEqual(groups['agy-claude-gpt']['windows'],
+                         {'seven_day': {'used_percent': 0.0},
+                          'five_hour': {'used_percent': 0.0}})
+        # Nothing of the account, of the models or of the screen in the recorded reading.
+        text = (self.state / quota.FILE).read_text(encoding='utf-8')
+        for absent in ('example.com', 'someone', 'GEMINI', 'Gemini', 'Refreshes', 'available',
+                       'Quota', '█', 'project', 'neon'):
+            self.assertNotIn(absent, text)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
+                         [quota.FILE, quota.LOCK])
+
+    def test_a_screen_not_recognised_records_nothing(self):
+        for mode, reason in (('used', 'non è un limite riconosciuto'),
+                             ('negative', 'non è la percentuale rimasta del limite seven_day'),
+                             ('no-group', 'manca il gruppo agy-claude-gpt'),
+                             ('no-window', 'manca il limite five_hour del gruppo agy-gemini')):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                code, _, err = self.finish(self.run_reader(mode, command='/status'))
+                self.assert_nothing_recorded(code, err, reason)
+                self.assertEqual(self.typed(), b'/status\r')
+
+    def test_the_input_checks_hold_for_status(self):
+        for mode, reason, typed in (
+                ('draft', "l'input di agy non è vuoto", b''),
+                ('lines-draft', "l'input di agy non è vuoto", b''),
+                ('unframed', 'non ha limiti riconosciuti', b''),
+                ('hidden-draft', "l'input di agy non mostra solo /status", b'/status'),
+                ('hidden-lines-draft', "l'input di agy non mostra solo /status", b'/status')):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                code, _, err = self.finish(self.run_reader(mode, command='/status'))
+                self.assert_nothing_recorded(code, err, reason)
+                self.assertEqual(self.typed(), typed)
+
+    def test_two_rows_like_a_prompt_type_nothing(self):
+        # A local attempt found two rows like a prompt (#1224): neither is chosen by its
+        # position, and nothing is typed, with either command.
+        self.assertTrue(reader.PROMPT.fullmatch(FAKE_TWO_PROMPTS))
+        for command in reader.COMMANDS:
+            with self.subTest(command=command):
+                self.log.unlink(missing_ok=True)
+                code, _, err = self.finish(self.run_reader('two-prompts', command=command))
+                self.assert_nothing_recorded(
+                    code, err, "l'input di agy non si riconosce (2 righe con il prompt)")
                 self.assertEqual(self.typed(), b'')
 
 
@@ -474,14 +569,15 @@ class HostTrialTests(ReaderCase):
 
     def test_the_cache_agy_writes_during_usage_does_not_stop_the_next_turn(self):
         before = self.listing(self.home)
-        for mode, code in (('valid', 0), ('used', 1), ('exit', 1)):
-            with self.subTest(mode=mode):
+        for command, (mode, code) in itertools.product(
+                reader.COMMANDS, (('valid', 0), ('used', 1), ('exit', 1))):
+            with self.subTest(command=command, mode=mode):
                 shutil.rmtree(self.runtime / '.gemini', ignore_errors=True)
                 (self.state / quota.FILE).unlink(missing_ok=True)
                 self.log.unlink(missing_ok=True)
-                done, _, err = self.finish(self.run_reader(mode))
+                done, _, err = self.finish(self.run_reader(mode, command=command))
                 self.assertEqual(done, code, err)
-                self.assertEqual(self.typed(), b'/usage\r')
+                self.assertEqual(self.typed(), command.encode() + b'\r')
                 # The simulated agy wrote its cache during /usage, in the temporary space only.
                 self.assertTrue(any((self.runtime / MEDIA_CAS).iterdir()))
                 self.assertEqual(self.listing(self.home), before)
@@ -566,6 +662,19 @@ class ProcedureTests(unittest.TestCase):
         self.assertIn('check-host.sh --params <parametri> --no-apps --read-only', section)
         # The trial never records in the state_dir of devloop.
         self.assertNotIn('--state-dir <STATE_DIR>', section)
+
+    def test_the_command_and_the_structure_of_the_input_are_in_the_trial(self):
+        # #1224: the command chosen explicitly, /status for agy 1.6.6, and the structure of the
+        # input noted before typing, two rows like a prompt being an ambiguous input.
+        section = self.section()
+        self.assertIn('--state-dir <tmp>/state --command /status --agy <tmp>/agy', section)
+        self.assertIn('--command /usage', section)
+        self.assertIn('struttura del campo di input', section)
+        self.assertIn("l'input di agy non si riconosce (2\n   righe con il prompt)", section)
+        self.assertIn('non si sceglie una riga per posizione', section)
+        for text in ('GEMINI MODELS', 'Weekly Limit Remaining', 'Refreshes in',
+                     'Quota available'):
+            self.assertIn(text, section)
 
 
 def agy_reading(at=NOW, seven=None, five=None):

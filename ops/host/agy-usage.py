@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
-"""La lettura offline della quota di agy dalla schermata di ``/usage`` (ADR 0010, Q10-8, #1142).
+"""La lettura offline della quota di agy dalla schermata di ``/status`` o di ``/usage`` (ADR 0010,
+Q10-8, #1142, #1224).
 
-agy non riporta la quota nei turni: la mostra solo la schermata di ``/usage`` della sessione
-interattiva (ADR 0010, sezione 2), con due gruppi, "Gemini" e "Claude e GPT", e per ciascuno il
-limite settimanale e quello di 5 ore, con la percentuale rimasta e il tempo alla ricarica. Questo
-script:
+agy non riporta la quota nei turni: la mostra solo una schermata della sessione interattiva (ADR
+0010, sezione 2), ``/status`` da agy 1.6.6 (in «Models & Quota», con un campo per riga) e
+``/usage`` nelle versioni prima, con due gruppi, "Gemini" e "Claude e GPT", e per ciascuno il
+limite settimanale e quello di 5 ore, con la percentuale rimasta e il tempo alla ricarica. Il
+comando lo sceglie ``--command``, obbligatorio, fra i soli ``COMMANDS``: lo script non prova un
+comando dopo l'altro. Questo script:
 
 - apre agy (``--agy``, default ``agy``) in un terminale virtuale (uno pseudo-terminale di
   ``ROWS`` x ``COLS``, disegnato da ``Screen``), aspetta che lo schermo si fermi, controlla che
   l'intera area dell'input sia vuota (la riga dell'input, la sola che comincia con l'indicatore
   del prompt, ``PROMPT``, dopo al più il bordo di un riquadro, e le righe di continuazione fra i
-  limiti dell'area: il riquadro, o due righe orizzontali senza riquadro), scrive ``/usage``,
-  controlla subito prima di Invio che l'area abbia gli stessi limiti e contenga solo ``/usage``,
+  limiti dell'area: il riquadro, o due righe orizzontali senza riquadro), scrive il comando,
+  controlla subito prima di Invio che l'area abbia gli stessi limiti e contenga solo il comando,
   scritto su celle vuote dopo l'indicatore, e lo manda con Invio: nessun altro tasto, quindi
   nessun prompt al modello; un input già scritto, anche solo di caratteri come ``|`` o su
   un'altra riga dell'area, una bozza che compare o si sposta con ciò che si scrive, un input o
-  dei limiti non riconosciuti fermano la lettura prima di Invio;
+  dei limiti non riconosciuti fermano la lettura prima di Invio. Due righe che sembrano un prompt
+  sono un input ambiguo: nessuna si sceglie per posizione, e non si scrive nulla;
 - legge lo schermo entro ``--timeout`` secondi, quando agy smette di disegnare per ``--settle``
   secondi, e lo legge con ``devloop.agy_usage.parse``, il parser puro di #1144;
 - chiude agy (SIGTERM al suo gruppo di processi, poi SIGKILL a quelli rimasti nel gruppo, anche
   dopo l'uscita di agy), qualunque sia l'esito;
 - registra con ``devloop.quota.Store.record``, sotto il suo lock e con la sostituzione atomica,
-  solo l'ora della lettura e, per ciascuna finestra, la percentuale usata e la ricarica (UTC),
-  nei gruppi ``agy-gemini`` e ``agy-claude-gpt`` (``devloop.quota.AGY_GROUPS``) del
-  ``quota-state.json`` di ``--state-dir``.
+  solo l'ora della lettura e, per ciascuna finestra, la percentuale usata e la ricarica (UTC;
+  nessuna per una quota disponibile, «Quota available», con il 100% rimasto), nei gruppi
+  ``agy-gemini`` e ``agy-claude-gpt`` (``devloop.quota.AGY_GROUPS``) del ``quota-state.json``
+  di ``--state-dir``.
 
 Non legge e non scrive credenziali, non tocca il ``settings.json`` di agy, non installa nulla.
 Una schermata che ``parse`` non riconosce intera (un gruppo, una finestra, una riga con una
@@ -31,16 +36,16 @@ percentuale che non capisce, un valore fuori misura o sotto zero) è rifiutata: 
 registrata, che vale come lettura assente, mai come un valore (ADR 0010, D-C, «Pesi»). Esce
 con 0 se ha registrato i due gruppi, con 1 se non ha registrato nulla (CLI assente, tempo
 massimo superato, schermata rifiutata, agy uscita prima, input non vuoto, input o suoi limiti
-non riconosciuti,
-``state_dir`` non scrivibile), con il motivo su stderr e senza il testo dello schermo; con 2
-per un argomento sbagliato.
+non riconosciuti, ``state_dir`` non scrivibile), con il motivo su stderr e senza il testo dello
+schermo; con 2 per un argomento sbagliato, ``--command`` assente o fuori da ``COMMANDS``
+compreso.
 
 devloop usa queste letture solo con ``[quota] agy_reader = true``, spenta per default, che
 l'operatore accende dopo il passo sull'host di #1106 (l'onboarding della sessione interattiva,
-il timer): il formato della schermata qui sotto è quello dei campi dell'ADR, e il confronto con
+il timer): i formati della schermata sono quelli di ``devloop.agy_usage``, e il confronto con
 la schermata reale è il collaudo di ``ops/host/migrate.md``, «Il collaudo del lettore della quota
 di agy (#1106, #1198)», con uno ``state_dir`` temporaneo e agy in una ``HOME`` temporanea: lo
-script avvia ``--agy`` con il proprio ambiente, e ciò che agy scrive durante ``/usage`` resta
+script avvia ``--agy`` con il proprio ambiente, e ciò che agy scrive durante il comando resta
 nella ``HOME`` che riceve.
 """
 import argparse
@@ -86,6 +91,10 @@ PROMPT = re.compile(r'(?P<head>[ \t]*(?:(?P<border>[│┃║])[ \t]*)?[>❯›]
 VERTICAL, HORIZONTAL = '│┃║', '─━═'
 TOP, BOTTOM = ('╭┌╔┏', '╮┐╗┓'), ('╰└╚┗', '╯┘╝┛')
 RULE = re.compile(r'[ \t]*[─━═]{3,}')
+# I comandi della schermata della quota, che ``--command`` sceglie: nessun altro testo si scrive
+# nell'input di agy (#1224). ``/status`` per agy 1.6.6, con il formato a blocchi; ``/usage`` per
+# le versioni prima, con un limite per riga.
+COMMANDS = ('/status', '/usage')
 # Quanto aspettare la fine di agy dopo SIGTERM, prima di SIGKILL.
 STOP_SECONDS = 2
 
@@ -374,8 +383,12 @@ def _stop(pid, fd):
         os.waitpid(pid, 0)
 
 
-def read(command, timeout, settle, clock=time.time):
-    """Le letture dei due gruppi dalla schermata di ``/usage`` di ``command``, o ``Problem``."""
+def read(command, slash, timeout, settle, clock=time.time):
+    """Le letture dei due gruppi dalla schermata del comando ``slash`` (di ``COMMANDS``) di
+    ``command``, o ``Problem``."""
+    if slash not in COMMANDS:
+        raise Problem(f'il comando {slash!r} non è fra quelli supportati')
+    typed_command = slash.encode('ascii')
     path = shutil.which(command)
     if path is None:
         raise Problem('la CLI di agy non si trova')
@@ -396,14 +409,14 @@ def read(command, timeout, settle, clock=time.time):
         limits, written, rest = _area(before, row, column)
         if typed or written or rest:
             raise Problem("l'input di agy non è vuoto: non scrive nulla")
-        session.send(b'/usage')
+        session.send(typed_command)
         session.quiet()
         after = screen.text()
-        # Subito prima di Invio, l'intera area dell'input: gli stessi limiti, e solo /usage.
-        if (_input(after)[:2] != (row, '/usage')
-                or _area(after, row, column) != (limits, '/usage', '')
-                or not _only_typed(before, after, row, column, '/usage')):
-            raise Problem("l'input di agy non mostra solo /usage: non lo manda")
+        # Subito prima di Invio, l'intera area dell'input: gli stessi limiti, e solo il comando.
+        if (_input(after)[:2] != (row, slash)
+                or _area(after, row, column) != (limits, slash, '')
+                or not _only_typed(before, after, row, column, slash)):
+            raise Problem(f"l'input di agy non mostra solo {slash}: non lo manda")
         session.send(b'\r')
         session.quiet()
         try:
@@ -417,10 +430,13 @@ def read(command, timeout, settle, clock=time.time):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog='agy-usage.py',
-        description='Legge la quota di agy dalla schermata di /usage e la registra nello '
-                    'state_dir di devloop (#1142).')
+        description='Legge la quota di agy dalla schermata di /status o di /usage e la registra '
+                    'nello state_dir di devloop (#1142, #1224).')
     parser.add_argument('--state-dir', required=True, type=Path,
                         help='lo state_dir del progetto: vi registra quota-state.json')
+    parser.add_argument('--command', required=True, choices=COMMANDS,
+                        help='il comando della schermata della quota: /status per agy 1.6.6, '
+                             '/usage per le versioni prima')
     parser.add_argument('--agy', default='agy', help='la CLI di agy (default: agy)')
     parser.add_argument('--timeout', type=float, default=60,
                         help='il tempo massimo della lettura, in secondi (default: 60)')
@@ -433,7 +449,7 @@ def main(argv=None):
     if not args.state_dir.is_dir():
         parser.error('--state-dir non è una directory')
     try:
-        readings = read(args.agy, args.timeout, args.settle)
+        readings = read(args.agy, args.command, args.timeout, args.settle)
     except Problem as exc:
         print(f'agy-usage: {exc}: nessuna lettura registrata', file=sys.stderr)
         return 1

@@ -6382,11 +6382,13 @@ l'attesa armata male e ad aspettare il limite dell'avvio; nessun file di sistema
 
 ## Il collaudo del lettore della quota di agy (#1106, #1198)
 
-`ops/host/agy-usage.py` (#1142) legge la quota di agy dalla schermata `/usage` della sessione
-interattiva, senza prompt al modello, e la registra nello `state_dir` che riceve con
-`--state-dir` ([reference](../../docs/devloop/reference.md#agy-quota-readings)). Il suo formato
-della schermata è quello dei campi dell'ADR 0010: il confronto con la schermata reale si fa qui,
-sull'host, prima che l'operatore accenda `[quota] agy_reader`. Il 2026-12-21 una lettura con una
+`ops/host/agy-usage.py` (#1142) legge la quota di agy dalla schermata della sessione
+interattiva che sceglie `--command`: `/status` da agy 1.6.6, con il formato a blocchi di
+«Models & Quota» (#1224), `/usage` nelle versioni prima. Non manda prompt al modello, e registra
+la lettura nello `state_dir` che riceve con `--state-dir`
+([reference](../../docs/devloop/reference.md#agy-quota-readings)). I suoi formati della
+schermata sono quelli dei campi dell'ADR 0010 e quello osservato su agy 1.6.6: il confronto con
+la schermata reale si fa qui, sull'host, prima che l'operatore accenda `[quota] agy_reader`. Il 2026-12-21 una lettura con una
 versione più recente di agy ha creato una cache (`media_cas`) nella directory della CLI della
 home dell'utente degli agent, che la lista delle voci ammesse non contiene: il controllo prima di
 ogni turno ha rifiutato il turno successivo, prima del lancio del modello. Il controllo resta
@@ -6397,7 +6399,7 @@ temporanea, mai nella home operativa dell'utente degli agent, e registra la lett
 Il lettore gira come root dal checkout dell'operatore; agy la avvia un involucro, in `<tmp>`, come
 l'utente degli agent, con `HOME` e directory corrente nella home temporanea `<home-tmp>`, e il
 lettore gli passa il suo terminale virtuale. I test di devloop provano lo stesso schema con una
-CLI simulata che scrive la cache durante `/usage`, sia quando la lettura riesce sia quando
+CLI simulata che scrive la cache durante `/status` e `/usage`, sia quando la lettura riesce sia quando
 fallisce (`tests/test_ops_agy_usage.py`, `HostTrialTests`). Nessun pin, nessuno script, chiave,
 unità, sudoers o ACL nuovi; l'onboarding della sessione interattiva, le impostazioni sigillate, le
 credenziali della home operativa e il timer della lettura periodica restano il passo sull'host di
@@ -6452,46 +6454,64 @@ servizio, con l'autorizzazione dell'operatore per la fermata:
 4. **la schermata reale**, nella home temporanea: `<tmp>/agy`, in un terminale di root, apre la
    sessione interattiva. Se agy chiede l'accesso o un passo di primo avvio (l'onboarding di
    #1106), l'agent dell'host si ferma e lo chiede all'operatore, che lo fa lui in questa sessione:
-   l'accesso resta nella home temporanea e se ne va con il ripristino. Con l'input vuoto si scrive
-   `/usage`, Invio, e si confronta la schermata con quella attesa della
-   [reference](../../docs/devloop/reference.md#agy-quota-readings): deve avere una riga di titolo
-   `Gemini` e una `Claude and GPT` (o `Claude & GPT`, `Claude e GPT`) e, sotto ciascuna, una
-   riga per il limite settimanale (`Weekly` o `7-day`) e una per quello di 5 ore (`5-hour`),
-   ciascuna con la percentuale rimasta (`72% remaining` o `left`) e il tempo alla ricarica
-   (`Resets in 3d 4h`), in quest'ordine sulla stessa riga. Si annotano le percentuali e i tempi
-   per il passo 5, e si esce da agy senza mandare altro testo. Esito: la schermata uguale a quella
-   attesa, o diversa, e allora il passo 5 deve uscire con 1 e la differenza va in un'issue con la
-   sola struttura;
+   l'accesso resta nella home temporanea e se ne va con il ripristino. Prima di scrivere, si
+   annota la struttura del campo di input (#1224): quante righe dello schermo cominciano con un
+   indicatore del prompt (`>`, `❯` o `›`, dopo al più il bordo di un riquadro), e se l'input è in
+   un riquadro o fra due righe orizzontali. Deve essercene una sola: con due righe simili a un
+   prompt (come in un tentativo locale) non si sceglie una riga per posizione e non si assume che
+   l'altra sia innocua; il passo 5 deve uscire con 1 con `l'input di agy non si riconosce (2
+   righe con il prompt)`, e la struttura delle due righe va in un'issue. Con l'input vuoto si
+   scrive il comando, `/status` per agy 1.6.6 (la versione del passo 3) o `/usage` per una versione
+   prima, Invio, e si confronta la schermata con quella attesa della
+   [reference](../../docs/devloop/reference.md#agy-quota-readings). Con `/status`, in «Models &
+   Quota»: una riga di titolo `GEMINI MODELS` e una `CLAUDE AND GPT MODELS` e, sotto ciascuna,
+   per il limite settimanale (`Weekly Limit Remaining`) e per quello di 5 ore (`Five Hour Limit
+   Remaining`) tre righe: l'etichetta, la barra con la percentuale rimasta (`63.50%`), e la
+   ricarica (`Refreshes in 2d 1h 4m`) o `Quota available`, solo con il 100%. Con `/usage`: una
+   riga di titolo `Gemini` e una `Claude and GPT` (o `Claude & GPT`, `Claude e GPT`) e, sotto
+   ciascuna, una riga per il limite settimanale (`Weekly` o `7-day`) e una per quello di 5 ore
+   (`5-hour`), ciascuna con la percentuale rimasta (`72% remaining` o `left`) e il tempo alla
+   ricarica (`Resets in 3d 4h`), in quest'ordine sulla stessa riga. Si annotano il comando, le
+   percentuali e i tempi per il passo 5, e si esce da agy senza mandare altro testo. Esito: la
+   schermata uguale a quella attesa, o diversa, e allora il passo 5 deve uscire con 1 e la
+   differenza va in un'issue con la sola struttura;
 
 5. **la lettura**, nello `state_dir` temporaneo:
 
    ```bash
    cd <tmp>
-   python3 -I <checkout>/ops/host/agy-usage.py --state-dir <tmp>/state --agy <tmp>/agy
+   python3 -I <checkout>/ops/host/agy-usage.py --state-dir <tmp>/state --command /status --agy <tmp>/agy
    echo "exit $?"
    python3 -I -m json.tool <tmp>/state/quota-state.json
    ```
 
-   Gli esiti, con il codice di uscita dello script:
+   `--command` è il comando del passo 4: `/status` per agy 1.6.6, `--command /usage` per una
+   versione prima. Gli esiti, con il codice di uscita dello script:
 
    - **esce con 0**: ha registrato i due gruppi, e stampa `agy-gemini: lettura delle <ora>
      registrata` e `agy-claude-gpt: lettura delle <ora> registrata`. `json.tool` deve mostrare
      in `groups` solo `agy-gemini` e `agy-claude-gpt`, ciascuno con `read_at` e le finestre
      `seven_day` e `five_hour`, ognuna con i soli `used_percent`, 100 meno la percentuale
-     rimasta del passo 4, e `resets_at`, `read_at` più il tempo alla ricarica (UTC). Una
+     rimasta del passo 4, e `resets_at`, `read_at` più il tempo alla ricarica (UTC); una
+     finestra con `Quota available` ha `used_percent` 0 e nessun `resets_at`. Una
      percentuale o una ricarica che non coincide è una schermata letta male: non si accende
      `agy_reader`, e si apre un'issue con la sola struttura;
    - **esce con 1**: non ha registrato nulla. Stampa su stderr `agy-usage: <motivo>: nessuna
      lettura registrata`, senza il testo dello schermo, e `json.tool` non trova il file. Con
-     `non è un limite riconosciuto`, `manca il gruppo …` o `manca il limite …`, la schermata reale
-     non è quella attesa: un'issue con la sola struttura del passo 4. Con `l'input di agy non si
-     riconosce`, `non ha limiti riconosciuti`, `non è vuoto` o `non mostra solo /usage`, agy
+     `non è un limite riconosciuto`, `non è la percentuale rimasta …`, `non è la ricarica …`,
+     `è incompleto`, `ha un valore che non si legge`, `manca il gruppo …` o `manca il limite …`,
+     la schermata reale non è quella attesa: un'issue con la sola struttura del passo 4. Con
+     `l'input di agy non si riconosce (2 righe con il prompt)` e due righe simili a un prompt
+     al passo 4, il campo di input è ambiguo: un'issue con la sola struttura delle due righe, senza
+     ripetere. Con `l'input di agy non si riconosce`, `non ha limiti riconosciuti`, `non è vuoto` o
+     `non mostra solo /status` (`/usage`) negli altri casi, agy
      mostrava un'altra schermata (un accesso, un primo avvio, un input diverso): si torna al
      passo 4. Con `la CLI di agy non si trova`, `tempo massimo superato` o `agy è uscita prima
      della lettura`, si controlla l'involucro (`<tmp>/agy --version`) e si ripete una volta,
      poi lo si dice all'operatore;
    - **esce con 2**: un argomento sbagliato (`--state-dir` che non è una directory, un
-     `--timeout` o un `--settle` non sopra 0): si corregge il comando;
+     `--timeout` o un `--settle` non sopra 0, `--command` assente o diverso da `/status` e
+     `/usage`): si corregge il comando;
 
 6. **la home operativa dopo la lettura**, qualunque sia l'esito del passo 5:
 
