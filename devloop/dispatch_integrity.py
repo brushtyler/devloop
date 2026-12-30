@@ -17,7 +17,9 @@ token). On that head:
   its file at the merge base with that text, and the digest of that file
   (``integrity.identify``): a merge base whose file changed has none of the lines covered,
   but those a withdrawal with a citation still found in its source covers on the former base
-  and the alignment of the two files names uniquely (#1215, ``integrity.carry``).
+  and the alignment of the two files names uniquely (#1215, ``integrity.carry``); a closed
+  finding without its lines covers by its fingerprint only on the merge base of its round
+  (``_rebased_without_lines``).
 
 A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
 finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
@@ -56,7 +58,22 @@ def withdrawn_citations(closures):
             and isinstance(c.get('citation'), dict)}
 
 
-def covered_fingerprints(reviews, closures, reduced=False):
+def integrity_rounds(reviews):
+    """``(receipt, finding)`` of each finding of the rounds of the integrity check in
+    ``reviews``: ``receipt`` the ``base`` and ``head`` its round was checked on, None when its
+    record has none it can read."""
+    for record in reviews:
+        if owner_of(record) != INTEGRITY:
+            continue
+        receipt = record.get('receipt')
+        if not isinstance(receipt, dict) \
+                or not all(isinstance(receipt.get(k), str) for k in ('base', 'head')):
+            receipt = None
+        for f in record['blocking_findings']:
+            yield receipt, f
+
+
+def covered_fingerprints(reviews, closures, reduced=False, rebased=()):
     """The fingerprints of the hits the integrity findings of ``reviews`` already cover: those
     still open, those withdrawn, and those the operator closed. One closed ``resolved`` by the
     check covers nothing: when the hit comes back, it is a new finding. One withdrawn, or
@@ -64,10 +81,12 @@ def covered_fingerprints(reviews, closures, reduced=False):
     not its fingerprint, which does not tell them apart (#986). Of a hit ``reduced`` to the
     lines left beyond them (``uncovered``), only those still open: its count is the number of
     those lines, not the balance of its file, and the balance a closed finding without lines
-    recorded would cover it by chance."""
+    recorded would cover it by chance. Nor one closed without lines whose key is in
+    ``rebased`` (``IntegrityMixin._rebased_without_lines``, #1215): its file changed at the
+    merge base since its round, and the balance it covered may now be of other lines."""
     opened = integrity_findings(reviews)
     still_open = {f['key'] for f in open_findings(reviews, closures)}
-    kept = set() if reduced else _kept(closures)
+    kept = set() if reduced else _kept(closures) - set(rebased)
     return {f.get('fingerprint') for key, f in opened.items()
             if key in still_open or key in kept and not isinstance(f.get('removed'), list)}
 
@@ -127,9 +146,11 @@ class IntegrityMixin:
         # that same base only; the lines removed beyond them are a hit.
         bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
                  for path in {hit.path for hit in hits if hit.removed}}
+        counting = {hit.fingerprint for hit in hits if hit.removed}
         hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]
         removals = covered_removals(pr.reviews, pr.closures)
         self._carry_withdrawals(pr, receipt, hits, bases, removals)
+        rebased = self._rebased_without_lines(pr, receipt, counting, bases)
         pairs = uncovered(hits, removals)
         hits = [hit for hit, _ in pairs]
         present = {hit.fingerprint for hit in hits}
@@ -141,7 +162,7 @@ class IntegrityMixin:
         if resolved:
             self._publish_closures(pr, resolved)
             self.log(f'  integrity: {len(resolved)} findings resolved on {pr.head_sha[:12]}')
-        covered = {reduced: covered_fingerprints(pr.reviews, pr.closures, reduced)
+        covered = {reduced: covered_fingerprints(pr.reviews, pr.closures, reduced, rebased)
                    for reduced in (False, True)}
         new = [hit for hit, reduced in pairs if hit.fingerprint not in covered[reduced]]
         if not new:
@@ -181,38 +202,61 @@ class IntegrityMixin:
         if not wanted or not cited:
             return
         sources = []
-        for record in pr.reviews:
-            old = record.get('receipt')
-            if owner_of(record) != INTEGRITY or not isinstance(old, dict) \
-                    or not all(isinstance(old.get(k), str) for k in ('base', 'head')):
+        for old, f in integrity_rounds(pr.reviews):
+            where, removed = (f.get('rule'), f.get('file')), f.get('removed')
+            if old is None or f.get('key') not in cited or where not in wanted \
+                    or not isinstance(removed, list):
                 continue
-            for f in record['blocking_findings']:
-                where, removed = (f.get('rule'), f.get('file')), f.get('removed')
-                if f.get('key') not in cited or where not in wanted \
-                        or not isinstance(removed, list):
-                    continue
-                new = bases[where[1]]
-                tag = '@' + base_digest(new)
-                former = [d for d in removed if isinstance(d, str) and not d.endswith(tag)]
-                if not former:
-                    continue
-                try:
-                    text = self.ws.diff_texts(old['base'], old['head'], where[1])[0]
-                except WorkspaceError:
-                    text = None
-                carried = carry(former, text, new) if text is not None else {}
-                if not carried:
-                    continue
-                if not sources:
-                    sources.append(self._citation_sources(pr.issue))
-                if self._cited(sources[0], cited[f['key']]) is None:
-                    self.log(f'  integrity: {f["key"]} not carried to base '
-                             f'{receipt["base"][:12]}: its citation is no longer found')
-                    continue
-                removals.setdefault(where, Counter()).update(carried.values())
-                self.log(f'  integrity: {f["key"]}, withdrawn on base {old["base"][:12]} '
-                         f'({where[1]} {base_digest(text)}), covers {len(carried)} lines on '
-                         f'base {receipt["base"][:12]} ({tag[1:]})')
+            new = bases[where[1]]
+            tag = '@' + base_digest(new)
+            former = [d for d in removed if isinstance(d, str) and not d.endswith(tag)]
+            if not former:
+                continue
+            text = self._former_text(old, where[1])
+            carried = carry(former, text, new) if text is not None else {}
+            if not carried:
+                continue
+            if not sources:
+                sources.append(self._citation_sources(pr.issue))
+            if self._cited(sources[0], cited[f['key']]) is None:
+                self.log(f'  integrity: {f["key"]} not carried to base '
+                         f'{receipt["base"][:12]}: its citation is no longer found')
+                continue
+            removals.setdefault(where, Counter()).update(carried.values())
+            self.log(f'  integrity: {f["key"]}, withdrawn on base {old["base"][:12]} '
+                     f'({where[1]} {base_digest(text)}), covers {len(carried)} lines on '
+                     f'base {receipt["base"][:12]} ({tag[1:]})')
+
+    def _former_text(self, old, path):
+        """The text of ``path`` at the merge base of ``old``, the receipt of a former round of
+        the check; None when it cannot be read there."""
+        try:
+            return self.ws.diff_texts(old['base'], old['head'], path)[0]
+        except WorkspaceError:
+            return None
+
+    def _rebased_without_lines(self, pr, receipt, counting, bases):
+        """The keys of the findings withdrawn, or closed by the operator, without the lines of
+        the base they cover (written before #986, or whose identities a record too long for
+        GitHub dropped) of a hit that counts lines (``counting``, its fingerprint) whose file
+        at the merge base of ``receipt`` (``bases``) is no longer the one of their round, or
+        whose file there cannot be read (#1215). Their fingerprint, the balance of the file,
+        then no longer tells which lines they covered, so it covers nothing
+        (``covered_fingerprints``): the hit is a new finding, to close again."""
+        kept, rebased = _kept(pr.closures), set()
+        for old, f in integrity_rounds(pr.reviews):
+            path = f.get('file')
+            if f.get('key') not in kept or isinstance(f.get('removed'), list) \
+                    or f.get('fingerprint') not in counting or path not in bases:
+                continue
+            if old is not None and bases[path] is not None \
+                    and self._former_text(old, path) == bases[path]:
+                continue
+            rebased.add(f['key'])
+            self.log(f'  integrity: {f["key"]}, closed without its lines, does not cover '
+                     f'{path} on base {receipt["base"][:12]}: the file is not the one of its '
+                     f'round')
+        return rebased
 
     def _log_renames(self, renames, head):
         if renames:

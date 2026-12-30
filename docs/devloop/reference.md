@@ -2042,14 +2042,17 @@ line of the former base to the new one when the file at the former base, read at
 of the `base` and `head` of the receipt of its round, has the digest its identities name; the
 alignment of the two files (`difflib`, on the digests of the lines), from their start and from
 their end, keeps the line at the same line of the new base; the smallest context that tells the
-line apart from those with its text in the former base appears once in the new one, around that
-line; and the citation is still found in its source. The line then counts as covered with its
+line apart from those with its text in the former base, never less than the line before and the
+one after it, appears once in the new one, around that line; and the citation is still found in
+its source. The line then counts as covered with its
 identity in the new base; the records are unchanged, and the log of the dispatcher names the
 finding, the commit of both bases and the digest of the file at each. Any other case, a
 withdrawal closed by the operator included, is a new hit as before. Without the file at the merge base, or when it does not hold the line where the
 diff says, the hit records no lines. A record too long for a GitHub comment drops the
 identities before it is written, longest list first, and those findings, like one with no lines,
-cover by their fingerprint only, as those written before #986
+cover by their fingerprint only, as those written before #986, and only while the file at the
+merge base is the one at the merge base of the receipt of their round: when it changed, or
+cannot be read there, the fingerprint covers nothing and the hit is a new finding (#1215)
 ([When a withdrawn finding comes back](guide.md#when-a-withdrawn-finding-comes-back)). The
 reviewer sees it among the open findings, the fix
 receives it as the others, and the fix of a round of the check does not wait for the CI of its

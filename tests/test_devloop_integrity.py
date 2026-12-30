@@ -412,6 +412,28 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(integrity.carry([a.replace(integrity.base_digest(old), 'f' * 12)],
                                          old, new), {})
 
+    def test_a_line_alone_on_the_old_base_is_carried_past_the_same_line_of_another_test(self):
+        """#1215: the assertion is the only one with its text on the former base; the new base
+        adds before it another test with the same assertion. Its context, the line before and
+        the one after it, is once on the new base, around the line the alignments name, so the
+        line is carried. The same block copied next to it, context and all, is not."""
+        same = '    expect(result).toBe(true);'
+        block = ['describe("a", () => {', '  const result = a();', same, '});']
+        other = ['describe("b", () => {', '  const result = b();', same, '});']
+        old, new = '\n'.join(block), '\n'.join(other + block)
+        (hit,) = scan(file_diff('src/a.spec.ts', removed=[same], old=3))
+        ((_, a),) = integrity.identify(hit, old).removed
+        (on_new,) = scan(file_diff('src/a.spec.ts', removed=[same], old=7))
+        ((_, b),) = integrity.identify(on_new, new).removed
+        self.assertEqual(integrity.carry([a], old, new), {a: b})
+        self.assertEqual(b, f'{integrity.line_digest(same)}:1@{integrity.base_digest(new)}')
+        # The other test before and after it: the line between them is still the one.
+        around = '\n'.join(other + block + other)
+        self.assertEqual(integrity.carry([a], old, around),
+                         {a: f'{integrity.line_digest(same)}:1@{integrity.base_digest(around)}'})
+        # The same block twice: the alignments, or the context, cannot tell which.
+        self.assertEqual(integrity.carry([a], old, '\n'.join(block + block)), {})
+
 
 class CitationTests(unittest.TestCase):
     def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
@@ -963,6 +985,37 @@ class DispatcherTests(Flow, unittest.TestCase):
                     self.assertEqual((finding_['key'], finding_['line']),
                                      ('3/integrity/R3-1', 11))
         self.assertTrue(any('citation is no longer found' in line for line in self.logs))
+
+    def test_on_an_advanced_base_a_withdrawal_without_lines_covers_nothing(self):
+        """#1215: a withdrawal whose record has no lines (dropped for a record too long, or
+        written before #986) covers its hit by its fingerprint, the balance of the file, only
+        on the base of its round. On a base that changed the file, the same removal and the
+        removal of another assertion with the same balance are a finding again; on the same
+        base, the same removal is still covered."""
+        texts, diff_texts = self.advanced_base()
+        path = 'apps/web/src/selector-search.spec.ts'
+        assertion = "    expect(teamFilterSearch('ro')).toEqual(['rossi']);"
+        leading = "    expect(withLeading('a')).toBe('a');"
+        with mock.patch.object(FakeWS, 'diff_texts', diff_texts):
+            self.withdrawn_round(file_diff(path, removed=[assertion], old=5))
+            pr_ = self.d.snapshot().prs[0]
+            (record,) = [r for r in pr_.reviews if r.get('reviewer') == 'integrity']
+            del record['blocking_findings'][0]['removed']
+            self.ws.integrity_text = file_diff(path, removed=[assertion], old=5)
+            self.assertIsNone(self.d._integrity_check(pr_, {'base': BASE, 'head': SHA1}, 3, 5,
+                                                      'pass'))
+            receipt = {'base': NEW_BASE, 'head': SHA1}
+            for name, diff in (('same', file_diff(path, removed=[assertion], old=11)),
+                               ('another', file_diff(path, removed=[leading], old=14))):
+                with self.subTest(case=name):
+                    self.ws.integrity_text = diff
+                    record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+                    self.assertIsNotNone(record)
+                    (finding_,) = record['blocking_findings']
+                    self.assertEqual((finding_['key'], finding_['line']),
+                                     ('3/integrity/R3-1', 11 if name == 'same' else 14))
+        self.assertTrue(any('closed without its lines' in line and NEW_BASE[:12] in line
+                            for line in self.logs))
 
     def test_the_identities_give_way_to_a_record_too_long(self):
         """#986: the identities of the removed lines never make the record of the round too

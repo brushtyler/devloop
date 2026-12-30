@@ -601,14 +601,19 @@ The check runs again on each new head, against the base of the PR, and a finding
   carries a withdrawal over only line by line, and only when it can tell which line of the new
   base is the one withdrawn (#1215): the line is unchanged in the alignment of the two files,
   read from their start and from their end, and its context, the fewest lines around it that
-  tell it apart from the lines with its text, appears once in the new base, around that line.
-  The withdrawal must also be one with a citation, still found in its source, and the file at
-  the former base must still be readable, from the receipt of the round of the finding. The
-  removal of a line so carried is no new finding and opens no round; the log names the finding,
-  the commit of both bases and the digest of the file at each. A line removed beyond them, a
-  line the new base changed, one whose context it repeats (the block of the assertion added
-  twice, say), a withdrawal closed by the operator, or a citation no longer found is a new
-  finding, as before, to close again with its citation.
+  tell it apart from the lines with its text, and at least the line before and the one after
+  it, appears once in the new base, around that line. So the same assertion in another test
+  the new base adds, with other lines around it, does not stop the withdrawal. The withdrawal
+  must also be one with a citation, still found in its source, and the file at the former base
+  must still be readable, from the receipt of the round of the finding. The removal of a line
+  so carried is no new finding and opens no round; the log names the finding, the commit of
+  both bases and the digest of the file at each. A line removed beyond them, a line the new
+  base changed, one whose context it repeats (the block of the assertion added twice, say), a
+  withdrawal closed by the operator, or a citation no longer found is a new finding, as before,
+  to close again with its citation. So is a removal whose closed finding does not record its
+  lines (one too long for a GitHub comment, or written before #986): it covers its hit by its
+  net count only on the merge base of its round, and on a new one that changed the file, or
+  cannot be read, it is a new finding, whatever lines the head removes.
 - **The other rules** cover the line they name, by its text: the same line on a later head is
   the same finding, and one more line with the same text is a new one.
 

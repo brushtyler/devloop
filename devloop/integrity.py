@@ -224,9 +224,12 @@ def _matches(lines, window, size):
 
 
 def _context(lines, at):
-    """The smallest window around the line ``at`` of ``lines`` that no other line has: the
-    context that tells it apart from the lines with its text."""
-    size = 0
+    """The smallest window around the line ``at`` of ``lines`` that no other line has, and
+    never less than the line before and the line after it: the context that tells it apart
+    from the lines with its text. A line alone in its file with its text is thus still named
+    by its neighbours, which a test with the same line added elsewhere does not have (#1215),
+    while a block of the same text copied next to it does."""
+    size = 1
     while len(_matches(lines, _window(lines, at, size), size)) > 1:
         size += 1
     return _window(lines, at, size), size
@@ -238,11 +241,13 @@ def carry(identities, old, new):
     text of that file at the merge base now, keeps unchanged, with their identity in ``new``. A
     line is carried only when its match in ``new`` is unique: the alignment of the two texts
     from their start and the one from their end keep it at the same line of ``new``, and the
-    smallest context that tells it apart from the lines of the same text in ``old`` is in
-    ``new`` once, around that same line. A line ``new`` changed or dropped, one the alignments
-    place apart, or one whose context ``new`` repeats (a block of the same text added next to
-    it, say) is not carried: its removal is a new hit, as before. An identity of another base
-    than ``old`` is never carried."""
+    smallest context that tells it apart from the lines of the same text in ``old``, at least
+    the line before and the one after it (``_context``), is in ``new`` once, around that same
+    line: the same line in another test ``new`` adds, with other neighbours, does not stop it.
+    A line ``new`` changed or dropped, one the alignments place apart, or one whose context
+    ``new`` changed or repeats (a block of the same text added next to it, say) is not carried:
+    its removal is a new hit, as before. An identity of another base than ``old`` is never
+    carried."""
     a = [line_digest(t) for t in old.split('\n')]
     b = [line_digest(t) for t in new.split('\n')]
     forward = _aligned(a, b)
