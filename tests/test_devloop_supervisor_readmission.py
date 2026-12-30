@@ -78,6 +78,23 @@ class RunbookRuleTests(unittest.TestCase):
             'still at `<candidate-base>`'))
         self.assertNotIn(docs.normalize('git diff --name-only <candidate> <head>'), part.text)
 
+    def test_a_tree_carries_its_base_since_merge_base_refuses_a_tree(self):
+        # R2-1: `git merge-base` fails on a tree ("is a tree, not a commit"), so the base of a
+        # tree comes from the trusted context, and only a commit goes through merge-base.
+        docs.assert_documented(self, section(), phrases=(
+            'with a tree also the full hash of the commit of `main` it was tested on, its base',
+            'For a commit, `git merge-base origin/main <candidate>`',
+            'For a tree, the base named in the trusted context, used as it is',
+            '`git merge-base` accepts only commits and fails on a tree',
+            'Without that base, the reference is incomplete: do not readmit',
+            '`git diff <candidate-base> <tree>` from the base of the trusted context',
+            # The synthetic case: a tree, with `main` advanced on an independent file.
+            '**Reuse admitted, with a tree.**',
+            '`main` has then changed a file the tree does not touch',
+            '`git merge-base origin/main f00d…` fails, since a tree is not a commit',
+            'the tested change is `git diff ba5e… f00d…`',
+            'Had #N named the tree without its base, the reference would be incomplete'))
+
     def test_private_references_stay_in_the_authorized_channel(self):
         docs.assert_documented(self, section(), phrases=(
             '**The references of a private repository stay in the authorized channel**',
