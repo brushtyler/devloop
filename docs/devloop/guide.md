@@ -3901,9 +3901,15 @@ in the log of the loop alone, and without `[notify]` too.
 - **The daily limit of the blocked backlog** holds for the same block, the same work with the
   same reasons: its reopening on the UTC day it was told is a new episode, with a line in the
   log alone, and so is the resolution of that episode. A block with other work or other reasons
-  is told, also when it changes while its episode is open: that episode ends, with its
-  resolution, and the new block opens a new episode at once, since the condition already
-  lasted. The blocked backlog never changes labels, priorities, decisions nor the admission:
+  is told when it opens a new episode. **A change of the blocked work while its episode is
+  open** (#1209), such as an escalation removed with the rest still blocked and no turn
+  started in between, is the same stop: the episode stays, with its key and its start, and
+  neither its resolution nor a new notice goes; the work blocked now is updated in
+  `queue-notices.json` (`items`) and in a line of the log of the loop. Only an episode not told
+  yet, whose block the daily limit held back, is told then, once, if its new block was not told
+  that UTC day. The resolution goes when the condition really ends, and a stop after it is a new
+  episode, told within the same daily limit. The blocked backlog never changes labels,
+  priorities, decisions nor the admission:
   the escalated issues are read from GitHub (`agent:needs-operator`, `agent:needs-supervisor`)
   only at the ticks when nothing else moves. A ready issue that may start stays the stopped
   queue, as before; one that a capacity limit does not let start is no movement (#1156).

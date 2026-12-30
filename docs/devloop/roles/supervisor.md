@@ -538,6 +538,11 @@ for every project devloop serves.
   the same issues and pull requests stopped) do not send it again, at a wake-up or a periodic
   check. When it changes (another cause, other issues or pull requests stopped), send a new
   message, which says what changed. Note each message in the journal, with the block it reports.
+  The blocked backlog is the exception (#1209): while no turn can start and admitted work stays
+  blocked, a change of the list of the blocked work is the same stop, and devloop keeps its
+  episode and its key without a new notice nor a resolution. Do not send a new message for that
+  change alone: note it in the journal, with the work blocked now. Send one when devloop opens a
+  new episode, after a real end of the stop.
 - **The saturation of the queue reaches you in the stream** (from #1156). devloop tells it, urgent,
   in the mailbox of the operator, and writes its opening and its end in the stream of the events
   with the same key: `queue-saturated:-:<cause>.<since> (activation) urgent since …; next: …`,
