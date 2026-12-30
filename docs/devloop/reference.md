@@ -3972,6 +3972,25 @@ and the query (the arguments of its `gh api`): another identity, another query, 
 repository or another project starts from the first page, with its own file. Nothing is shared
 between projects, and each reads with the credentials already configured for it.
 
+The paginated GraphQL reads of the same client have the same checkpoints, in the same files
+(#1218): the lists (the open issues, those with a label, the open, merged and branch PRs, the PRs
+of a search), the comments of an issue or a PR (`issue`), and the timelines of an issue, read
+forwards with `$after` (its text, label events and comments, `issue_history`) or backwards with
+`$before` (the additions of its "blocked by", `issue_dependencies`). Their next page is the
+variables of its pagination (`[["after", "<cursor>"]]`, `[["before", "<cursor>"]]`, with the
+`$first` of a list), and their query is the `gh api graphql` of the first page, with the most
+nodes a list reads (`limit=<N>`): the same list with another limit is another logical read. The
+read resumed asks for the next page in the same direction, with the cursor GitHub gave, and
+puts the pages together as an uninterrupted read does: every node once, in the order of the
+pages, the oldest page (the last read) first for a timeline read backwards, so the events of the
+same second keep the order of the timeline; the stop of each read is as before (the most nodes of a list, the
+last page, the 100 pages of `issue_history`, the "blocked by" of every open or dropped block
+found), as are its completeness (`complete` of `issue_history`) and which page gives the text
+(the last for `issue_history`, the first for `issue` and `issue_dependencies`). The pages read
+before the interruption are those of when they were read, at most two hours earlier, as for REST.
+`run.log` names them `gh api graphql (<read>)`, such as `gh api graphql (timeline of #7):
+resumed from page 2, …`.
+
 - **The result is confirmed only complete.** A read stopped on a page (a limit, a transient
   error, a timeout, no time left, a restart of `devloop run` or of `devloop watch`) fails as a
   call that fails, with no partial result; the read that reaches its last page returns every
@@ -3990,19 +4009,20 @@ between projects, and each reads with the credentials already configured for it.
   a transient error (the object no longer exists, a query refused) fails the read and drops its
   checkpoint: the next attempt starts from the first page.
 - **Diagnosis.** A checkpoint that cannot be read or written is logged (`the checkpoint of the
-  paginated read could not be recorded`) and the read goes on, from the first page or without
-  a checkpoint. Removing `<state_dir>/api-pages/` with the loop stopped only makes the reads
-  stopped meanwhile start from their first page. A client without the wait (a `GitHub` built
-  without `limit`) leaves the pagination to `gh api --paginate`, as before.
+  paginated read could not be recorded`, or `could not be read` for one whose pages or next
+  page cannot be parsed again, which is dropped) and the read goes on, from the first page or
+  without a checkpoint. Removing `<state_dir>/api-pages/` with the loop stopped only makes the
+  reads stopped meanwhile start from their first page. A client without the wait (a `GitHub`
+  built without `limit`) leaves the pagination to `gh api --paginate`, as before, and reads the
+  GraphQL pages without a checkpoint.
 
 The guarantee is about the results of the paginated reads, not about what is done with them:
 the deliveries of `devloop watch` (stdout, `--exec`: the state saved before the lines are
 delivered, a line lost rather than repeated) and of the [stream of the
 events](#the-stream-of-the-events) keep their own guarantees, and a checkpoint never moves the
 cursor of `devloop watch` nor stands for it ([guide](guide.md#waking-the-supervising-agent)).
-The paginated GraphQL reads have no checkpoint yet (#1218), and a read that the next tick or
-round asks with another query (another `since`) is another logical read, from its first page
-(#1219).
+A read that the next tick or round asks with another query (another `since`) is another logical
+read, from its first page (#1219).
 
 ### Clone and fetch of the managed repository
 

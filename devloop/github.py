@@ -395,6 +395,14 @@ def _endpoint(args):
     return args[at] if at is not None else None
 
 
+def _graphql_data(output):
+    """The ``data`` of the answer of `gh api graphql` printed as ``output``, ``{}`` without
+    one; ``ValueError`` when ``output`` is not JSON."""
+    raw = json.loads(output or 'null')
+    data = raw.get('data') if isinstance(raw, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
 def _resumable(done):
     """Whether a page of a paginated read that failed with ``done`` may give its answer at a
     new attempt (#1161): not sent or refused for a limit of the GitHub API, or failed for a
@@ -503,9 +511,9 @@ class GitHub:
         # (``apilimit.Limit``, #1159), shared by the processes of the project, or None: then a
         # refusal for a limit is a failed call as any other.
         self.limit = limit
-        # The checkpoints of the paginated REST reads of the same identity in the same
-        # state_dir (``apipages.Pages``, #1161), with ``limit`` alone: its `gh api` print the
-        # headers of the answers, where GitHub links the next page.
+        # The checkpoints of the paginated REST and GraphQL reads of the same identity in the
+        # same state_dir (``apipages.Pages``, #1161, #1218), with ``limit`` alone: its `gh api`
+        # print the headers of the answers, where GitHub links the next REST page.
         self.pages = (Pages(limit.state_dir, limit.key, clock=limit.now)
                       if limit is not None else None)
         self._run = run
@@ -652,41 +660,78 @@ class GitHub:
         the read goes on as without it."""
         query = [a for a in args if a != '--paginate']
         at = _endpoint_at(query)
-        call = _without_host_details(' '.join(query[:2]))
-        checkpoint = self.pages.of(self.repo, query)
-        try:
-            saved = checkpoint.load()
-        except OSError as exc:
-            self.log(f'gh {call}: the checkpoint of the paginated read could not be read '
-                     f'({type(exc).__name__}); read from the first page')
-            saved = None
-        pages, endpoint = saved if saved is not None else ([], query[at])
+        done, pages = self._read_pages(
+            _without_host_details(' '.join(query[:2])), query, query[at],
+            lambda endpoint: (*query[:at], endpoint, *query[at + 1:]),
+            lambda done, pages: next_page(getattr(done, 'headers', '')))
+        if done.returncode != 0:
+            done.stdout = ''.join(pages) + (done.stdout or '')
+            if check:
+                self._failed(args, done, attempts=getattr(done, 'attempts', 1))
+            return done
+        done.stdout = ''.join(pages)
+        return done
+
+    def _read_pages(self, call, key, start, page, follow, parse=str):
+        """The pages of a paginated read (``_paged``, ``_graphql_pages``): ``(done, pages)``,
+        ``done`` the result of its last call (a failure when its returncode is not 0, the read
+        stopped there) and ``pages`` what ``parse`` made of the output of each page read, in
+        their order. ``start`` is the address of the first page, ``page(address)`` the
+        arguments of the `gh` that reads the page at ``address`` and ``follow(done, pages)``
+        the address of the page after ``pages``, None after the last; an address is a string.
+
+        With ``pages`` (#1161, #1218) the checkpoint of the logical read (``key``, with the
+        repository and the identity of ``pages``) holds the output of the pages read and the
+        address of the next after each page with a next one, and the same read asked again
+        starts from there. A page that fails drops it unless a new attempt may give its
+        answer (``_resumable``, a timeout, no time left); the read that reaches its last page
+        drops it. A checkpoint that cannot be read, written, or parsed again is logged: the read
+        goes on as without it, from its first page when it cannot be resumed. ``call`` names
+        the read in the log, without the details of the host."""
+        checkpoint = self.pages.of(self.repo, key) if self.pages is not None else None
+        saved = None
+        if checkpoint is not None:
+            try:
+                saved = checkpoint.load()
+            except OSError as exc:
+                self.log(f'gh {call}: the checkpoint of the paginated read could not be read '
+                         f'({type(exc).__name__}); read from the first page')
+        outputs, pages, address = [], [], start
         if saved is not None:
-            self.log(f'gh {call}: resumed from page {len(pages) + 1}, after the {len(pages)} '
-                     f'pages of the checkpoint of {self.pages.identity}')
+            try:
+                pages = [parse(output) for output in saved[0]]
+                page(saved[1])
+            except (ValueError, TypeError, RecursionError) as exc:
+                self.log(f'gh {call}: the checkpoint of the paginated read could not be read '
+                         f'({type(exc).__name__}); read from the first page')
+                self._checkpoint(call, checkpoint.drop)
+                saved, pages = None, []
+            else:
+                outputs, address = saved
+                self.log(f'gh {call}: resumed from page {len(pages) + 1}, after the '
+                         f'{len(pages)} pages of the checkpoint of {self.pages.identity}')
         recorded, failed = saved is not None, False
         while True:
-            done = self._gh(*query[:at], endpoint, *query[at + 1:], check=False)
+            done = self._gh(*page(address), check=False)
             if done.returncode != 0:
-                if not _resumable(done):
+                if checkpoint is not None and not _resumable(done):
                     self._checkpoint(call, checkpoint.drop)
-                done.stdout = ''.join(pages) + (done.stdout or '')
-                if check:
-                    self._failed(args, done, attempts=getattr(done, 'attempts', 1))
-                return done
-            pages.append(done.stdout or '')
-            endpoint = next_page(getattr(done, 'headers', ''))
-            if endpoint is None:
+                return done, pages
+            outputs.append(done.stdout or '')
+            pages.append(parse(outputs[-1]))
+            address = follow(done, pages)
+            if address is None:
                 break
+            if checkpoint is None:
+                continue
             if not recorded:
                 self._checkpoint(call, self.pages.prune)
             recorded = True
             if not failed:
-                failed = not self._checkpoint(call, lambda: checkpoint.save(pages, endpoint))
+                failed = not self._checkpoint(call, lambda: checkpoint.save(outputs, address))
         if recorded:
             self._checkpoint(call, checkpoint.drop)
-        done.stdout = ''.join(pages)
-        return done
+        return done, pages
 
     def _checkpoint(self, call, action):
         """Run ``action`` on the checkpoints of ``pages`` (#1161): False, and logged, when the
@@ -848,32 +893,76 @@ class GitHub:
         ``variables`` (``(name, value)``: an int as a number, anything else as a string),
         ``$owner`` and ``$name`` of the repository with ``repo``, and the extra ``headers`` of
         `gh api` (``-H``)."""
+        return _graphql_data(self._gh(*self._graphql_args(query, variables, repo,
+                                                          headers)).stdout)
+
+    def _graphql_args(self, query, variables, repo, headers):
+        """The arguments of the `gh api graphql` of ``_graphql``."""
         args = ['api', 'graphql', '-f', f'query={query}']
         if repo:
             owner, name = self.repo.split('/', 1)
             variables = (('owner', owner), ('name', name), *variables)
         for key, value in variables:
             args += ['-F' if isinstance(value, int) else '-f', f'{key}={value}']
-        args += headers
-        return (self._json(*args) or {}).get('data') or {}
+        return [*args, *headers]
+
+    def _graphql_pages(self, name, query, variables, follow, scope=(), repo=True, headers=()):
+        """The ``data`` of each page of the paginated GraphQL ``query`` (#1218), in the order
+        read, as ``_graphql`` gives it: ``follow(pages)`` gives the variables of the
+        pagination (``$first``, ``$after``, ``$before``) of the page after ``pages``, the
+        ``data`` of those read (``[]`` for the first), and None after the last; ``variables``
+        are those of every page. ``scope`` is what else tells the logical read from another
+        with the same first page (the most nodes it reads), ``name`` the read in the log.
+
+        Each page is a call of ``_gh``, with the wait, the repetitions and the record of the
+        limits of any call, and with ``pages`` the read has the checkpoint of ``_read_pages``,
+        its address the variables of the pagination of the next page: a read stopped by a
+        limit, an error or a restart starts again from that page, in the same direction, with
+        no page lost or read twice. A page that fails raises its error, never a partial
+        result."""
+        def page(address):
+            paging = tuple((key, value) for key, value in json.loads(address))
+            return self._graphql_args(query, (*variables, *paging), repo, headers)
+
+        def address(paging):
+            return None if paging is None else json.dumps([list(v) for v in paging])
+
+        start = address(follow([]))
+        done, pages = self._read_pages(f'api graphql ({name})', [*page(start), *scope], start,
+                                       page, lambda done, pages: address(follow(pages)),
+                                       parse=_graphql_data)
+        if done.returncode != 0:
+            self._failed(page(start), done, attempts=getattr(done, 'attempts', 1))
+        return pages
 
     def _graphql_nodes(self, query, path, limit, variables=(), repo=True, headers=()):
         """The nodes of the connection at ``path`` (its keys from ``data``) of the GraphQL
         ``query``, read a page of at most 100 at a time from ``$after`` (``$first``), up to
-        ``limit``, as the porcelain read it replaces gave them (``_porcelain``, #1159)."""
-        nodes, after = [], None
-        for _ in range(_HISTORY_PAGES):
-            page = (*variables, ('first', min(100, limit - len(nodes))),
-                    *((('after', after),) if after else ()))
-            connection = self._graphql(query, page, repo=repo, headers=headers)
+        ``limit``, as the porcelain read it replaces gave them (``_porcelain``, #1159), with the
+        checkpoint of ``_graphql_pages`` (#1218)."""
+        def connection(data):
             for key in path:
-                connection = (connection or {}).get(key)
-            connection = connection or {}
-            nodes.extend(_porcelain(node) for node in connection.get('nodes') or () if node)
-            info = connection.get('pageInfo') or {}
-            after = info.get('endCursor')
-            if len(nodes) >= limit or info.get('hasNextPage') is not True or not after:
-                break
+                data = (data or {}).get(key)
+            return data or {}
+
+        def count(pages):
+            return sum(1 for data in pages for node in connection(data).get('nodes') or ()
+                       if node)
+
+        def follow(pages):
+            if not pages:
+                return (('first', min(100, limit)),)
+            info = connection(pages[-1]).get('pageInfo') or {}
+            after, read = info.get('endCursor'), count(pages)
+            if (read >= limit or info.get('hasNextPage') is not True or not after
+                    or len(pages) >= _HISTORY_PAGES):
+                return None
+            return ('first', min(100, limit - read)), ('after', after)
+
+        pages = self._graphql_pages(path[-1], query, variables, follow, (f'limit={limit}',),
+                                    repo=repo, headers=headers)
+        nodes = [_porcelain(node) for data in pages
+                 for node in connection(data).get('nodes') or () if node]
         return nodes[:limit]
 
     # Reads ---------------------------------------------------------------
@@ -887,19 +976,24 @@ class GitHub:
     def issue(self, number):
         """Issue or PR ``number`` as ``gh issue view`` reported it: ``{number, title, body,
         labels, comments, state}``, every comment as there, its author a bare login. Raises
-        ``GitHubNotFound`` when it does not exist."""
-        issue, comments, after = None, [], None
-        for _ in range(_HISTORY_PAGES):
-            page = (('number', int(number)), *((('after', after),) if after else ()))
-            read = (self._graphql(_ISSUE_VIEW, page).get('repository') or {}).get(
-                'issueOrPullRequest') or {}
-            issue = issue or read
-            listed = read.get('comments') or {}
-            comments.extend(c for c in listed.get('nodes') or () if c)
-            info = listed.get('pageInfo') or {}
+        ``GitHubNotFound`` when it does not exist. The comments are read 100 at a time, with
+        the checkpoint of ``_graphql_pages`` (#1218); the rest is that of the first page."""
+        def read(data):
+            return (data.get('repository') or {}).get('issueOrPullRequest') or {}
+
+        def follow(pages):
+            if not pages:
+                return ()
+            info = (read(pages[-1]).get('comments') or {}).get('pageInfo') or {}
             after = info.get('endCursor')
-            if info.get('hasNextPage') is not True or not after:
-                break
+            if info.get('hasNextPage') is not True or not after or len(pages) >= _HISTORY_PAGES:
+                return None
+            return (('after', after),)
+
+        pages = [read(data) for data in self._graphql_pages(
+            f'comments of #{int(number)}', _ISSUE_VIEW, (('number', int(number)),), follow)]
+        issue = next((p for p in pages if p), {})
+        comments = [c for p in pages for c in (p.get('comments') or {}).get('nodes') or () if c]
         issue = dict(issue)
         for _, alias in _ISSUE_STATES:  # the fragment of its kind holds it
             if alias in issue:
@@ -1018,24 +1112,25 @@ class GitHub:
         ``complete`` is True only when the last page read says there is no other. A page that
         says nothing about the next one, one that says there is another without its cursor, or
         more than ``_HISTORY_PAGES`` pages leave it False: what needs every event
-        (``context.issue_decisions``) then admits nothing."""
-        owner, name = self.repo.split('/', 1)
-        nodes, after, complete = [], None, False
-        for _ in range(_HISTORY_PAGES):
-            cursor = ['-f', f'after={after}'] if after else []
-            data = self._json('api', 'graphql', '-f', f'query={_ISSUE_HISTORY}',
-                              '-f', f'owner={owner}', '-f', f'name={name}',
-                              '-F', f'number={int(number)}', *cursor)
-            issue = data['data']['repository']['issue']
-            timeline = issue['timelineItems']
-            nodes.extend(n for n in timeline['nodes'] if n)
-            info = timeline.get('pageInfo') or {}
-            if info.get('hasNextPage') is False:
-                complete = True
-                break
+        (``context.issue_decisions``) then admits nothing. A read stopped on a page resumes
+        from it, with the checkpoint of ``_graphql_pages`` (#1218)."""
+        def timeline(data):
+            return data['repository']['issue']['timelineItems']
+
+        def follow(pages):
+            if not pages:
+                return ()
+            info = timeline(pages[-1]).get('pageInfo') or {}
             after = info.get('endCursor')
-            if info.get('hasNextPage') is not True or not after:
-                break
+            if info.get('hasNextPage') is not True or not after or len(pages) >= _HISTORY_PAGES:
+                return None
+            return (('after', after),)
+
+        pages = self._graphql_pages(f'timeline of #{int(number)}', _ISSUE_HISTORY,
+                                    (('number', int(number)),), follow)
+        issue = pages[-1]['repository']['issue']
+        nodes = [n for data in pages for n in timeline(data)['nodes'] if n]
+        complete = (timeline(pages[-1]).get('pageInfo') or {}).get('hasNextPage') is False
         return {
             'title': issue['title'], 'body': issue['body'] or '',
             'author': graphql_login(issue['author']), 'last_edited_at': issue['lastEditedAt'],
@@ -1072,32 +1167,37 @@ class GitHub:
         The events are read backwards, 100 at a time, until every open blocker, and every
         dropped one (``dropped_block``), has its latest addition or the timeline is over: such a
         block missing from ``added`` has no event at all, it is never one cut off by a truncated
-        read. ``author`` and ``blocked_by`` are those of the first read."""
-        owner, name = self.repo.split('/', 1)
-
+        read. ``author`` and ``blocked_by`` are those of the first read. A read stopped on a
+        page resumes from it, backwards, with the checkpoint of ``_graphql_pages`` (#1218)."""
         def where(node):
             return (node.get('repository') or {}).get('nameWithOwner'), node.get('number')
 
-        issue, pages, before = None, [], None
-        while True:
-            cursor = ['-f', f'before={before}'] if before else []
-            data = self._json('api', 'graphql', '-f', f'query={_ISSUE_DEPENDENCIES}',
-                              '-f', f'owner={owner}', '-f', f'name={name}',
-                              '-F', f'number={int(number)}', *cursor)
-            read = data['data']['repository']['issue']
-            issue = issue or read
-            timeline = read['timelineItems']
-            pages.append([n for n in timeline['nodes']
-                          if n.get('__typename') == 'BlockedByAddedEvent'
-                          and n.get('blockingIssue')])
-            found = {where(n['blockingIssue']) for page in pages for n in page}
-            missing = {where(n) for n in issue['blockedBy']['nodes']
+        def added_on(read):
+            return [n for n in read['timelineItems']['nodes']
+                    if n.get('__typename') == 'BlockedByAddedEvent' and n.get('blockingIssue')]
+
+        def first(reads):
+            return next((read for read in reads if read), reads[-1])
+
+        def follow(pages):
+            if not pages:
+                return ()
+            reads = [data['repository']['issue'] for data in pages]
+            found = {where(n['blockingIssue']) for read in reads for n in added_on(read)}
+            missing = {where(n) for n in first(reads)['blockedBy']['nodes']
                        if n.get('state') == 'OPEN'
                        or dropped_block(n.get('state'), n.get('stateReason'))} - found
-            info = timeline.get('pageInfo') or {}
+            info = reads[-1]['timelineItems'].get('pageInfo') or {}
             before = info.get('startCursor')
             if not missing or not info.get('hasPreviousPage') or not before:
-                break
+                return None
+            return (('before', before),)
+
+        reads = [data['repository']['issue'] for data in self._graphql_pages(
+            f'blocked-by events of #{int(number)}', _ISSUE_DEPENDENCIES,
+            (('number', int(number)),), follow)]
+        issue = first(reads)
+        pages = [added_on(read) for read in reads]
         blocked_by = []
         for node in issue['blockedBy']['nodes']:
             repo, blocker = where(node)

@@ -86,6 +86,9 @@ wait of the limit of the GitHub API reads them one page at a time from the `Link
 with a checkpoint of the pages read in the `state_dir` of the project, per repository, identity
 and query, and returns them only complete (#1161,
 [Checkpoints of the paginated reads](devloop/reference.md#the-checkpoints-of-the-paginated-reads)).
+The paginated GraphQL reads (the lists, the comments of an issue, its timelines read forwards
+or backwards) have the same checkpoints, their next page the variables of its pagination
+(`GitHub._graphql_pages`, #1218); both go through one loop of pages, `GitHub._read_pages`.
 
 `Tracker.open_issue_numbers` (#656) lists the numbers of every open issue, page by page with no
 limit on their count, and `Tracker.comments_since` reads the
