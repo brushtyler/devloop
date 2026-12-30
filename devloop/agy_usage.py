@@ -50,7 +50,9 @@ its own::
   available", accepted only with 100% left, which gives no ``resets_at``: never an invented one.
 
 Any other row inside a block, a block left incomplete, a bar or a reset outside a block once the
-first group is read, refuses the screen, as for ``/usage``.
+first group is read, refuses the screen, as for ``/usage``. Outside a block a row is known for a
+field by its shape (``FIELD``), wider than the check of its value: a percentage last, even with a
+sign or above 100, "Refreshes in", "Resets in" or "Quota available".
 
 Each reading is in the format of ``devloop.quota.normalize_entry``: ``read_at`` and, per window,
 ``used_percent`` (100 minus the percentage left) and ``resets_at`` (UTC ISO 8601).
@@ -102,9 +104,12 @@ HEADING = re.compile(
 BAR = re.compile(r'(?:[^\d%]*\s)?(?P<left>\d{1,3}(?:\.\d+)?)\s*%')
 REFRESH = re.compile(r'(?:refreshes|resets?)\s+in\s+(?P<reset>.+)', re.I)
 AVAILABLE = re.compile(r'quota\s+available', re.I)
-# Le parole della ricarica del formato a blocchi: fuori dal loro posto la schermata non si
-# riconosce, come una barra con la percentuale dentro un gruppo.
-STRAY = re.compile(r'\brefreshes\s+in\b|\bquota\s+available\b', re.I)
+# Una riga che ha la forma di un campo del formato a blocchi, valido o no: una percentuale in
+# fondo alla riga, come la barra, anche con un segno o fuori scala, o una dicitura della
+# ricarica (ogni dicitura di ``REFRESH``) o della quota disponibile. Il riconoscimento è più largo
+# della validazione di ``BAR`` e ``REFRESH``: fuori dal suo posto, dentro un gruppo e fuori da un
+# blocco, una tale riga non si riconosce, e con lei la schermata.
+FIELD = re.compile(r'\d\s*%$|\b(?:refreshes|resets?)\s+in\b|\bquota\s+available\b', re.I)
 # Una parte del tempo alla ricarica: "3d", "4 h", "15 minutes".
 PART = re.compile(r'(\d{1,4})\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b',
                   re.I)
@@ -205,8 +210,6 @@ def parse(text, now):
         if heading is not None:
             block = window_of(number, heading)
             continue
-        if group is not None and (BAR.fullmatch(core) or STRAY.search(core)):
-            raise Unrecognized(f'la riga {number} non è un limite riconosciuto')
         title = _group_of(core)
         if title is not None:
             if title in found:
@@ -216,7 +219,8 @@ def parse(text, now):
             continue
         limit = LIMIT.search(core)
         if limit is None:
-            if MENTION.search(core):
+            # Una riga di /usage con la ricarica è un limite (``LIMIT``), non un campo fuori posto.
+            if MENTION.search(core) or (group is not None and FIELD.search(core)):
                 raise Unrecognized(f'la riga {number} non è un limite riconosciuto')
             continue
         name = window_of(number, limit)

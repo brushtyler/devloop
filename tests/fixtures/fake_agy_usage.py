@@ -22,7 +22,9 @@ CLIs (``CLI_ALLOWED`` of ``devloop/agentuser.py``) does not admit. The tests sta
 Usage: ``fake_agy_usage.py MODE LOG``. The modes, the same for both screens: ``valid``;
 ``used`` (the percentages used, not left: a screen not recognised); ``negative`` (a percentage
 left below 0); ``no-group`` (no "Claude and GPT"); ``no-window`` (no five-hour limit of
-"Gemini"); ``slow`` (a spinner that never ends); ``exit`` (it quits at the command);
+"Gemini"); only for ``/status``, ``reset-twice`` (the five-hour reset of "Gemini" as
+"Resets in", then a second "Resets in" outside the block) and ``stray-negative`` (a second bar
+of "Gemini", with a percentage below 0, outside the block); ``slow`` (a spinner that never ends); ``exit`` (it quits at the command);
 ``two-prompts`` (a second row like a prompt, above the empty input box); ``draft`` (its input starts with a draft, shown);
 ``hidden-draft`` (the same draft, shown only once a key is typed); ``frame-draft`` (its input
 starts with the draft ``|||``, made of characters of a box frame, shown, with the cursor before
@@ -132,6 +134,10 @@ def status():
         gemini[2] = f'    {BAR} -5.00%'
     if MODE == 'no-window':
         del gemini[4:7]
+    if MODE == 'reset-twice':
+        gemini[6:7] = ['    Resets in 37m', '    Resets in 2h']
+    if MODE == 'stray-negative':
+        gemini.insert(7, f'    {BAR} -50.00%')
     lines = gemini + (claude_gpt if MODE != 'no-group' else [])
     at(12, '\x1b[1mModels & Quota\x1b[0m')
     boxed(14, lines)

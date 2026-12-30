@@ -269,6 +269,18 @@ class BlockTests(unittest.TestCase):
             'a percentage after the reset': (blocks_with(
                 'Refreshes in 37m', 'Refreshes in 37m\n│ ████ 40.00% │'),
                 'non è un limite riconosciuto'),
+            'a reset in the other wording twice': (blocks_with(
+                'Refreshes in 37m', 'Resets in 37m\nResets in 2h'),
+                'non è un limite riconosciuto'),
+            'a percentage below 0 after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ -50.00% │'),
+                'non è un limite riconosciuto'),
+            'a percentage below 0 with the minus sign after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ −50.00% │'),
+                'non è un limite riconosciuto'),
+            'a percentage above 100 after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ 150.00% │'),
+                'non è un limite riconosciuto'),
         }
         for case, (text, message) in cases.items():
             with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, message):

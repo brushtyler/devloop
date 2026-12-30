@@ -512,7 +512,9 @@ class StatusTests(ReaderCase):
         for mode, reason in (('used', 'non è un limite riconosciuto'),
                              ('negative', 'non è la percentuale rimasta del limite seven_day'),
                              ('no-group', 'manca il gruppo agy-claude-gpt'),
-                             ('no-window', 'manca il limite five_hour del gruppo agy-gemini')):
+                             ('no-window', 'manca il limite five_hour del gruppo agy-gemini'),
+                             ('reset-twice', 'non è un limite riconosciuto'),
+                             ('stray-negative', 'non è un limite riconosciuto')):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
                 code, _, err = self.finish(self.run_reader(mode, command='/status'))

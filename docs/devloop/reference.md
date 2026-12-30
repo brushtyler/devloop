@@ -3001,7 +3001,9 @@ and installs nothing.
   the bar and with no sign (`██████░░░░ 63.50%`); the reset, `Refreshes in 2d 1h 4m`, or `Quota
   available`, accepted only with 100% left. A line other than the expected one inside a block,
   a block not finished, or a bar or a reset line outside a block once a group has started,
-  refuses the screen.
+  refuses the screen. Outside a block such a line is known by its shape, not by a valid value:
+  a percentage last, even with a sign or above 100, or `Refreshes in`, `Resets in` or `Quota
+  available`.
 - **The reading** is in the format of the [Claude Code readings](#claude-code-quota-readings)
   (`quota.normalize_entry`): the time of the reading (`read_at`) and, per window,
   `used_percent` (100 minus the percentage left) and `resets_at` (the reading time plus the
