@@ -24,6 +24,10 @@ Before the workers start, a root that is a git repository gets one ``git update-
 of the tests would otherwise rehash all files. It is only an optimisation: a failure is reported and
 the run goes on.
 
+While the workers run, the runner reaps the ended processes it adopted that are not its workers
+(``Reaper``, #1213): as the PID 1 of the turn unit it adopts the orphans of the tests, and each
+would otherwise stay a zombie until it ends. The summary counts them before the slowest modules.
+
 A worker imports ``unittest`` and runs the discover before loading this file, as
 ``python3 -m unittest`` does: the discover puts ``tests/`` first on ``sys.path``, so a helper there
 named like a standard module (``tests/json.py``) must reach the tests exactly as in the serial run.
@@ -266,6 +270,86 @@ def refresh_index():
               f'{done.stdout.strip()}', flush=True)
 
 
+class Reaper:
+    """Reaps the children of the runner that are not its workers (#1213).
+
+    As the PID 1 of the turn unit (``PrivatePIDs=``, ADR 0011), or as a child subreaper, the runner
+    adopts every orphan of the tests: a process whose parent ended before it. Unreaped, each stays
+    a zombie until the runner ends. Every ``REAP_SECONDS`` the reaper looks at the first ended
+    child with ``WNOWAIT``, which leaves it waitable, and reaps it only when it is not a worker: a
+    worker's status belongs to the thread that waits for it. ``spawn`` starts and records a worker
+    under the same lock, so a worker that ends at once is never taken for an orphan; the reaper
+    looks, checks and reaps under it too, so ``waited`` cannot remove a worker it has seen ended
+    before it checks the workers (review of #1214). Without
+    ``os.waitid`` (not Linux) it does nothing: there, an init reaps the orphans."""
+
+    def __init__(self, interval):
+        import threading  # here, not at module level: see the module docstring
+        self.interval = interval
+        self.lock = threading.Lock()
+        self.workers = set()
+        self.reaped = 0
+        self.error = None
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def spawn(self, *args, **kwargs):
+        """``subprocess.Popen(*args, **kwargs)`` of a worker, recorded before the reaper can see
+        it end."""
+        import subprocess
+        with self.lock:
+            proc = subprocess.Popen(*args, **kwargs)
+            self.workers.add(proc.pid)
+        return proc
+
+    def waited(self, pid):
+        """The worker ``pid`` has been waited for: its number may now go to another process."""
+        with self.lock:
+            self.workers.discard(pid)
+
+    def reap(self):
+        """Reap the ended children that are not workers, until the first ended child is a worker
+        or none has ended."""
+        while True:
+            # The lock covers the look too: a worker seen ended and then waited for and removed
+            # by its thread before the check would be taken for an orphan, and waited for again.
+            with self.lock:
+                try:
+                    found = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                except ChildProcessError:
+                    return
+                if found is None or found.si_pid == 0:
+                    return
+                if found.si_pid in self.workers:
+                    return  # the thread of the worker reaps it; the others at the next pass
+                os.waitpid(found.si_pid, 0)
+                self.reaped += 1
+
+    def loop(self):
+        last = False
+        while not last:
+            last = self.stopped.wait(self.interval)
+            try:
+                self.reap()
+            except OSError as exc:  # the run goes on: only the orphans stay zombies
+                self.error = f'{type(exc).__name__}: {exc}'
+                return
+
+    def start(self):
+        if hasattr(os, 'waitid'):
+            self.thread.start()
+
+    def stop(self):
+        """Stop the reaper after one last pass."""
+        self.stopped.set()
+        if self.thread.is_alive():
+            self.thread.join()
+
+
+# How often the reaper reaps the ended orphans the runner adopted, in seconds.
+REAP_SECONDS = 1.0
+
+
 def main(argv):
     # Imported here, not at module level: a worker loads this file after its discover (see the
     # module docstring), when these names would resolve to tests/ first.
@@ -323,6 +407,7 @@ def main(argv):
     start = time.monotonic()
     rows, problems, printed = {}, [], set()
     lock = threading.Lock()
+    reaper = Reaper(REAP_SECONDS)
     with tempfile.TemporaryDirectory() as tmp:
         expected = Path(tmp) / 'inventory.txt'
         expected.write_text(inventory(children), encoding='utf-8')
@@ -340,11 +425,19 @@ def main(argv):
                 # `python3 -c` puts the working directory first on sys.path before any import, as
                 # `python3 -m unittest` does; WORKER_BOOT then runs the discover before loading
                 # this file, so the tests see the same modules as in the serial discover.
-                code = subprocess.run([sys.executable, '-c', WORKER_BOOT, __file__, *args.modules,
-                                       '--', '--worker',
-                                       ','.join(map(format_part, bins[k])), '--results', str(results),
-                                       '--inventory', str(expected)],
-                                      cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
+                proc = reaper.spawn([sys.executable, '-c', WORKER_BOOT, __file__, *args.modules,
+                                     '--', '--worker',
+                                     ','.join(map(format_part, bins[k])), '--results', str(results),
+                                     '--inventory', str(expected)],
+                                    cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT)
+                try:
+                    code = proc.wait()
+                except BaseException:  # as subprocess.run: the worker does not outlive its thread
+                    proc.kill()
+                    proc.wait()
+                    raise
+                finally:
+                    reaper.waited(proc.pid)
             done = ([ast.literal_eval(line) for line in results.read_text(encoding='utf-8').splitlines()]
                     if results.exists() else [])
             with lock:
@@ -362,10 +455,12 @@ def main(argv):
                     problems.append(f'worker {k} exited with {code} before finishing '
                                     f'{", ".join(missing) or "-"}\n{tail}')
         threads = [threading.Thread(target=run, args=(k,)) for k in range(jobs) if bins[k]]
+        reaper.start()
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+        reaper.stop()
     elapsed = time.monotonic() - start
     modules = {i: m for i in range(len(children)) if (m := module(i)) is not None}
     missing = [labels[i] for i in range(len(children)) if i not in modules]
@@ -391,6 +486,11 @@ def main(argv):
         print(f'\n{"=" * 70}\nFAILED MODULE {labels[i]}\n{"=" * 70}\n{reported[i]["output"].rstrip()}')
     for problem in problems:
         print(f'\n{"=" * 70}\nWORKER PROBLEM\n{"=" * 70}\n{problem}')
+    # The orphans of the tests that the runner adopted and reaped, apart from the tests (#1213).
+    if reaper.reaped:
+        print(f'\nReaped {reaper.reaped} processes adopted by the runner, not its workers')
+    if reaper.error:
+        print(f'\nThe reaper of the adopted processes stopped, continuing: {reaper.error}')
     slowest = sorted(modules.items(), key=lambda item: item[1]['seconds'], reverse=True)[:5]
     print('\nSlowest: ' + ', '.join(f'{labels[i]} {m["seconds"]:.0f}s' for i, m in slowest))
     print('-' * 70)
