@@ -40,7 +40,6 @@ def utc(at):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RestartFixture(OpsTestCase):
     """The host of ``RoleWatchdogTests`` and the restart of the supervisor of a project."""
 
@@ -228,7 +227,6 @@ class DeliveryRecordTests(RestartFixture):
         self.assertEqual((done.returncode, done.stdout), (1, ''))
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleWaitStartTests(test_ops_wait.WakeUpCase):
     """role-wait.sh records the start of its session with the wake delivered (#1171)."""
 
