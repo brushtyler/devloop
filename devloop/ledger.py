@@ -75,7 +75,7 @@ FIX = 'fix'  # the ``register`` of the sections of a fix register, as reads expa
 # The measures of a ``verification`` (#761, ``testcost.Meter``), in the order they are shown.
 MEASURES = ('peak_memory_pct', 'coverage', 'samples', 'load_before', 'load_max', 'load_after',
             'mem_available_before_pct', 'mem_available_after_pct', 'timeout', 'signal',
-            'child_signal', 'shell_signal', 'oom_kills')
+            'child_signal', 'shell_signal', 'oom_kills', 'wait_ms', 'wait_expired')
 _COMMENT_URL = re.compile(r'#issuecomment-(\d+)$')
 
 
@@ -708,6 +708,8 @@ TEXTS = Catalog(
         'child_signal': 'Signal that terminated another process of the tests (established)',
         'shell_signal': 'Signal of a command of the shell (hint)',
         'oom_kills': 'OOM kills on the host during the run (of the tests or not)',
+        'wait_ms': 'Wait for the CPU before the start (ms, not in the duration)',
+        'wait_expired': 'Waits for the CPU that reached their limit',
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
@@ -826,6 +828,8 @@ TEXTS = Catalog(
         'shell_signal': 'Segnale di un comando della shell (indizio)',
         'oom_kills': 'Processi terminati dall\'OOM killer sull\'host durante l\'esecuzione (dei '
                      'test o no)',
+        'wait_ms': 'Attesa della CPU prima dell\'avvio (ms, esclusa dalla durata)',
+        'wait_expired': 'Attese della CPU giunte al loro limite',
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',

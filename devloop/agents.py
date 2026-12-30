@@ -1676,6 +1676,11 @@ class AgentRunner:
         finally:
             self._local.cancel = previous
 
+    def cancel_event(self):
+        """The event of the ``cancellable`` block this thread runs in, or None: it also ends
+        the wait of the local tests of this thread for the CPU (#1200)."""
+        return getattr(self._local, 'cancel', None)
+
     @property
     def last_command(self):
         return getattr(self._local, 'command', None)

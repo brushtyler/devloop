@@ -280,8 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
                       reconcile_command)
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
-from .localtests import (environment_print, module_command, parallel_runner, reusable,
-                         select_modules)
+from .localtests import (Slot, Waited, environment_print, free_jobs, module_command,
+                         parallel_runner, reusable, runner_command, select_modules)
 from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
@@ -323,6 +323,8 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, DECIDE,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
 from .testcost import FULL, PREPARE, RETRY, SELECTION
+from .testcost import cpus as allowed_cpus
+from .testcost import load_per_cpu
 from .testcost import merge as merge_measures
 from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
@@ -341,7 +343,8 @@ from .conditional import verifiable_rules
 from .visualci import REVIEW as VISUAL_REVIEW
 from .visualci import materialize as materialize_comparison
 from .visualci import prompt_section as comparison_section
-from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import (CANCEL_POLL_SECONDS, CLI_CONFIG, PrepareFailed, TransientPushError,
+                        WorkspaceError)
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
 # descriptions, in the project's ``language`` (#635), are ``label_*`` of ``TEXTS``.
@@ -1527,6 +1530,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # (``_flush_test_cost``).
         self.test_cost = test_cost
         self._test_cost_lock = threading.Lock()
+        # The one local verification at a time of the commands whose processes devloop does
+        # not govern (#1200, ``localtests.Slot``), shared by the threads of parallel actions.
+        self.capacity = Slot()
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
@@ -4714,19 +4720,97 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         goes to the history and is compared with the thresholds on its own (#761,
         ``_test_cost``); ``measures`` and ``duration_ms`` are those of all of them, for the
         ``verification`` record, and ``warnings`` the sorted kinds of the thresholds any of them
-        exceeded, alerted or not (#863: such a run is never reused)."""
+        exceeded, alerted or not (#863: such a run is never reused). Each command first takes
+        its share of the CPU (#1200, ``_take_capacity``): its wait (``wait_ms``,
+        ``wait_expired``) and its workers (``jobs``) join its measures, apart from its duration,
+        and the ledger and the history keep the command as given, never its ``-j``."""
         parts, duration, warnings = [], 0, set()
         for command in commands:
-            started = time.monotonic()
-            passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
-            took = int((time.monotonic() - started) * 1000)
+            run, jobs, waited = self._take_capacity(path, command)
+            try:
+                # The time limit of the command, and its duration, start with its process,
+                # after the wait for the CPU (#1200).
+                started = time.monotonic()
+                passed, tail = self.ws.run_tests(path, run, self.cfg.test_timeout_seconds)
+                took = int((time.monotonic() - started) * 1000)
+            finally:
+                if waited is not None:
+                    self.capacity.release()
             measured = self._measures(path)
+            if isinstance(measured, dict):
+                measured = dict(measured, wait_ms=int((waited.seconds if waited else 0) * 1000),
+                                wait_expired=waited.expired if waited else 0, jobs=jobs)
             parts.append(measured)
             duration += took
             warnings.update(self._test_cost(where, category, command, passed, took, measured))
             if not passed:
                 break
         return passed, tail, merge_measures(parts), duration, sorted(warnings)
+
+    def _take_capacity(self, path, command):
+        """``(run, jobs, waited)`` before ``command`` runs in ``path`` (#1200). The parallel
+        runner of a worktree that has it (``parallel_runner``, ``runner_command``) runs as
+        ``run`` with ``jobs`` workers, the CPUs this process may run on less the load measured
+        now (``free_jobs``), and waits for nothing: ``waited`` None. Any other command runs as
+        it is, ``jobs`` None, once it holds the ``Slot``, which the caller releases: ``waited``
+        (``localtests.Waited``).
+
+        The wait is a loop of waits, each of at most ``test_timeout_seconds``, the limit the
+        action holds, from its own start (``Slot.wait``). At the end of one the verification
+        stays pending, neither passed nor failed, with no record nor attempt spent, the reason,
+        capacity, in the log, and this same action examines it again: the same request, in its
+        place in the queue, for the same tree and attempt, waits once more. The cancellation of
+        the turns of this thread (#521, ``AgentRunner.cancellable``), looked at during each wait,
+        before the slot is given and again before the command starts, ends it: the request
+        leaves the queue, or the slot just given passes on, the next one goes on, and
+        ``TurnCancelled`` propagates, no command started, no verification recorded. Any other error leaves the queue in the same
+        way. No other deadline of devloop bounds the wait: the time limit of the command starts
+        with its process."""
+        if parallel_runner(path, self.cfg.tests):
+            count = allowed_cpus()
+            load = load_per_cpu()
+            jobs = free_jobs(count, load)
+            run = runner_command(command, jobs)
+            if run is not None:
+                if count and jobs < count:
+                    self.log(f'  local tests with {jobs} of {count} workers: load per CPU '
+                             f'{load:.2f} at the start')
+                return run, jobs, None
+        limit = self.cfg.test_timeout_seconds
+        cancel = self._cancel_event()
+        if self.capacity.busy():
+            self.log('  local tests waiting for the CPU: another local verification of this '
+                     'dispatcher holds it')
+        ticket = self.capacity.request()
+        started, expired = time.monotonic(), 0
+        cancelled = TurnCancelled('local tests cancelled while they waited for the CPU: no '
+                                  'pass, no fail, no verification recorded')
+        try:
+            while not self.capacity.wait(ticket, limit, cancel, CANCEL_POLL_SECONDS):
+                if cancel is not None and cancel.is_set():
+                    raise cancelled
+                expired += 1
+                self.log(f'  local tests still pending after {int(time.monotonic() - started)} '
+                         f's, reason capacity: no pass, no fail, no attempt spent; examined '
+                         f'again in this action, in their place, wait {expired + 1} of at most '
+                         f'{limit} s')
+            if cancel is not None and cancel.is_set():
+                # Cancelled once the slot was given, before the command starts: it passes on.
+                self.capacity.release()
+                raise cancelled
+        except BaseException:
+            self.capacity.leave(ticket)
+            raise
+        waited = Waited(time.monotonic() - started, expired)
+        if waited.seconds >= 1:
+            self.log(f'  local tests start after {int(waited.seconds)} s of wait for the CPU')
+        return command, None, waited
+
+    def _cancel_event(self):
+        """The event that cancels the turns of this thread (#521, ``AgentRunner.cancel_event``),
+        or None: also the wait of its local tests for the CPU (#1200)."""
+        hook = getattr(self.runner, 'cancel_event', None)
+        return hook() if hook is not None else None
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None

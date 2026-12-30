@@ -238,6 +238,15 @@ def plan(children, labels, previous):
     return parts
 
 
+def allowed_cpus():
+    """The default of ``-j``: the CPUs this process may run on (its affinity, #1200), not all
+    those of the host; ``os.cpu_count()`` where the affinity cannot be read, 2 without either."""
+    try:
+        return len(os.sched_getaffinity(0)) or 2
+    except (AttributeError, OSError):
+        return os.cpu_count() or 2
+
+
 def refresh_index():
     """One ``git update-index -q --refresh`` on a root that is a git repository; a failure is
     reported and ignored."""
@@ -269,7 +278,7 @@ def main(argv):
     from pathlib import Path
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 2)
+    parser.add_argument('-j', '--jobs', type=int, default=allowed_cpus())
     parser.add_argument('modules', nargs='*', metavar='MODULE',
                         help='only these test modules (test_x.py), each the pattern of a discover')
     args = parser.parse_args(argv)

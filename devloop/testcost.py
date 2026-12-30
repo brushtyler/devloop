@@ -35,6 +35,11 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   the unit (#1174, ``turnunit.Outcome.limit``): ``turn``, ``turns`` (the one the turns of the
   host share) or ``unknown``; None without an OOM kill of the unit.
 
+The dispatcher adds to them, before the command starts (#1200, ``Dispatcher._take_capacity``):
+``wait_ms``, how long it waited for the CPU, apart from its duration; ``wait_expired``, how many
+of those waits reached their limit, the verification left pending; ``jobs``, the workers given to
+the parallel runner, None for another command. ``load_before`` is the load right before it starts.
+
 A ``child_signal`` ``SIGKILL`` is alerted as ``signal`` only with a sign of memory pressure
 (``under_pressure``, #869): alone, it is what the tests send to their own processes to try time
 limits and stops, and the kernel does not say who sent it. A ``child_signal`` ``SIGTERM`` is
@@ -419,7 +424,16 @@ def merge(parts):
             'oom_kills': _sum(p.get('oom_kills') for p in parts),
             'unit_oom': _any(p.get('unit_oom') for p in parts),
             'unit_oom_limit': next((p.get('unit_oom_limit') for p in parts if p.get('unit_oom')),
-                                   None)}
+                                   None),
+            # The waits for the CPU of all, and the fewest workers (#1200).
+            'wait_ms': _sum(p.get('wait_ms') for p in parts),
+            'wait_expired': _sum(p.get('wait_expired') for p in parts),
+            'jobs': _min(p.get('jobs') for p in parts)}
+
+
+def _min(values):
+    values = [v for v in values if v is not None]
+    return min(values) if values else None
 
 
 def _sum(values):

@@ -150,6 +150,25 @@ class RunTestsEquivalenceTests(ProjectMixin, unittest.TestCase):
         self.assertIn('red 1182', done.stdout)
         self.assertNotIn('FAILED MODULE test_one', done.stdout)
 
+    def test_without_jobs_the_workers_are_the_cpus_the_process_may_run_on(self):
+        # #1200: the default of -j is the affinity of the process, not every CPU of the host.
+        # The affinity is replaced inside the process, so the check holds on every platform.
+        passing = '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_ok(self):
+                    pass
+        '''
+        root = self.project({f'tests/test_m{i}.py': passing for i in range(3)})
+        one_cpu = ('import os, runpy, sys\n'
+                   'os.sched_getaffinity = lambda pid: {0}\n'
+                   'sys.argv = ["scripts/run-tests.py"]\n'
+                   'runpy.run_path("scripts/run-tests.py", run_name="__main__")\n')
+        done = subprocess.run([sys.executable, '-c', one_cpu], cwd=root,
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('(3 modules, 0 split by class, 1 jobs)', done.stdout)
+
     def test_a_lost_result_fails_the_run(self):
         # Codex review of #75, round 2: an error while reading a worker's results ended its
         # thread silently, and the run reported OK with fewer tests.
