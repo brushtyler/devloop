@@ -1166,6 +1166,25 @@ the last ones (`localtests.command_output_tail`). A message of an `AssertionErro
 whole file stays, cut, with the name of its test. The identities of the failed tests are read
 from the whole output, as before.
 
+**The failed Jest suites** (#1201). The output of a failed local run of Jest can name more
+failed suites than its 60 lines hold. The dispatcher reads them from the whole output
+(`localtests.failed_suites`): the path of every `FAIL <path>` line, without colour codes and
+the duration, each once in the order of its first line (Jest's summary of the failing tests
+names a suite again). A path that starts with the worktree that ran it, or with `./`, becomes
+relative to the repository, so that those of the base copy and of the branch compare; a path
+printed relative to another directory stays as Jest prints it. The `verification` of the tree
+tested keeps them in `failed_suites`, with the limits of the
+[generated files](#generated-files-in-the-commits) (30 at most, 12000 characters with the
+marker), the others counted in `failed_suites_omitted`. Before the record, each path loses the
+details of the host (`redact.without_host_details`, so another absolute path becomes
+`<host path>`), and the published record redacts them again, readable text and marker alike.
+`failed_suites_reported` keeps the failed suites of Jest's final `Test Suites:` line, and
+`failed_suites_completeness` says how complete the list is: `complete` only when nothing is left
+out and the suites are as many as that count, `unverifiable` without the line (Jest stopped
+before its end), `incomplete` otherwise. A run with no `FAIL` line nor a count of failed suites,
+such as one of unittest, and a run stopped at `test_timeout_seconds`, whose output is not read,
+record none. The tail above is unchanged.
+
 **The loop of verification in the prompts** (#822). For an issue that describes a bug, the
 implement prompt asks for a test that reproduces it and fails on the base before the correction,
 then passes after it, named in the description of the PR (`pr_body`), which the reviewer reads;

@@ -26,6 +26,9 @@ finding and the same summary (#873).
 reproduce on the base commit of the branch is the base's, not the implementer's. Both read what
 unittest prints, so the check runs only with the ``python-unittest-modules`` selection.
 ``case_commands`` run those failed tests alone, before the failure is the host's (#598).
+``failed_suites`` reads the failed Jest suites from the same whole output (#1201), relative to
+the repository, and ``suites_fields`` keeps them in the ``verification`` of the tree tested,
+with how complete the list is.
 
 A verification already green is not run again (#863, ``reusable``): the dispatcher records with
 each local run the fingerprint of what decides its outcome besides the tree
@@ -50,6 +53,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .generated import capped
 from .github import FAILED_CONCLUSIONS
 
 MODES = ('full', 'changed', 'none')
@@ -693,6 +697,80 @@ def failed_cases(output):
     if not cases or not summaries or counted != len(cases):
         return None
     return sorted(set(cases))
+
+
+# The failed Jest suites of a local run (#1201): the path of each ``FAIL <path>`` line (the one
+# #930 recognises, ``_JEST_FILE``), after an optional project name and before an optional
+# duration, and the failed suites of Jest's final ``Test Suites:`` line.
+_JEST_DURATION = re.compile(r'\s+\(?\d+(?:\.\d+)?\s*m?s\)?$')
+_JEST_SUITES = re.compile(r'^\s*Test Suites:(.*)$')
+_JEST_SUITES_FAILED = re.compile(r'(\d+) failed')
+# Whether the list of a record holds every failed suite (``suites_fields``).
+SUITES_COMPLETE = 'complete'
+SUITES_INCOMPLETE = 'incomplete'
+SUITES_UNVERIFIABLE = 'unverifiable'
+SUITES_COMPLETENESS = (SUITES_COMPLETE, SUITES_INCOMPLETE, SUITES_UNVERIFIABLE)
+
+
+def failed_suites(output, root=None):
+    """The failed Jest suites of ``output``, the whole output of a failed local run (#1201), as
+    ``{'suites': [...], 'reported': N}``: the paths of its ``FAIL <path>`` lines, colour codes
+    left out, each once in the order of its first line (Jest names a failed suite again in its
+    summary), relative to the repository when they start with ``root``, the worktree that ran
+    them (as given or resolved), or with ``./``; ``reported`` the failed suites of Jest's last
+    ``Test Suites:`` line, None without one (Jest stopped before its end). None when the output has
+    neither a failed suite nor a count of them: not a Jest run, or one with no failed suite."""
+    roots = []
+    if root is not None:
+        roots = list(dict.fromkeys(str(p).rstrip('/') + '/'
+                                   for p in (root, Path(root).resolve())))
+    suites, reported = {}, None
+    for line in (output or '').splitlines():
+        line = _ANSI.sub('', line).rstrip()
+        if match := _JEST_SUITES.match(line):
+            counted = _JEST_SUITES_FAILED.search(match.group(1))
+            reported = int(counted.group(1)) if counted else 0
+            continue
+        if not _JEST_FILE.match(line):
+            continue
+        words = _JEST_DURATION.sub('', line).split()[1:]
+        if not words:
+            continue
+        name = words[-1]
+        for prefix in roots:
+            if name.startswith(prefix):
+                name = name[len(prefix):]
+                break
+        else:
+            name = name[2:] if name.startswith('./') else name
+        if name:
+            suites.setdefault(name, None)
+    if not suites and not reported:
+        return None
+    return {'suites': list(suites), 'reported': reported}
+
+
+def suites_fields(found):
+    """The fields of a ``verification`` for ``found``, the failed suites of ``failed_suites``
+    (#1201): ``failed_suites``, those ``generated.capped`` keeps, ``failed_suites_omitted``, how
+    many it left out, when any, ``failed_suites_reported``, Jest's count, when there is one, and
+    ``failed_suites_completeness``: ``SUITES_COMPLETE`` only when nothing is left out and the
+    suites are as many as Jest's count, ``SUITES_UNVERIFIABLE`` without a count and with nothing
+    left out, ``SUITES_INCOMPLETE`` otherwise. ``{}`` without ``found``."""
+    if not found:
+        return {}
+    suites, reported = list(found.get('suites') or []), found.get('reported')
+    kept = capped(suites)
+    fields = {'failed_suites': kept}
+    if len(kept) < len(suites):
+        fields['failed_suites_omitted'] = len(suites) - len(kept)
+    if reported is not None:
+        fields['failed_suites_reported'] = reported
+    fields['failed_suites_completeness'] = (
+        SUITES_INCOMPLETE if len(kept) < len(suites)
+        else SUITES_UNVERIFIABLE if reported is None
+        else SUITES_COMPLETE if reported == len(suites) else SUITES_INCOMPLETE)
+    return fields
 
 
 def case_modules(cases):

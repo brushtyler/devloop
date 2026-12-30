@@ -8,16 +8,21 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from devloop import config, localtests, markdown
+from devloop import config, ledger, localtests, markdown
 from devloop.dispatcher import Dispatcher
+from devloop.generated import MAX_LISTED
+from devloop.ledger import Ledger
 from devloop.localtests import UNITTEST_MODULES, Tests, module_command, select_modules
+from devloop.redact import Redactor
 from devloop.workspace import Workspace
 
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
 from test_devloop import (CFG, FakeRunner, FakeWS, finding, fixed, implemented, norm, pr,
                           raw_review)
+from test_devloop_ledger import LedgerGH, TreeWS
 
 REPO = Path(__file__).resolve().parent.parent
 MODULES = ['test_devloop.py', 'test_devloop_ledger.py', 'test_impact.py', 'test_impact_more.py',
@@ -144,6 +149,187 @@ class CommandOutputTailTests(unittest.TestCase):
         # A short output stays as it is.
         self.assertEqual(localtests.command_output_tail('one\ntwo'), 'one\ntwo')
         self.assertEqual(localtests.command_output_tail(''), '')
+
+
+# The failed suites of ``jest_output`` (#1201), in the order of their first line.
+JEST_SUITES = (['src/orders.test.js', 'src/db.test.js']
+               + [f'src/mod{i:02}.test.js' for i in range(24)]
+               + ['src/colour.test.js', 'src/late.test.js'])
+
+
+def jest_output(root, extra=(), reported=None, summary=True):
+    """The whole output of a failed local Jest run in the worktree ``root`` (#1201):
+    ``src/orders.test.js`` fails at the start and is named again in Jest's summary of the
+    failing tests; ``src/db.test.js`` with the absolute path of the worktree and its duration,
+    many others, one in colour and those of ``extra`` after it; ``src/late.test.js`` last,
+    before much output, so that the tail of #930 and #1122 leaves it out. The final count is
+    ``reported``, by default the failed suites; none without ``summary``."""
+    lines = ['> app@1.0.0 test', '> jest --ci',
+             'FAIL src/orders.test.js', '  ● Orders › totals the lines', '',
+             '    Expected: 42', '    Received: 41', '',
+             'PASS src/users.test.js',
+             f'FAIL {root}/src/db.test.js (5.2 s)', '  ● Database › saves an order',
+             '    error: relation "orders" does not exist', '']
+    for i in range(24):
+        lines += [f'FAIL src/mod{i:02}.test.js', f'  ● Mod {i} › works', '    Expected: 1',
+                  '    Received: 2', '']
+    lines += ['\x1b[1m\x1b[31m FAIL \x1b[39m\x1b[22m \x1b[2msrc/\x1b[22m\x1b[1mcolour.test.js'
+              '\x1b[22m', '  ● Colour › paints', '    Expected: red', '']
+    lines += [f'FAIL {name}' for name in extra]
+    lines += ['FAIL src/late.test.js', '  ● Late › runs last', '    Expected: 3', '']
+    lines += [f'  query {i}: SELECT * FROM table_{i} WHERE id = $1' for i in range(120)]
+    lines += ['Summary of all failing tests', 'FAIL src/orders.test.js',
+              '  ● Orders › totals the lines', '', '    Expected: 42', '    Received: 41', '']
+    failed = len(JEST_SUITES) + len(extra)
+    if summary:
+        lines += [f'Test Suites: {failed if reported is None else reported} failed, 1 passed, '
+                  f'{failed + 1} total',
+                  f'Tests:       {failed} failed, 30 passed, {failed + 30} total',
+                  'Ran all test suites.']
+    return '\n'.join(lines)
+
+
+class FailedJestSuitesTests(unittest.TestCase):
+    """#1201: the failed Jest suites, read from the whole output of a local run, each once,
+    relative to the repository, beyond the tail of #930 and #1122."""
+
+    ROOT = '/srv/wt/issue-7'
+
+    def test_every_failed_suite_is_read_once_relative_to_the_repository(self):
+        output = jest_output(self.ROOT)
+        tail = localtests.command_output_tail(output)
+        # The tail names the first suite, and leaves out the last one.
+        self.assertIn('FAIL src/orders.test.js', tail)
+        self.assertNotIn('src/late.test.js', tail)
+        self.assertEqual(localtests.failed_suites(output, self.ROOT),
+                         {'suites': JEST_SUITES, 'reported': len(JEST_SUITES)})
+        # Without the worktree an absolute path stays as it is; ``./`` is left out.
+        found = localtests.failed_suites(output.replace('FAIL src/late', 'FAIL ./src/late'))
+        self.assertIn(f'{self.ROOT}/src/db.test.js', found['suites'])
+        self.assertIn('src/late.test.js', found['suites'])
+
+    def test_a_worktree_through_a_link_is_the_same_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / 'real'
+            real.mkdir()
+            link = Path(tmp) / 'link'
+            link.symlink_to(real)
+            found = localtests.failed_suites(jest_output(real.resolve()), link)
+        self.assertEqual(found['suites'], JEST_SUITES)
+
+    def test_no_failed_suite_is_nothing_to_record(self):
+        self.assertIsNone(localtests.failed_suites(''))
+        self.assertIsNone(localtests.failed_suites(
+            'PASS src/a.test.js\nTest Suites: 1 passed, 1 total'))
+        # unittest's lines are not Jest's.
+        self.assertIsNone(localtests.failed_suites(
+            'FAIL: test_y (test_m.Case.test_y)\nFAILED (failures=1)'))
+        # A count without the suites: none of them is known, and the list says so.
+        self.assertEqual(localtests.failed_suites('Test Suites: 2 failed, 2 total'),
+                         {'suites': [], 'reported': 2})
+        self.assertEqual(localtests.suites_fields(None), {})
+
+    def test_the_list_is_complete_only_when_it_has_every_suite_of_the_count(self):
+        fields = localtests.suites_fields(localtests.failed_suites(jest_output(self.ROOT),
+                                                                   self.ROOT))
+        self.assertEqual(fields, {'failed_suites': JEST_SUITES,
+                                  'failed_suites_reported': len(JEST_SUITES),
+                                  'failed_suites_completeness': localtests.SUITES_COMPLETE})
+        # Jest counts more suites than the output names.
+        more = localtests.suites_fields(localtests.failed_suites(
+            jest_output(self.ROOT, reported=31), self.ROOT))
+        self.assertEqual((more['failed_suites_reported'], more['failed_suites_completeness']),
+                         (31, localtests.SUITES_INCOMPLETE))
+        # No final count (Jest stopped before its end): whether it is complete cannot be told.
+        cut = localtests.suites_fields(localtests.failed_suites(
+            jest_output(self.ROOT, summary=False), self.ROOT))
+        self.assertNotIn('failed_suites_reported', cut)
+        self.assertEqual(cut['failed_suites_completeness'], localtests.SUITES_UNVERIFIABLE)
+        # Beyond the limit of ``generated.capped`` the others are counted, and the list is
+        # incomplete even when the count matches.
+        extra = [f'src/extra{i}.test.js' for i in range(5)]
+        capped_fields = localtests.suites_fields(localtests.failed_suites(
+            jest_output(self.ROOT, extra=extra), self.ROOT))
+        self.assertEqual(len(capped_fields['failed_suites']), MAX_LISTED)
+        self.assertEqual(capped_fields['failed_suites'], (JEST_SUITES[:-1] + extra)[:MAX_LISTED])
+        self.assertEqual(capped_fields['failed_suites_omitted'],
+                         len(JEST_SUITES) + len(extra) - MAX_LISTED)
+        self.assertEqual(capped_fields['failed_suites_completeness'],
+                         localtests.SUITES_INCOMPLETE)
+
+    def test_the_suites_of_the_base_and_of_the_branch_compare(self):
+        # The base copy is another worktree: relative to the repository, the same failed suite
+        # is the same entry, and the difference is the suites only the branch fails.
+        base_root, branch_root = '/srv/wt/issue-7-base', self.ROOT
+        base = localtests.failed_suites(jest_output(base_root), base_root)
+        branch = localtests.failed_suites(jest_output(branch_root, extra=['src/new.test.js']),
+                                          branch_root)
+        self.assertEqual(set(branch['suites']) - set(base['suites']), {'src/new.test.js'})
+        self.assertEqual(set(base['suites']) - set(branch['suites']), set())
+        for found in (base, branch):
+            fields = localtests.suites_fields(found)
+            self.assertEqual(fields['failed_suites_completeness'], localtests.SUITES_COMPLETE)
+
+    def test_the_workspace_keeps_them_for_the_latest_failed_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'jest.txt').write_text(jest_output(root))
+            ws = Workspace(root, '.state', 'main')
+            passed, _ = ws.run_tests(root, 'cat jest.txt; exit 1', 60)
+            self.assertFalse(passed)
+            self.assertEqual(ws.failed_suites(root),
+                             {'suites': JEST_SUITES, 'reported': len(JEST_SUITES)})
+            self.assertTrue(ws.run_tests(root, 'true', 60)[0])
+            self.assertIsNone(ws.failed_suites(root))
+
+    def test_the_verification_of_the_tree_records_them_redacted(self):
+        gh = LedgerGH()
+        ws = TreeWS(tests=(False,))
+        found = {'suites': ['src/a.test.js', '/srv/state/x/b.test.js', '/opt/c.test.js',
+                            '/opt/d.test.js'], 'reported': 4}
+        ws.failed_suites = lambda path: found
+        identities = SimpleNamespace(redactor=Redactor(paths=[('STATE_DIR', '/srv/state')]))
+        d = Dispatcher(CFG, gh, ws, FakeRunner(), log=lambda _: None, ledger=Ledger(gh),
+                       identities=identities)
+        passed, _, entry = d._run_tests((7, 'implement'), '/wt', 1, 'npm test')
+        self.assertFalse(passed)
+        (check,) = gh.records(7, 'verification')
+        # Two paths of the host outside the worktree are one ``<host path>``: the list has
+        # fewer suites than the count, and is incomplete.
+        self.assertEqual(check['failed_suites'],
+                         ['src/a.test.js', '$STATE_DIR/x/b.test.js', '<host path>'])
+        self.assertEqual(check['failed_suites_reported'], 4)
+        self.assertEqual(check['failed_suites_completeness'], localtests.SUITES_INCOMPLETE)
+        body = gh.thread[7][-1]['body']
+        self.assertIn('**Suite Jest fallite** (#1201)', body)
+        self.assertIn('- `$STATE_DIR/x/b.test.js`', body)
+        self.assertIn('L\'elenco è **incompleto**: il conteggio finale di Jest è `4`.', body)
+        self.assertNotIn('/srv/state', body)
+        # A passing run records none.
+        ws.tests = [True]
+        d._run_tests((8, 'implement'), '/wt', 1, 'npm test')
+        (green,) = gh.records(8, 'verification')
+        self.assertNotIn('failed_suites', green)
+
+    def test_the_comment_tells_how_complete_the_list_is(self):
+        base = {'type': 'verification', 'kind': 'implement', 'attempt': 1, 'command': 'npm t',
+                'outcome': 'fail', 'duration_ms': 1, 'tree_before': 't', 'tree_after': 't',
+                'commit': None, 'at': 't', 'failed_suites': ['src/a.test.js']}
+        for fields, wanted in (
+                ({'failed_suites_reported': 1, 'failed_suites_completeness': 'complete'},
+                 'The list is complete: as many suites as the final count of Jest, `1`.'),
+                ({'failed_suites_omitted': 2, 'failed_suites_completeness': 'incomplete'},
+                 'The list is **incomplete**: the final count of Jest is not reported.'),
+                ({'failed_suites_completeness': 'unverifiable'},
+                 'Whether the list is complete cannot be told'),
+                ({}, 'The list is **incomplete**')):
+            with self.subTest(fields):
+                body = ledger.render(dict(base, **fields), language='en')
+                self.assertIn('**Failed Jest suites** (#1201), read from the whole output:\n'
+                              '- `src/a.test.js`', body)
+                self.assertIn(wanted, body)
+                if 'failed_suites_omitted' in fields:
+                    self.assertIn('- … and 2 more', body)
 
 
 class ConfigTests(unittest.TestCase):

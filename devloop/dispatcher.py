@@ -290,6 +290,7 @@ from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devlo
                        render_prerequisite,
                        render_operator_release, resume_text)
 from .mergereserve import format_lines as merge_reserve_lines
+from .redact import without_host_details
 
 _UNSET = object()
 from .activity import iso, restart_line
@@ -4579,14 +4580,29 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if changed:
             self.log('  the tests changed ' + ', '.join(changed[:10])
                      + (f' and {len(changed) - 10} more' if len(changed) > 10 else ''))
+        suites = None if passed else self._failed_suites(path)
         entry = self.ledger.verification(where[0], kind=where[1], attempt=attempt,
                                          command=' && '.join(commands), passed=passed,
                                          duration_ms=duration, tree_before=before,
                                          tree_after=after, register=fix_register(where),
                                          retried=retried, changed_by_tests=changed,
                                          measures=measures, environment=self._test_print(),
-                                         devloop=devloop_version(), cost_warnings=warned)
+                                         devloop=devloop_version(), cost_warnings=warned,
+                                         failed_suites=suites)
         return passed, tail, entry
+
+    def _failed_suites(self, path):
+        """The failed Jest suites of the latest run in ``path`` (#1201,
+        ``Workspace.failed_suites``) for its ``verification``, None when the workspace gives
+        none: each without the details of the host (``redact.without_host_details``, a path
+        outside the worktree included), once."""
+        read = getattr(self.ws, 'failed_suites', None)
+        found = read(path) if callable(read) else None
+        if not found:
+            return None
+        redactor = getattr(self.identities, 'redactor', None)
+        suites = (without_host_details(str(s), redactor) for s in found.get('suites') or [])
+        return dict(found, suites=list(dict.fromkeys(suites)))
 
     def _test_print(self):
         """The fingerprint of what decides the outcome of a local run besides the tree (#863,
