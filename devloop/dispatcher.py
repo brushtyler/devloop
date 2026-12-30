@@ -261,7 +261,7 @@ from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
 from .agentdefault import Store as AgentDefaults
-from .dispatch_choice import ChoiceMixin, ChoiceStart
+from .dispatch_choice import ChoiceMixin, ChoiceResume, ChoiceStart
 from .dispatch_conclave import ConclaveMixin
 from .dispatch_default import DefaultMixin
 from .dispatch_integrity import IntegrityMixin
@@ -1512,7 +1512,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
                  operator_waits=None, visual_snapshots=None, conditional_selections=None,
-                 quota_state=None, quota_alerts=None):
+                 quota_state=None, quota_alerts=None, choice_resume=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
@@ -1590,6 +1590,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The time of the migration of the impl: labels of before (``ChoiceStart``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.choice_start = choice_start if choice_start is not None else ChoiceStart()
+        # The read of the updates of the choices a tick stopped (#1219, ``ChoiceResume``), so
+        # that the first tick after a restart resumes it: in ``state_dir`` from ``devloop``, in
+        # memory without it; whether this process has one to remove once it completes.
+        self.choice_resume = choice_resume if choice_resume is not None else ChoiceResume()
+        self._choice_resuming = False
         # The pushes of a step's branch that failed twice for a transient error of the remote
         # (#645, ``PendingPushes``), by issue or PR, for a retry that pushes the commits of the
         # turn again without a new turn: in ``state_dir`` from ``devloop``, so that a restart

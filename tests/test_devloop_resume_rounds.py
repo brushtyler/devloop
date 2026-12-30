@@ -15,12 +15,16 @@ from types import SimpleNamespace
 
 from devloop import apipages, events
 from devloop.apilimit import Limits
+from devloop.dispatch_choice import ChoiceResume
 from devloop.dispatcher import Dispatcher
 from devloop.github import GitHub, GitHubRateLimited
 from devloop.planning import Action
 from devloop.watch import LIMITED, Watcher, load_state
 
 from test_devloop import FakeRunner, FakeWS
+from test_devloop_agent_choice import CFG as CHOICE_CFG
+from test_devloop_agent_choice import TRUSTED as CHOICE_TRUSTED
+from test_devloop_agent_choice import ChoiceGH
 from test_devloop_api_limit import SECONDARY, Case, included
 from test_devloop_api_pages import PagedComments
 from test_devloop_merge import (AUTO, HOLD, READY, SUPERVISOR_LOGIN, Identities, MergeGH,
@@ -276,6 +280,32 @@ class WatchRestartTests(Case):
         # A baseline after it starts from its own time again.
         self.assertIsNone(watcher._baseline_since)
 
+    def test_a_restarted_watch_resumes_a_baseline_stopped_by_the_limit(self):
+        """A baseline stopped on page 2 of its comments, then a new process of `devloop watch`
+        with the same cursor, 30 minutes later: its ``since``, kept next to the cursor, makes
+        it ask the same read, which starts from page 2; the file goes with the baseline
+        complete."""
+        runner, cursor = self.runner(), self.tmp / 'watch-state.json'
+        moments = [datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)]
+        clock = SimpleNamespace(now=lambda: moments[0])
+        first = self.watcher(runner, cursor, clock, out=[].append, err=[].append)
+        self.comments(runner)
+        self.assertIs(first.round(), LIMITED)
+        self.assertFalse(cursor.exists())
+        self.assertTrue(first.baseline_path.exists())
+        stopped = runner.calls[-1][2]
+        moments[0] += timedelta(minutes=30)
+        self.wall.t += first.limited
+        again = self.watcher(runner, cursor, clock, limits=Limits(self.tmp, clock=self.wall),
+                             out=[].append, err=[].append)
+        self.assertEqual(again.round(), [])
+        self.assertEqual(runner.asked, [1, 2, 2])
+        self.assertEqual(runner.calls[-1][2], stopped)  # the same since, page 2
+        state = json.loads(cursor.read_text())
+        self.assertEqual(state['comments']['floor'], 102)
+        self.assertEqual(state['comments']['since'], '2026-12-30T09:55:00Z')
+        self.assertFalse(again.baseline_path.exists())
+
     def test_a_baseline_stopped_longer_than_a_checkpoint_lives_reads_from_its_own_time(self):
         """After ``apipages.MAX_AGE`` the checkpoint is no longer resumed: the next attempt of
         the baseline reads the comments from its own time, from the first page."""
@@ -316,3 +346,115 @@ class WatchRestartTests(Case):
         self.assertEqual(written.count('/devloop hold'), 1)
         self.assertLess(written.index('/devloop hold'), written.index('/devloop resume ok'))
         self.assertEqual(producer.step(), [])
+
+
+class PagedChoiceGH(ChoiceGH):
+    """``ChoiceGH`` whose comments since the previous read are read by a real client
+    (``GitHub``, with the wait of the limit and the checkpoints of its project) from ``runner``,
+    in two pages."""
+
+    def __init__(self, runner, limits):
+        super().__init__()
+        self.runner = runner
+        self.connect(limits)
+
+    def connect(self, limits):
+        """A new client of the project of ``limits``, as a restarted process builds it."""
+        self.client = GitHub('o/r', run=self.runner.run, log=[].append, sleep=lambda s: None,
+                             limit=limits.of('dl-dispatcher'))
+
+    def comments_since(self, since):
+        return self.client.comments_since(since)
+
+
+class ChoiceRestartTests(Case):
+    """The read of the updates of the choices of the agents (``_agent_choices``) stopped by the
+    limit, then a restart: the first tick of the new process asks the same read besides those
+    at its start, and resumes it from its checkpoint (``ChoiceResume`` in ``state_dir``)."""
+
+    def setUp(self):
+        super().setUp()
+        self.logs = []
+
+    def make(self, gh):
+        return Dispatcher(CHOICE_CFG, gh, FakeWS(), FakeRunner(), log=self.logs.append,
+                          clock=gh.clock, choice_resume=ChoiceResume(self.tmp))
+
+    def files(self):
+        folder = self.tmp / apipages.DIR
+        return sorted(folder.glob('*.json')) if folder.exists() else []
+
+    def stopped(self):
+        """A dispatcher whose second read of the choices stops on page 2 of the comments, with
+        the command of the operator on it."""
+        runner = PagedComments()
+        gh = PagedChoiceGH(runner, self.limits)
+        d = self.make(gh)
+        d._agent_choices()  # the reads at the start of the process
+        self.assertEqual(runner.asked, [])
+        command = gh.command('/devloop agent implementer codex')
+        runner.pages = [
+            [{'id': 900, 'login': CHOICE_TRUSTED, 'number': 8, 'body': 'una nota',
+              'pull_request': False}],
+            [{'id': command, 'login': CHOICE_TRUSTED, 'number': 7,
+              'body': '/devloop agent implementer codex', 'pull_request': False}]]
+        runner.refuse = True
+        d._agent_choices()
+        self.assertEqual(runner.asked, [1, 2])
+        self.assertEqual(gh.records(), [])
+        self.assertTrue((self.tmp / ChoiceResume.FILE).exists())
+        self.assertEqual(len(self.files()), 1)
+        return runner, gh
+
+    def test_a_restart_resumes_the_read_of_the_choices_from_the_page_missing(self):
+        """A new dispatcher with the same ``state_dir`` after the wait: its first tick reads
+        only page 2 of the read stopped and answers the command once; the read after it is a
+        new one, from that tick, and answers nothing again."""
+        runner, gh = self.stopped()
+        self.wall.t += 3600
+        gh.connect(Limits(self.tmp, clock=self.wall))
+        runner.asked.clear()
+        d = self.make(gh)
+        d._agent_choices()
+        self.assertEqual(runner.asked, [2])  # the page that was missing, not the first again
+        self.assertEqual([r['key'] for r in gh.records()], ['codex-implementer'])
+        self.assertFalse((self.tmp / ChoiceResume.FILE).exists())
+        self.assertEqual(self.files(), [])
+        runner.asked.clear()
+        gh.t += 60
+        d._agent_choices()
+        self.assertEqual(runner.asked, [1, 2])
+        self.assertEqual(len(gh.records()), 1)
+
+    def test_a_read_stopped_longer_than_a_checkpoint_lives_is_not_asked_again(self):
+        """After ``apipages.MAX_AGE`` the first tick makes only the reads at the start of the
+        process, which answer the command all the same."""
+        runner, gh = self.stopped()
+        gh.t += apipages.MAX_AGE + 1
+        self.wall.t += apipages.MAX_AGE + 1
+        gh.connect(Limits(self.tmp, clock=self.wall))
+        runner.asked.clear()
+        self.make(gh)._agent_choices()
+        self.assertEqual(runner.asked, [])
+        self.assertEqual([r['key'] for r in gh.records()], ['codex-implementer'])
+
+
+class ChoiceResumeTests(Case):
+    def test_the_read_stopped_is_kept_until_it_completes(self):
+        """In ``state_dir`` for a new process, until two hours after it stopped or until it
+        completes; one that cannot be read counts as missing; in memory without
+        ``state_dir``."""
+        resume = ChoiceResume(self.tmp)
+        self.assertIsNone(resume.since(1000))
+        resume.save(900, 1000)
+        self.assertEqual(ChoiceResume(self.tmp).since(1000 + apipages.MAX_AGE), 900)
+        self.assertIsNone(ChoiceResume(self.tmp).since(1001 + apipages.MAX_AGE))
+        resume.clear()
+        self.assertIsNone(ChoiceResume(self.tmp).since(1000))
+        (self.tmp / ChoiceResume.FILE).write_text(json.dumps({'since': 'x', 'at': 1000}))
+        self.assertIsNone(ChoiceResume(self.tmp).since(1000))
+        memory = ChoiceResume()
+        memory.save(900, 1000)
+        self.assertEqual(memory.since(1000), 900)
+        memory.clear()
+        self.assertIsNone(memory.since(1000))

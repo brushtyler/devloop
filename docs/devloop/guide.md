@@ -4400,7 +4400,8 @@ stopped in the middle of the pages of a paginated read keeps them in a
 [checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (#1161, REST; #1218, GraphQL):
 the next round, with the same cursor, reads only the pages that were missing, also when it is
 the round of a new process of `devloop watch` (#1219). A baseline stopped so keeps the time of its
-comments for the next attempt of the same process, so it resumes too. The checkpoint is about
+comments for the next attempt, of the same process or of a new one (in `<state file>.baseline`,
+next to the state file, until the baseline completes), so it resumes too. The checkpoint is about
 the read: the cursor, and so what stdout and `--exec` deliver, moves only with a complete round,
 as before, and each line of the round stopped comes once, with the first complete round.
 
@@ -4490,7 +4491,8 @@ and whether GitHub declared it; `extended` when the first call after the wait wa
 `lengthened` when a call sent before the wait was refused with a later end declared by GitHub;
 `calls resumed after …` ends it. A refusal of a permission is a failed tick as before. A tick
 stopped in the middle of a paginated read (the conversation of a PR, say) decides nothing on it;
-the next tick, or the first after a restart, asks the same read, which resumes from its
+the next tick, or the first after a restart, asks the same read (for the updates of the choices
+of the agents, the `since` kept in `state_dir/agent-choice-resume.json`), which resumes from its
 [checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (`resumed from page <N>` in
 the log, #1219), and applies the commands of the thread in their order, a `/devloop hold` read
 before the limit included, each once.

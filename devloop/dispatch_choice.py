@@ -10,8 +10,11 @@ thread has a ``/devloop agent`` command or an ``agent-choice`` record, so that w
 while devloop was stopped, however long ago, is answered. Then: those with a comment written or
 edited since the previous tick that is a ``/devloop agent`` command, those updated since then
 with an ``impl:`` label event not answered yet, even when their labels end as they were
-(``CHOICE_MARGIN``), and those it could not answer. The takeover answers the issue it takes
-first, so that the record it reads is the latest (``_settle_choice``).
+(``CHOICE_MARGIN``), and those it could not answer. A read of those updates that a tick could
+not complete is asked again, the same, by the next tick, and by the first tick after a restart
+besides the reads at the start (``ChoiceResume``, kept in ``state_dir``, #1219), so that it
+resumes from its checkpoint. The takeover answers the issue it takes first, so that the record
+it reads is the latest (``_settle_choice``).
 
 Who may choose (section 3.6, D8 (a)): the trusted users, and the supervisor on the issues where
 its labels count (``label_admitters``). The command of anyone else is
@@ -49,6 +52,7 @@ from . import reviewerchoice as rv
 from .agentchoice import (KIND, LABEL_COLOR, LABELED, TEXTS, UNLABELED, admitted_keys,
                           current_key, in_effect, label_of, parse_command, pr_implementer,
                           pr_pending, pr_periods, pr_records, pr_replay, projection, replay)
+from .apipages import MAX_AGE as PAGES_MAX_AGE
 from .choice import IMPLEMENTER, REVIEWERS, ReviewContext
 from .config import IMPLEMENTER_LABEL, REVIEWER_LABEL
 from .github import GitHubError
@@ -115,6 +119,53 @@ class ChoiceStart:
                 tmp.write_text(json.dumps({'start': now}) + '\n', encoding='utf-8')
                 os.replace(tmp, self._path)
             return self._memory
+
+
+class ChoiceResume:
+    """The read of the updates of ``_agent_choices`` stopped before it completed (#1219): the
+    time of the previous complete read it reads from (``since``, in seconds since the epoch)
+    and the time it stopped (``at``). In ``state_dir`` (``FILE``), so that the first tick after
+    a restart asks the same read, besides the reads at the start of the process, and resumes it
+    from its checkpoint (``apipages``); without ``state_dir`` it lasts as long as the process.
+    One older than the checkpoints (``apipages.MAX_AGE``), or that cannot be read, counts as
+    missing."""
+
+    FILE = 'agent-choice-resume.json'
+
+    def __init__(self, state_dir=None):
+        self._path = Path(state_dir) / self.FILE if state_dir is not None else None
+        self._memory = None
+
+    def since(self, now):
+        """The ``since`` of the read stopped, or None."""
+        data = self._memory
+        if data is None and self._path is not None:
+            try:
+                data = json.loads(self._path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                data = None
+        if not isinstance(data, dict):
+            return None
+        since, at = data.get('since'), data.get('at')
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (since, at)):
+            return None
+        return since if 0 <= now - at <= PAGES_MAX_AGE else None
+
+    def save(self, since, at):
+        """The read from ``since`` stopped at ``at``. ``OSError`` when the file cannot be
+        written: it is kept in memory all the same."""
+        self._memory = {'since': since, 'at': at}
+        if self._path is not None:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(f'.{self._path.name}.{os.getpid()}.tmp')
+            tmp.write_text(json.dumps(self._memory) + '\n', encoding='utf-8')
+            os.replace(tmp, self._path)
+
+    def clear(self):
+        """The read completed. ``OSError`` when the file cannot be removed."""
+        self._memory = None
+        if self._path is not None:
+            self._path.unlink(missing_ok=True)
 
 
 class ChoiceMixin:
@@ -276,29 +327,33 @@ class ChoiceMixin:
         started = self.clock()
         # The migration of the labels of before is made at the first tick ever, and only then.
         self._choice_start()
+        # The read of the updates a tick stopped (#1219): of this process, from the previous
+        # complete read; at the start of the process, of an earlier one (``ChoiceResume``).
+        since = self._choice_since
+        if since is None:
+            since = self.choice_resume.since(started)
+            self._choice_resuming = since is not None
         try:
-            if self._choice_since is None:
-                todo = self._choices_at_start()
-            else:
-                stamp = time.strftime(STAMP, time.gmtime(self._choice_since - CHOICE_MARGIN))
-                commented = [c for c in self.gh.comments_since(stamp)
-                             if _is_id(c.get('number'))
-                             and c.get('id') not in self._choice_done | self._choice_ignored
-                             and not carries_record(c.get('body') or '')
-                             and parse_command(c.get('body')) is not None]
-                todo = {c['number'] for c in commented if not c.get('pull_request')}
-                # The PRs with a command, for ``_reviewer_choices`` after the snapshot.
-                self._choice_prs |= {c['number'] for c in commented if c.get('pull_request')}
-                # The PRs updated since then, for a rev: event that leaves their labels as
-                # they were (``_reviewer_choices``).
-                self._rev_updated |= {n for n in self.gh.prs_updated_since(stamp) if _is_id(n)}
-                todo |= set(self._choice_watch)
-                todo |= {n for n in self.gh.issues_updated_since(stamp)
-                         if _is_id(n) and n not in todo
-                         and self._choice_events_changed(n, stamp)}
+            todo = self._choices_at_start() if self._choice_since is None else set()
+            if since is not None:
+                self._choices_updated(since, todo)
         except GitHubError as exc:
             self.log(f'agent choices: not read ({exc}); next tick')
+            if since is not None:
+                self._choice_resuming = True
+                try:
+                    self.choice_resume.save(since, started)
+                except OSError as err:
+                    self.log(f'agent choices: the read stopped is not kept in the state_dir '
+                             f'({err}): this process keeps it')
             return
+        if self._choice_resuming:
+            self._choice_resuming = False
+            try:
+                self.choice_resume.clear()
+            except OSError as err:
+                self.log(f'agent choices: the read stopped is not removed from the state_dir '
+                         f'({err}): it gets too old after two hours')
         # On the issue of the summary the command chooses the runtime default of the project
         # (ADR 0012, P12-5, ``DefaultMixin``), never the agents of that issue.
         todo.discard(self.cfg.report.issue)
@@ -315,6 +370,28 @@ class ChoiceMixin:
                 watch.append(number)
         self._choice_since = started
         self._choice_watch = tuple(watch)
+
+    def _choices_updated(self, since, todo):
+        """Add to ``todo`` the issues where something may have changed since ``since`` (the
+        time of the previous complete read, in seconds since the epoch): those with a comment
+        written or edited since then that is a ``/devloop agent`` command, those it could not
+        answer, and those updated with an ``impl:`` or ``rev:`` label event not answered
+        yet."""
+        stamp = time.strftime(STAMP, time.gmtime(since - CHOICE_MARGIN))
+        commented = [c for c in self.gh.comments_since(stamp)
+                     if _is_id(c.get('number'))
+                     and c.get('id') not in self._choice_done | self._choice_ignored
+                     and not carries_record(c.get('body') or '')
+                     and parse_command(c.get('body')) is not None]
+        todo |= {c['number'] for c in commented if not c.get('pull_request')}
+        # The PRs with a command, for ``_reviewer_choices`` after the snapshot.
+        self._choice_prs |= {c['number'] for c in commented if c.get('pull_request')}
+        # The PRs updated since then, for a rev: event that leaves their labels as they were
+        # (``_reviewer_choices``).
+        self._rev_updated |= {n for n in self.gh.prs_updated_since(stamp) if _is_id(n)}
+        todo |= set(self._choice_watch)
+        todo |= {n for n in self.gh.issues_updated_since(stamp)
+                 if _is_id(n) and n not in todo and self._choice_events_changed(n, stamp)}
 
     def _choices_at_start(self):
         """The issues the first tick of the process reads: the ready ones, those with an

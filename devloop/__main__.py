@@ -36,7 +36,7 @@ from .context import both_labels_warning, label_transition
 from .dispatch_actions import PendingPushes
 from .dispatch_advisory import AdvisoryFailures, AdvisoryResults
 from .dispatch_base import MainAlerts
-from .dispatch_choice import ChoiceStart
+from .dispatch_choice import ChoiceResume, ChoiceStart
 from .dispatch_integrity import status_lines as integrity_status_lines
 from .dispatcher import (Dispatcher, TickLog, Workers, ensure_labels, pr_counts_line,
                          pr_status_line)
@@ -790,6 +790,7 @@ def build(args):
                             visual_snapshots=VisualSnapshots(state),
                             conditional_selections=ConditionalSelections(state),
                             choice_start=ChoiceStart(state),
+                            choice_resume=ChoiceResume(state),
                             agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,

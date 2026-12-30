@@ -74,8 +74,9 @@ A round stopped by a limit of the GitHub API (#1159, ``github.GitHubRateLimited`
 the end of that wait. A round stopped in the middle of a paginated read leaves its checkpoint
 (``apipages``, #1161, #1218): the next round asks the same reads, the comments since the
 ``since`` of the state of the latest complete round, so they start from the page that was
-missing (#1219); a baseline stopped so keeps its ``since`` for the next attempt of the same
-process, for at most ``apipages.MAX_AGE``. The checkpoints are about the results of the reads:
+missing (#1219); a baseline stopped so keeps its ``since`` for the next attempt, of the same
+process or of a new one (``BASELINE_SUFFIX``, next to the state file), for at most
+``apipages.MAX_AGE``. The checkpoints are about the results of the reads:
 the state, and so the delivery of the lines, moves only with a complete round.
 """
 
@@ -109,6 +110,9 @@ STATE_VERSION = 3
 # In the state's ``closed``: an issue of an untrusted author, whose admission is read again.
 EXTERNAL = 'external'
 STATE_FILE = 'watch-state.json'
+# Next to the state file, the ``since`` of a baseline that did not complete (#1219), so that the
+# next attempt, of the same process or of a new one, asks the same read of the comments.
+BASELINE_SUFFIX = '.baseline'
 NOTHING_NEW = 3  # exit code of --until-change at --timeout
 EXPIRED = object()  # a round that ended after the timeout
 # A round stopped by the limit of the GitHub API (#1159): not a failed round, and the next one
@@ -396,6 +400,17 @@ def load_state(path):
     return state if valid_state(state) else None
 
 
+def load_baseline_since(path):
+    """The ``since`` of a baseline that did not complete (``BASELINE_SUFFIX``, #1219), or None
+    when it is missing or unusable."""
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        return datetime.strptime(data['since'], '%Y-%m-%dT%H:%M:%SZ').replace(
+            tzinfo=timezone.utc)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def save_state(path, state):
     """Write ``state`` atomically: a temporary file in the same directory, then a rename."""
     path = Path(path)
@@ -441,8 +456,10 @@ class Watcher:
         # (#1159), when it returned ``LIMITED``.
         self.limited = 0
         # The time from which the baseline reads the comments, kept while it does not complete
-        # (#1219): the next attempt asks the same read, which resumes from its checkpoint.
+        # (#1219), also in ``baseline_path`` for a new process: the next attempt asks the same
+        # read, which resumes from its checkpoint.
         self._baseline_since = None
+        self.baseline_path = self.state_path.with_name(self.state_path.name + BASELINE_SUFFIX)
 
     def time_left(self):
         """Seconds left before the ``timeout`` (None without one). ``github.GitHub`` bounds each
@@ -537,8 +554,8 @@ class Watcher:
             self._err(f'devloop watch: round failed ({failure_class(exc)})')
             return None
         self.state = state
-        self._baseline_since = None
         if summary:
+            self._baseline_done()
             self._out(f'{started:%H:%M} {summary}')
         return lines
 
@@ -679,12 +696,17 @@ class Watcher:
     # Baseline and comparison -----------------------------------------------
     def _baseline(self, started):
         """The state of the first round. Its comments are read from ``COMMENT_MARGIN`` before
-        it started or, after an attempt that did not complete (#1219), from the time of that
-        attempt, while younger than the checkpoints of the reads (``apipages.MAX_AGE``): the
-        same read, which resumes from its checkpoint."""
-        since = self._baseline_since
-        if since is None or (started - since).total_seconds() > PAGES_MAX_AGE:
+        it started or, after an attempt that did not complete (#1219), of this process or of an
+        earlier one (``baseline_path``), from the time of that attempt, while younger than the
+        checkpoints of the reads (``apipages.MAX_AGE``): the same read, which resumes from its
+        checkpoint."""
+        since = self._baseline_since or load_baseline_since(self.baseline_path)
+        if (since is None or since > started
+                or (started - since).total_seconds() > PAGES_MAX_AGE):
             since = started - COMMENT_MARGIN
+        if since != self._baseline_since:
+            # Before the reads: a new process after a stop in the middle of them asks the same.
+            save_state(self.baseline_path, {'since': _stamp(since)})
         self._baseline_since = since
         prs = self._read_prs()
         issues = self._read_issues({})
@@ -695,6 +717,17 @@ class Watcher:
                  'comments': {'floor': max(seen, default=0), 'seen': [],
                               'since': _stamp(since)}}
         return state, f'watch baseline: {len(prs)} open PRs, {len(issues)} open issues'
+
+    def _baseline_done(self):
+        """The baseline complete, its state saved: the next one starts from its own time. A
+        file that cannot be removed is reported; its ``since`` gets too old for a baseline
+        after ``apipages.MAX_AGE``."""
+        self._baseline_since = None
+        try:
+            self.baseline_path.unlink(missing_ok=True)
+        except OSError as exc:
+            self._err(f'devloop watch: the since of the baseline is not removed '
+                      f'({failure_class(exc)})')
 
     def _compare(self, started):
         old = self.state
