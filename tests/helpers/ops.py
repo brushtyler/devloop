@@ -135,8 +135,12 @@ def failed_unit(tmp):
 
 @unittest.skipIf(BASH is None, 'bash is not installed')
 class OpsTestCase(unittest.TestCase):
+    # The prefix of the temporary directory: a test may fix one with the words the filters of
+    # the lines look for, as the random suffix of mkdtemp may give (#1220).
+    tmp_prefix = 'ops-test-'
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='ops-test-'))
+        self.tmp = Path(tempfile.mkdtemp(prefix=self.tmp_prefix))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = self.tmp / 'bin'
         self.bin.mkdir()
@@ -152,6 +156,11 @@ class OpsTestCase(unittest.TestCase):
         # The root of the files of cron, at and the linger (#792, OPS_HOST_ROOT of ops/lib.sh),
         # empty unless a test fills it.
         self.host_root = self.tmp / 'host-root'
+
+    def without_tmp(self, line):
+        """``line`` with the temporary directory as ``<tmp>``: the filters of the lines on short
+        words do not depend on its random name (#1220)."""
+        return line.replace(str(self.tmp), '<tmp>')
 
     def shim(self, name, body):
         path = self.bin / name
@@ -725,7 +734,7 @@ class CheckHostCase(OpsTestCase):
         roots |= {f'  ERRORE: {self.agent}/{name} è di {ME}, deve essere un segnaposto di root '
                   '(setup-agent-user.sh)' for name, _ in agent_home_sealed()}
         errors = [line for line in done.stdout.splitlines()
-                  if 'ERRORE' in line and 'sudoers' not in line
+                  if 'ERRORE' in line and 'sudoers' not in self.without_tmp(line)
                   and line not in roots and line != home and line not in cli_dirs]
         return done, errors
 
