@@ -3,7 +3,8 @@
 ``devloop.agy_usage.parse`` reads a screen already acquired and gives the readings of the two
 groups of agy in the format of ``devloop.quota.normalize_entry``, or refuses the whole screen
 with ``Unrecognized``. These tests read it on synthetic screens built from the fields of ADR 0010,
-section 2 (the ``ParserTests`` of PR #1143), and check that the module stays pure: no terminal,
+section 2 (the ``ParserTests`` of PR #1143) and on the synthetic block layout of ``/status`` of
+agy 1.6.6 (``BlockTests``, #1224), and check that the module stays pure: no terminal,
 process, signal or file of the operating system among its imports.
 """
 import ast
@@ -53,6 +54,51 @@ EXPECTED = {
 def screen_with(old, new):
     assert old in SCREEN, old
     return SCREEN.replace(old, new)
+
+
+# A synthetic screen of /status of agy 1.6.6 (#1224), all its values made up: in "Models &
+# Quota", per group its title and, per window, its label, the bar with the percentage left and
+# the reset, each on a row of its own.
+BLOCKS = """\
+Antigravity CLI 1.6.6
+Signed in as someone@example.com
+> /status
+
+Models & Quota
+╭──────────────────────────────────────────────╮
+│ GEMINI MODELS                                │
+│   Weekly Limit Remaining                     │
+│     ███████████████████░░░░░░░░░░░ 63.50%    │
+│     Refreshes in 2d 1h 4m                    │
+│   Five Hour Limit Remaining                  │
+│     ██████████████████████░░░░░░░░ 72.25%    │
+│     Refreshes in 37m                         │
+│ CLAUDE AND GPT MODELS                        │
+│   Weekly Limit Remaining                     │
+│     ██████████████████████████████ 100.00%   │
+│     Quota available                          │
+│   Five Hour Limit Remaining                  │
+│     ██████████████████████████████ 100.00%   │
+│     Quota available                          │
+╰──────────────────────────────────────────────╯
+~/project   gemini-4-neon   (95% context left)
+"""
+# The four windows: the percentage used is 100 less the one left; a window with its quota
+# available has no reset on the screen, and gets none.
+BLOCKS_EXPECTED = {
+    'agy-gemini': {'read_at': iso(NOW), 'windows': {
+        'seven_day': {'used_percent': 36.5,
+                      'resets_at': iso(NOW + 2 * 86400 + HOUR + 4 * 60)},
+        'five_hour': {'used_percent': 27.75, 'resets_at': iso(NOW + 37 * 60)}}},
+    'agy-claude-gpt': {'read_at': iso(NOW), 'windows': {
+        'seven_day': {'used_percent': 0.0},
+        'five_hour': {'used_percent': 0.0}}},
+}
+
+
+def blocks_with(old, new, count=-1):
+    assert old in BLOCKS, old
+    return BLOCKS.replace(old, new, count)
 
 
 class ParserTests(unittest.TestCase):
@@ -144,6 +190,134 @@ class ParserTests(unittest.TestCase):
         for case, text in cases.items():
             with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, 'manca'):
                 parse(text, NOW)
+
+
+class BlockTests(unittest.TestCase):
+    """``parse`` on the block layout of ``/status`` of agy 1.6.6 (#1224): the four windows, or
+    nothing."""
+
+    def test_the_block_layout_gives_the_four_windows(self):
+        readings = parse(BLOCKS, NOW)
+        self.assertEqual(readings, BLOCKS_EXPECTED)
+        self.assertEqual(tuple(readings), AGY_GROUPS)
+        for group, reading in readings.items():
+            with self.subTest(group=group):
+                self.assertEqual(quota.normalize_entry(reading), reading)
+                self.assertEqual(set(reading['windows']), set(quota.WINDOWS))
+
+    def test_the_reading_holds_nothing_of_the_screen_or_of_the_account(self):
+        text = repr(parse(BLOCKS, NOW))
+        for absent in ('example.com', 'someone', 'GEMINI', 'Refreshes', 'available', '█',
+                       'project', 'neon'):
+            self.assertNotIn(absent, text)
+
+    def test_the_bar_and_the_frame_may_change(self):
+        for old, new in (('███████████████████░░░░░░░░░░░ 63.50%', '[barra] 63.50%'),
+                         ('███████████████████░░░░░░░░░░░ 63.50%', '63.50%'),
+                         ('███████████████████░░░░░░░░░░░ 63.50%', '━━━━━━━━━──── 63.5 %')):
+            with self.subTest(new=new):
+                self.assertEqual(parse(blocks_with(old, new), NOW), BLOCKS_EXPECTED)
+        unframed = '\n'.join(line.strip('│ ╭╮╰╯─') for line in BLOCKS.splitlines())
+        self.assertEqual(parse(unframed, NOW), BLOCKS_EXPECTED)
+
+    def test_a_reset_with_the_quota_full_is_kept(self):
+        text = blocks_with('100.00%   │\n│     Quota available',
+                           '100.00%   │\n│     Refreshes in 6d', count=1)
+        readings = parse(text, NOW)
+        self.assertEqual(readings['agy-claude-gpt']['windows']['seven_day'],
+                         {'used_percent': 0.0, 'resets_at': iso(NOW + 6 * 86400)})
+
+    def test_a_field_missing_is_refused_whole(self):
+        last = '│     Quota available                          │\n╰'
+        self.assertEqual(BLOCKS.count(last), 1)
+        cases = {
+            'no percentage': (blocks_with(
+                '│     ███████████████████░░░░░░░░░░░ 63.50%    │\n', ''),
+                'non è la percentuale rimasta del limite seven_day'),
+            'no reset': (blocks_with('│     Refreshes in 37m                         │\n', ''),
+                         'non è la ricarica del limite five_hour del gruppo agy-gemini'),
+            'no reset before the next row': (BLOCKS.replace(last, '╰'),
+                                             'non è la ricarica del limite five_hour'),
+            'no reset at the end of the screen': (BLOCKS.split(last)[0], 'il limite five_hour '
+                                                  'del gruppo agy-claude-gpt è incompleto'),
+            'no window': (blocks_with(
+                '│   Five Hour Limit Remaining                  │\n'
+                '│     ██████████████████████░░░░░░░░ 72.25%    │\n'
+                '│     Refreshes in 37m                         │\n', ''),
+                'manca il limite five_hour del gruppo agy-gemini'),
+            'no group': (BLOCKS.split('│ CLAUDE AND GPT MODELS')[0],
+                         'manca il gruppo agy-claude-gpt'),
+        }
+        for case, (text, message) in cases.items():
+            with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, message):
+                parse(text, NOW)
+
+    def test_a_field_twice_is_refused_whole(self):
+        window = ('│   Weekly Limit Remaining                     │\n'
+                  '│     ███████████████████░░░░░░░░░░░ 63.50%    │\n'
+                  '│     Refreshes in 2d 1h 4m                    │\n')
+        cases = {
+            'a window twice': (blocks_with(window, window + window), 'compare due volte'),
+            'a complete group twice': (BLOCKS.replace(
+                '╰', '│ GEMINI MODELS │\n' + window + '│ Five Hour Limit Remaining │\n'
+                     '│ ████ 10.00% │\n│ Refreshes in 1h │\n╰'), 'compare due volte'),
+            'a percentage twice': (blocks_with(
+                '63.50%    │\n', '63.50%    │\n│     ████ 60.00% │\n'), 'non è la ricarica'),
+            'a reset twice': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\nRefreshes in 37m'),
+                'non è un limite riconosciuto'),
+            'a percentage after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ 40.00% │'),
+                'non è un limite riconosciuto'),
+            'a reset in the other wording twice': (blocks_with(
+                'Refreshes in 37m', 'Resets in 37m\nResets in 2h'),
+                'non è un limite riconosciuto'),
+            'a percentage below 0 after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ -50.00% │'),
+                'non è un limite riconosciuto'),
+            'a percentage below 0 with the minus sign after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ −50.00% │'),
+                'non è un limite riconosciuto'),
+            'a percentage above 100 after the reset': (blocks_with(
+                'Refreshes in 37m', 'Refreshes in 37m\n│ ████ 150.00% │'),
+                'non è un limite riconosciuto'),
+        }
+        for case, (text, message) in cases.items():
+            with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, message):
+                parse(text, NOW)
+
+    def test_an_output_not_recognised_is_refused_whole(self):
+        unreadable, unknown = 'ha un valore che non si legge', 'non è un limite riconosciuto'
+        not_left = 'non è la percentuale rimasta del limite five_hour del gruppo agy-gemini'
+        refused = {
+            'the quota available below 100': (blocks_with('100.00%', '99.00%', count=1),
+                                              unreadable),
+            'a percentage above 100': (blocks_with('72.25%', '172.25%'), unreadable),
+            'a percentage below 0': (blocks_with('░ 72.25%', '░ -72.25%'), not_left),
+            'a percentage below 0 with the minus sign': (blocks_with('░ 72.25%', '░ −72.25%'),
+                                                         not_left),
+            'a reset that is not a duration': (blocks_with('Refreshes in 37m', 'Refreshes soon'),
+                                               'non è la ricarica'),
+            'a reset in no unit': (blocks_with('Refreshes in 37m', 'Refreshes in 37'),
+                                   'non è la ricarica'),
+            'a label that says used': (blocks_with('Five Hour Limit Remaining',
+                                                   'Five Hour Limit Used', count=1), unknown),
+            'a label outside a group': ('Weekly Limit Remaining\n  ████ 63.50%\n'
+                                        '  Refreshes in 2d\n' + BLOCKS, 'fuori da un gruppo'),
+            'the percentage on the label row': (blocks_with(
+                'Weekly Limit Remaining  ', 'Weekly Limit Remaining 63%', count=1), unknown),
+            'a reset outside a block': (blocks_with(
+                '│ CLAUDE AND GPT MODELS', '│ Quota available\n│ CLAUDE AND GPT MODELS'),
+                unknown),
+            'another screen': ('Antigravity CLI\n> /status\nUnknown command: /status\n',
+                               'manca il gruppo'),
+        }
+        for case, (text, message) in refused.items():
+            with self.subTest(case=case), self.assertRaisesRegex(Unrecognized, message):
+                parse(text, NOW)
+
+    def test_the_former_layout_still_reads(self):
+        self.assertEqual(parse(SCREEN, NOW), EXPECTED)
 
 
 class PurityTests(unittest.TestCase):
