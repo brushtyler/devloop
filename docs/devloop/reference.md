@@ -2044,7 +2044,8 @@ alignment of the two files (`difflib`, on the digests of the lines), from their 
 their end, keeps the line at the same line of the new base; the line before and the one after
 it are the same on both bases; every other line of the new base with the same three lines
 matches the former base around the line over no more lines than it on either side, and fewer
-on one; and the citation is still found in its source. The line then counts as covered with its
+on one, and so does every other line of the former base with the same three lines, around the
+line of the new base; and the citation is still found in its source. The line then counts as covered with its
 identity in the new base; the records are unchanged, and the log of the dispatcher names the
 finding, the commit of both bases and the digest of the file at each. Any other case, a
 withdrawal closed by the operator included, is a new hit as before. Without the file at the merge base, or when it does not hold the line where the

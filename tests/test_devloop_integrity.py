@@ -467,6 +467,33 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(integrity.carry([a], old, '\n'.join(other + changed)), {})
         self.assertEqual(integrity.carry([a], old, '\n'.join(block + block)), {})
 
+    def test_two_lines_of_the_old_base_reduced_to_one_are_carried_only_when_told_apart(self):
+        """#1215, R3-1: the former base has the same assertion twice, with the same neighbours;
+        the new base keeps one. When the line kept matches the first farther before it and the
+        second farther after it, the new base may have dropped either block, so which one it
+        kept cannot be told: neither is carried. When it matches one farther on one side and no
+        less on the other, that one is carried."""
+        old = ['def test_result():', '    prepare_a()', '    prepare_b()', '    shared()',
+               '    assert result is True', '    finish()', '    change_result()',
+               '    shared()', '    assert result is True', '    finish()', '    cleanup()']
+        # Dropping old[6:10] or old[3:7] gives the same text.
+        new = old[:6] + old[10:]
+        self.assertEqual(new, old[:3] + old[7:])
+        text, kept = '\n'.join(old), '\n'.join(new)
+        path = 'tests/test_result.py'
+        ids = [integrity.identify(scan(file_diff(path, removed=[old[n]], old=n + 1))[0],
+                                  text).removed[0][1] for n in (4, 8)]
+        self.assertEqual(integrity.carry(ids, text, kept), {})
+        # The line kept matches the first over more lines before it and as many after it.
+        same = '    assert result is True'
+        old = ['def test_result():', '    shared()', same, '    finish()', '    other()',
+               '    shared()', same, '    finish()', '    cleanup()']
+        text, kept = '\n'.join(old), '\n'.join(old[:5] + old[8:])
+        ids = [integrity.identify(scan(file_diff(path, removed=[same], old=n + 1))[0],
+                                  text).removed[0][1] for n in (2, 6)]
+        on_new = integrity.identify(scan(file_diff(path, removed=[same], old=3))[0], kept)
+        self.assertEqual(integrity.carry(ids, text, kept), {ids[0]: on_new.removed[0][1]})
+
 
 class CitationTests(unittest.TestCase):
     def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
@@ -1042,6 +1069,30 @@ class DispatcherTests(Flow, unittest.TestCase):
             record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
         (finding_,) = record['blocking_findings']
         self.assertEqual((finding_['key'], finding_['line']), ('3/integrity/R3-1', 4))
+
+    def test_on_an_advanced_base_two_assertions_reduced_to_one_are_still_a_finding(self):
+        """#1215, R3-1: the former base has the same assertion twice, with the same neighbours,
+        and the withdrawal covers the first; the new base drops a block and keeps one, which
+        matches the first farther before it and the second farther after it. Which one it kept
+        cannot be told, so the same removal on the new base is a finding again."""
+        old = ['def test_result():', '    prepare_a()', '    prepare_b()', '    shared()',
+               '    assert result is True', '    finish()', '    change_result()',
+               '    shared()', '    assert result is True', '    finish()', '    cleanup()']
+        texts = {BASE: '\n'.join(old), NEW_BASE: '\n'.join(old[:6] + old[10:])}
+
+        def diff_texts(ws, base, head, path):
+            return texts[base], None
+        path = 'tests/test_result.py'
+        with mock.patch.object(FakeWS, 'diff_texts', diff_texts):
+            self.withdrawn_round(file_diff(path, removed=[old[4]], old=5))
+            pr_ = self.d.snapshot().prs[0]
+            self.ws.integrity_text = file_diff(path, removed=[old[4]], old=5)
+            receipt = {'base': NEW_BASE, 'head': SHA1}
+            record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        self.assertIsNotNone(record)
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['line']), ('3/integrity/R3-1', 5))
+        self.assertFalse(any('withdrawn on base' in line for line in self.logs))
 
     def test_on_an_advanced_base_a_withdrawal_without_lines_covers_nothing(self):
         """#1215: a withdrawal whose record has no lines (dropped for a record too long, or

@@ -603,9 +603,12 @@ The check runs again on each new head, against the base of the PR, and a finding
   read from their start and from their end; the line before and the one after it are the same
   as on the former base; and any other line of the new base with the same text and the same
   two neighbours matches the former base around it over fewer lines, before and after it, than
-  that line does. So the same assertion in another test the new base adds, with other lines
-  around it, near or a few lines farther away (a blank line and the end of the block the same,
-  its initialisation another), does not stop the withdrawal. The withdrawal
+  that line does; the same holds the other way, for any other line of the former base with
+  the same text and neighbours. So the same assertion in another test the new base adds, with
+  other lines around it, near or a few lines farther away (a blank line and the end of the
+  block the same, its initialisation another), does not stop the withdrawal; while two equal
+  assertions of the former base that the new base reduces to one, matching one farther before
+  it and the other farther after it, do: the new base may have dropped either. The withdrawal
   must also be one with a citation, still found in its source, and the file at the former base
   must still be readable, from the receipt of the round of the finding. The removal of a line
   so carried is no new finding and opens no round; the log names the finding, the commit of

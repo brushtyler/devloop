@@ -239,23 +239,37 @@ def _reach(old, i, new, j, step):
             return reach
 
 
+def _beaten(reach, other):
+    """Whether the context ``other`` (the lines the same before and after a rival pair) keeps
+    ``reach``, that of the pair to tell apart, from being the one: it is not fewer on one side
+    and no more on the other."""
+    return other[0] > reach[0] or other[1] > reach[1] or other == reach
+
+
 def _told_apart(old, i, new, j):
-    """Whether the line ``j`` of ``new`` is the one line of ``new`` that matches the line ``i``
-    of ``old`` (lists of digests) by its context (#1215): the line before and the line after
-    it are the same as around ``i``, and of every other line of ``new`` with the same three
-    lines, the lines the same as around ``i``, before and after it, are no more than around
-    ``j`` on either side, and fewer on one. A line alone in its file with its text is thus
-    still named by its neighbours; another test ``new`` adds with the same neighbours, a blank
-    line and the end of its block say, gives way to the lines farther away that differ (its
+    """Whether the line ``j`` of ``new`` and the line ``i`` of ``old`` (lists of digests) are
+    the one pair of lines that match by their context (#1215), on both sides: the line before
+    and the line after ``j`` are the same as around ``i``; of every other line of ``new`` with
+    the same three lines, the lines the same as around ``i``, before and after it, are no more
+    than around ``j`` on either side, and fewer on one; and of every other line of ``old`` with
+    the same three lines, the lines the same as around ``j`` are no more than around ``i`` on
+    either side, and fewer on one. A line alone in its file with its text is thus still named
+    by its neighbours; another test ``new`` adds with the same neighbours, a blank line and the
+    end of its block say, gives way to the lines farther away that differ (its
     initialisation); while a block of the same text copied next to it, which matches the former
-    file farther on one side and less on the other, or a context ``new`` changed, is not."""
+    file farther on one side and less on the other, or a context ``new`` changed, is not. Nor
+    is a line ``new`` keeps of two of ``old`` with the same text and neighbours, when it
+    matches one farther before it and the other farther after it: the new base may have
+    dropped either, so which one it kept cannot be told."""
     near = _window(old, i, 1)
     if _window(new, j, 1) != near:
         return False
     reach = (_reach(old, i, new, j, -1), _reach(old, i, new, j, 1))
     for k in _matches(new, near, 1):
-        other = (_reach(old, i, new, k, -1), _reach(old, i, new, k, 1))
-        if k != j and (other[0] > reach[0] or other[1] > reach[1] or other == reach):
+        if k != j and _beaten(reach, (_reach(old, i, new, k, -1), _reach(old, i, new, k, 1))):
+            return False
+    for k in _matches(old, near, 1):
+        if k != i and _beaten(reach, (_reach(old, k, new, j, -1), _reach(old, k, new, j, 1))):
             return False
     return True
 
@@ -264,15 +278,16 @@ def carry(identities, old, new):
     """``{identity: identity}`` (#1215): the identities (``identify``) of ``identities`` taken in
     ``old``, the text of a file at a former merge base of the PR, that name a line ``new``, the
     text of that file at the merge base now, keeps unchanged, with their identity in ``new``. A
-    line is carried only when its match in ``new`` is unique: the alignment of the two texts
-    from their start and the one from their end keep it at the same line of ``new``, and the
-    smallest context the same around both lines that tells each apart from the lines of the
-    same text in its file, at least the line before and the one after it (``_told_apart``),
-    exists: the same line in another test ``new`` adds, with other neighbours, near or farther
-    away, does not stop it.
-    A line ``new`` changed or dropped, one the alignments place apart, or one whose context
-    ``new`` changed or repeats (a block of the same text added next to it, say) is not carried:
-    its removal is a new hit, as before. An identity of another base than ``old`` is never
+    line is carried only when its match is unique in ``new`` and in ``old``: the alignment of
+    the two texts from their start and the one from their end keep it at the same line of
+    ``new``, and the smallest context the same around both lines that tells each apart from the
+    lines of the same text in its file, at least the line before and the one after it
+    (``_told_apart``), exists: the same line in another test ``new`` adds, with other
+    neighbours, near or farther away, does not stop it.
+    A line ``new`` changed or dropped, one the alignments place apart, one whose context
+    ``new`` changed or repeats (a block of the same text added next to it, say), or one of two
+    of ``old`` that ``new`` reduced to one without telling which it kept, is not carried: its
+    removal is a new hit, as before. An identity of another base than ``old`` is never
     carried."""
     a = [line_digest(t) for t in old.split('\n')]
     b = [line_digest(t) for t in new.split('\n')]
