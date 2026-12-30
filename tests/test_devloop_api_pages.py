@@ -180,14 +180,15 @@ class ResumeTests(PagesCase):
         self.assertEqual([c['id'] for c in gh.pr_comments(7)], [1, 2, 3, 4])
         self.assertEqual(self.asked(), [1, 2, 1, 2, 3])
 
-    def test_a_read_that_does_not_check_gets_no_partial_result(self):
-        """The jobs of a run read for its failed log (``check=False``): stopped on page 2, the
-        log cannot be read, and no job of page 1 is used."""
-        endpoint = 'repos/o/r/actions/runs/1/jobs?per_page=100'
+    JOBS = 'repos/o/r/actions/runs/1/jobs?per_page=100'
+
+    def jobs(self, refusal):
+        """A client whose run 1 has the failed job 9 on page 1 of its jobs, page 2 refused
+        once with ``refusal``, and the log of job 9 readable; its pager."""
         job = json.dumps({'id': 9, 'name': 'tests', 'status': 'completed',
                           'conclusion': 'failure', 'steps': []}) + '\n'
-        pager = Pager(endpoint, [job, ''])
-        pager.fail[2] = (1, SECONDARY)
+        pager = Pager(self.JOBS, [job, ''])
+        pager.fail[2] = (1, refusal)
 
         def answer(argv):
             if pager.number(argv) is not None:
@@ -196,6 +197,38 @@ class ResumeTests(PagesCase):
                 return 0, '##[error]exit 1\n', ''
             raise AssertionError(argv)
         gh = self.client(answer)
+        gh.READ_RETRY_PAUSES = ()  # no repetition: the refusal ends the read
+        return gh, pager
+
+    def test_a_read_that_does_not_check_gets_no_partial_result(self):
+        """The jobs of a run read for its failed log (``check=False``): stopped on page 2 by a
+        503, which opens no wait, the read fails although the log of the job of page 1 could
+        be read: it is not asked for, and the log cannot be read. Once page 2 answers, the
+        read resumes from it and asks for the log of job 9."""
+        gh, pager = self.jobs('gh: Service Unavailable (HTTP 503)')
+        with self.assertRaises(LogUnreadable):
+            gh.failed_log(1)
+        self.assertEqual([pager.number(argv) for argv in self.calls], [1, 2])
+        self.assertEqual(len(self.files()), 1)
+        self.calls.clear()
+        gh.failed_log(1)
+        self.assertEqual([pager.number(argv) for argv in self.calls], [2, None])
+        self.assertEqual(self.calls[1][2], 'repos/o/r/actions/jobs/9/logs')
+        self.assertEqual(self.files(), [])
+
+    def test_a_paginated_read_that_does_not_check_ends_with_its_failure(self):
+        """The paginated read itself with ``check=False``: a page that fails, for a transient
+        error or a limit, gives a failure, never a success with the pages before it."""
+        for refusal in ('gh: Service Unavailable (HTTP 503)', SECONDARY):
+            with self.subTest(refusal=refusal):
+                gh, _ = self.jobs(refusal)
+                done = gh._gh('api', '--paginate', self.JOBS, '--jq', '.jobs[]', check=False)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(refusal, done.stderr)
+
+    def test_a_read_that_does_not_check_stopped_by_a_limit_gets_no_partial_result(self):
+        """As with the 503, for a secondary limit on page 2: the log cannot be read."""
+        gh, _ = self.jobs(SECONDARY)
         with self.assertRaises(LogUnreadable):
             gh.failed_log(1)
         self.assertFalse(any('jobs/9/logs' in ' '.join(argv) for argv in self.calls))
