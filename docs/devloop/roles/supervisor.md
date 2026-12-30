@@ -560,6 +560,100 @@ for every project devloop serves.
   rules above (a decision reserved to the operator still goes on GitHub, with
   `agent:needs-operator`).
 
+## Before a readmission with a tested candidate (#1211)
+
+A work can go back in the queue after a local candidate was tested on the host: a commit or a
+tree prepared outside the turns, with the decision that the turn reuses it. The turn sees only
+the trusted context the dispatcher admits. A decision you know about, kept in an agenda, the
+mailbox or the journal, does not reach it, and the turn publishes something else. Before you
+readmit such a work (your `agent:ready`, or a `retry` of yours), and when you follow the
+readmission of someone else:
+
+- **The reference is in the trusted context.** Check on the issue that three things are where
+  the first turn reads them ([Where to write the indications for the
+  implementer](../guide.md#where-to-write-the-indications-for-the-implementer)): the decision to
+  reuse the candidate, the exact commit or tree with its full hash (a branch name can move; a
+  tree has no history, so with a tree also the full hash of the commit of `main` it was tested
+  on, its base), and the adaptation perimeter (what the turn may change beyond the candidate,
+  for example the adaptation to the current `main`). That means the issue body, a comment of a trusted user, a
+  `/devloop approve` of the operator, or a delegated decision of the assistant (`/devloop decide`,
+  only where `[delegations] control_plane_decisions` is already on, [Delegated decisions of the
+  assistant](../guide.md#delegated-decisions-of-the-assistant)). Your own comments carry the
+  attribution header and do not count, nor does a text of another repository. When one of the
+  three is missing, do not readmit. Tell the operator in `to-operator/` what is missing, and
+  note the stop in the journal.
+- **The candidate is still valid.** Compare it, in your clone, with the current `main`. When
+  `main` has changed the paths it touches since the test, when a newer decision or candidate
+  replaces it, or when it needs changes outside the perimeter, the candidate is superseded. The
+  decision is updated and the test repeated before the readmission. Ask whoever decided (the
+  operator, or the assistant through its channel), in `to-operator/`, and keep the work out of the
+  queue until the new decision is on the issue.
+- **The first turn received it.** Its prompt is saved in devloop's logs (`logs/` of the
+  `state_dir`, the `.prompt.md` of the turn), which you cannot read. What you can check is that
+  the reference was on the issue before the takeover, and that the pull request (its description
+  and the summary of the implementer) names the commit or the tree of the candidate. When it
+  does not, ask the operator in `to-operator/` to check the prompt of that turn for the hash.
+- **Compare the published candidate.** When the pull request opens, read its head
+  (`gh pr view <PR> --json headRefOid`), update your clone (GitHub), and compare the change the
+  pull request makes with the change that was tested, each from its own base. Do not compare the
+  candidate directly with the head: that diff also holds what `main` gained after the test, on
+  paths the candidate does not touch.
+  - The two bases: `<candidate-base>` is the commit of `main` the candidate was tested on. For a
+    commit, `git merge-base origin/main <candidate>`. For a tree, the base named in the trusted
+    context, used as it is: `git merge-base` accepts only commits and fails on a tree ("is a
+    tree, not a commit"), and a base guessed from the current `main` is wrong after an advance.
+    Without that base, the reference is incomplete: do not readmit (the first point). The pull
+    request starts from `git merge-base origin/main <head>`. The tested change is `git diff
+    <candidate-base> <candidate>`, and the published change is `git diff origin/main...<head>` (three dots: from
+    the merge base, so the independent advances of `main` drop out).
+  - The paths, as a first check only: `git diff --name-only origin/main...<head>` must list the
+    paths of `git diff --name-only <candidate-base> <candidate>`, plus only the paths the
+    perimeter allows. Same paths do not mean same content.
+  - The content: compare the two changes line by line (save each with `git diff … >` to a file
+    and run `diff` on the two files), and read every hunk that differs. Each one must be a change
+    the perimeter authorizes. When the perimeter allows only the adaptation of the imports, a
+    changed import line is in it, and a fixture replaced in the same file is not.
+  - With an exact tree, `git rev-parse <head>^{tree}` must give that tree only while `main` is
+    still at `<candidate-base>`. After an advance of `main` the tree changes, and the comparison
+    of the two changes above applies, with `git diff <candidate-base> <tree>` from the base of
+    the trusted context (`git diff` compares a commit with a tree).
+
+  A difference outside the perimeter is not a reuse. Write `/devloop fix <request>` that asks for
+  the candidate the decision names, citing it by its permalink, and only within that decision.
+  When the difference comes from a superseded candidate, it is the case above: the decision is
+  updated first.
+- **The references of a private repository stay in the authorized channel**: on the issue of
+  that project, which is its trusted context, or in `to-operator/`. Never copy its hashes, paths
+  or content into a public text, devloop's repository and the journal of a public project
+  included.
+- This is a rule of this runbook. The identities, the permissions, the protected paths, the
+  review and the CI stay as they are. Publishing again a commit already tested after a GitHub
+  error is another case ([A GitHub error during the
+  publication](../guide.md#transient-errors-of-the-push), #1160).
+
+Three synthetic cases:
+
+- **Reuse admitted.** The operator tested the candidate `c0ffee…` (full hash) for issue #N, and
+  on #N wrote the decision, the hash and the perimeter "only the adaptation of the imports to the
+  current `main`". Since the test, `main` has changed only a file the candidate does not touch,
+  so the candidate is still valid. You readmit #N. The pull request names `c0ffee…`.
+  `git diff --name-only origin/main...<head>` lists the candidate's files and not the one `main`
+  changed, and the two changes, the tested one and the published one, differ only in import
+  lines. The reuse holds, and the review goes on as always. If the head had also replaced a
+  fixture in one of those files, the list of paths would be the same, but that hunk is not an
+  import: it would not be a reuse, and you would write the `/devloop fix`.
+- **Reuse admitted, with a tree.** The same, but the operator tested the tree `f00d…` and wrote
+  on #N also the commit `ba5e…` of `main` it was tested on. `main` has then changed a file the
+  tree does not touch. `git merge-base origin/main f00d…` fails, since a tree is not a commit:
+  the tested change is `git diff ba5e… f00d…`, compared with `git diff origin/main...<head>` as
+  above. Had #N named the tree without its base, the reference would be incomplete, and you
+  would not readmit #N until the base is on the issue.
+- **Candidate superseded.** Before the readmission of #N, a merge on `main` changes a fixture
+  the candidate `c0ffee…` also changes, and its adaptation would change that fixture too, outside
+  the perimeter. You do not readmit #N. You ask the operator in `to-operator/` for a new decision
+  and a new test, with the merge that superseded the candidate. #N goes back in the queue once
+  the new decision, with the hash of the new candidate, is on the issue.
+
 ## Inputs
 
 - Issues and pull requests of trusted authors (`trusted_users` and the devloop apps, AGENTS.md,

@@ -495,12 +495,17 @@ class StartRoleTests(StartRoleCase):
         # #621: tmux refuses a command over about 16 KB. The first message, with a runbook of
         # 64 KB, goes in a file of the role's home (600), which the session reads and removes:
         # the CLI gets the same text, as its last argument, and the command of tmux stays short.
-        # The padding keeps every runbook over 64 KB and under the limit of the kernel (below).
+        # The padding keeps every runbook over 64 KB and under the limit of the kernel (below):
+        # it stops just past 64 KB, so a runbook that grows does not push the test over it, and it
+        # always adds some lines with the characters a shell would read.
         for role in ROLE_RUNBOOKS:
             runbook = self.checkout / 'docs/devloop/roles' / f'{role}.md'
-            runbook.write_text(ROLE_RUNBOOKS[role].read_text()
-                               + ''.join(f'\nRiga {i} del runbook, con "virgolette", $HOME, '
-                                         f'`backtick` e \\ barre.' for i in range(900)) + '\n')
+            text = ROLE_RUNBOOKS[role].read_text()
+            i = 0
+            while i < 100 or len(text.encode()) <= 65 * 1024:
+                text += f'\nRiga {i} del runbook, con "virgolette", $HOME, `backtick` e \\ barre.'
+                i += 1
+            runbook.write_text(text + '\n')
             self.assertGreater(len(runbook.read_bytes()), 64 * 1024)
         for role, cli, home, directory, extra in (
                 ('supervisor', 'claude', self.home / 'supervisor', self.clone, ()),
