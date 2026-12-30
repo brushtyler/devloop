@@ -405,7 +405,8 @@ class, never with its text, which may hold the URL and so the token. The keys de
 below), `run-refused`, `alert-issue:<N>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
 (#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
-`authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127), the episode being the time it began,
+`authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127; the same while its blocked
+work changes and the stop lasts, #1209), the episode being the time it began,
 and `queue-saturated:-:<cause>.<since>` (#1156, the only urgent one, the cause `max-parked-prs`,
 `max-open-prs`, `ci-artifact-quota`, `ci-infrastructure`, `ci-unverified` or `ci-queued`), their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)

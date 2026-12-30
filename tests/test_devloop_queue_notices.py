@@ -465,34 +465,88 @@ class BlockedBacklogTests(Base):
         self.tick(snapshot(working=[10]), after=3 * HOUR)
         self.assertEqual(len(self.notifier.sent), 2)
 
-    def test_a_block_that_changes_during_its_episode_is_told(self):
+    def recorded(self):
+        return json.loads((self.state / queuenotice.STATE_FILE).read_text())[QUEUE_BLOCKED]
+
+    def test_a_block_that_changes_during_its_episode_keeps_it(self):
+        # #1209: 4 items blocked and told; the escalation of #9 is removed, 3 stay blocked, and
+        # no turn starts in between: the same stop, one episode, no resolution nor new notice.
         self.tick()
         self.tick(after=2 * HOUR)
-        # Other work, with no turn nor anything else in between.
         self.escalated = {}
-        other = snapshot([ready(100, blocked_by=['#101'])])
-        self.tick(other, after=2 * HOUR)
-        changed = self.clock.now
-        self.tick(other, after=2 * HOUR)  # the same block: nothing again
+        self.tick(after=10 * 60)
+        self.tick(after=2 * HOUR)
+        key = f'queue-blocked:-:{int(DAY)}'
+        self.assertEqual(self.events(QUEUE_BLOCKED), [('activation', key)])
+        self.assertIn('4 admitted items blocked', self.notifier.sent[0][3].stopped)
+        # The detail is updated in the state and in the log, and the key stays the one the
+        # supervisor shares.
+        st = self.recorded()
+        self.assertEqual((st['open'], st['open_since'], st['told']), (str(int(DAY)), DAY, True))
+        self.assertEqual(st['items'], ['issue-1', 'issue-3', 'issue-5'])
+        self.assertEqual(st['block'], queuenotice.fingerprint(
+            queuenotice.blocked_backlog(self.BLOCKED, self.cfg, {})))
+        self.assertTrue(any(f'queue-blocked:{int(DAY)}: the blocked work changed, 3 items '
+                            '(#1 (blocked by #2), #3 (dependency cycle #3, #4), '
+                            '#5 (agent:needs-supervisor)): the same episode, no notice again'
+                            in line for line in self.lines), self.lines)
+        self.assertEqual(self.notices.opened(QUEUE_BLOCKED), (str(int(DAY)), DAY, 'activation',
+                                                              True))
+        # Other work, or other reasons for the same work: still the same stop.
+        self.tick(snapshot([ready(100, blocked_by=['#101'])]), after=HOUR)
+        self.tick(snapshot([ready(100, cycle=['#100', '#101'])]), after=HOUR)
+        self.assertEqual(self.events(QUEUE_BLOCKED), [('activation', key)])
+        # The queue moves again: the resolution of that episode, once.
+        self.tick(active=True, after=60)
+        self.tick(active=True, after=60)
+        self.assertEqual(self.events(QUEUE_BLOCKED), [('activation', key), ('resolution', key)])
+        self.assertIn('began at 2026-12-09T10:00:00Z', self.notifier.sent[-1][2])
+        self.assertIn('a turn or a PR is in progress', self.notifier.sent[-1][2])
+        # A new stop after the resumption: a new episode, told with its own key.
+        self.tick(after=60)
+        again = self.clock.now
+        self.tick(after=2 * HOUR)
+        self.assertEqual(self.events(QUEUE_BLOCKED)[2:],
+                         [('reopening', f'queue-blocked:-:{int(again)}')])
+        self.assertIn('3 admitted items blocked', self.notifier.sent[-1][3].stopped)
+
+    def test_a_block_that_changes_keeps_its_episode_across_a_restart(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        self.notices = self.fresh()
+        self.escalated = {}
+        self.tick(after=10 * 60)
+        self.notices = self.fresh()
+        self.tick(after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)], ['activation'])
+        self.assertEqual(self.recorded()['items'], ['issue-1', 'issue-3', 'issue-5'])
+        self.notices = self.fresh()
+        self.tick(active=True, after=60)
         self.assertEqual(self.events(QUEUE_BLOCKED),
                          [('activation', f'queue-blocked:-:{int(DAY)}'),
-                          ('resolution', f'queue-blocked:-:{int(DAY)}'),
-                          ('reopening', f'queue-blocked:-:{int(changed)}')])
-        self.assertIn('the blocked work or its reasons changed', self.notifier.sent[1][2])
-        notice = self.notifier.sent[2][3]
-        self.assertIn('1 admitted items blocked (#100 (blocked by #101))', notice.stopped)
-        self.assertEqual(notice.since, DAY)  # the condition lasts since its start
-        # Other reasons for the same work are another block too.
-        self.tick(snapshot([ready(100, cycle=['#100', '#101'])]), after=60)
-        self.assertIn('#100 (dependency cycle #100, #101)', self.notifier.sent[-1][3].stopped)
-        # Back to the first block, told today already: a new episode, with a line alone.
-        self.escalated = self.ESCALATED
+                          ('resolution', f'queue-blocked:-:{int(DAY)}')])
+
+    def test_an_episode_held_back_is_told_once_when_its_block_changes(self):
+        self.tick()
+        self.tick(after=2 * HOUR)
+        self.tick(active=True, after=60)
+        self.tick(after=60)  # the same block again the same day: held back
+        again = self.clock.now
+        self.tick(after=2 * HOUR)
+        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)], ['activation', 'resolution'])
+        # Its block changes to one not told today: that episode is told now, once.
+        self.escalated = {}
         self.tick(after=60)
-        self.assertEqual([e for e, _ in self.events(QUEUE_BLOCKED)],
-                         ['activation', 'resolution', 'reopening', 'resolution', 'reopening',
-                          'resolution'])
-        self.assertTrue(any(f'queue-blocked:{int(self.clock.now)} (reopening): not sent, the '
-                            'same block' in line for line in self.lines), self.lines)
+        self.escalated = {9: {'agent:needs-operator'}, 11: {'agent:needs-supervisor'}}
+        self.tick(after=60)
+        self.assertEqual(self.events(QUEUE_BLOCKED)[2:],
+                         [('reopening', f'queue-blocked:-:{int(again)}')])
+        notice = self.notifier.sent[-1][3]
+        self.assertEqual(notice.since, again)
+        self.assertIn('3 admitted items blocked', notice.stopped)
+        self.tick(active=True, after=60)
+        self.assertEqual(self.events(QUEUE_BLOCKED)[-1],
+                         ('resolution', f'queue-blocked:-:{int(again)}'))
 
     def test_an_escalated_ready_issue_is_named_once(self):
         snap = snapshot([ready(9, labels={'agent:ready', 'agent:needs-operator'})])

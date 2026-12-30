@@ -150,7 +150,6 @@ TEXTS = Catalog(
         'why_moving': 'a turn or a PR is in progress, or a ready issue may start',
         'why_no_backlog': 'no blocked work waits any more',
         'why_intentional': 'the pause of the operator or the maintenance of the host',
-        'why_changed': 'the blocked work or its reasons changed',
         'reason_label': '{detail}',
         'reason_blocked': 'blocked by {detail}',
         'reason_base': 'its implementation waits for the base branch to move past {detail}',
@@ -301,7 +300,6 @@ TEXTS = Catalog(
         'why_moving': 'un turno o una PR è in corso, o un\'issue pronta può partire',
         'why_no_backlog': 'nessun lavoro bloccato aspetta più',
         'why_intentional': 'la pausa dell\'operatore o la manutenzione dell\'host',
-        'why_changed': 'il lavoro bloccato o i suoi motivi sono cambiati',
         'reason_label': '{detail}',
         'reason_blocked': 'bloccata da {detail}',
         'reason_base': ('la sua implementazione aspetta che il branch base superi {detail}'),
@@ -800,8 +798,10 @@ class QueueNotices:
         the operator paused devloop or the host is in maintenance (``intentional``): the notice
         of the blocked backlog after ``queue_stopped_minutes``, once per episode and at most
         once per UTC day for the same block, and its resolution once told. A block that changes
-        (other work or other reasons) while its episode is open ends that episode and opens a
-        new one at once, within the same daily limit: the condition already lasted."""
+        (other work or other reasons) while its episode is open keeps that episode (#1209): the
+        same stop goes on, its work is updated in the state and in the log, with no resolution
+        nor a new notice; an episode not told yet is told then, if its new block was not told
+        today. The episode ends only when the condition does."""
         now = self.clock()
         waiting = waiting_implementations(snapshot, cfg)
         # A ready issue that a capacity limit does not let start is no movement (#1156).
@@ -830,18 +830,11 @@ class QueueNotices:
             else:
                 since = self._lasts(st, now, threshold)
                 block = fingerprint(items)
-                if now - since < threshold or st.get('open') and st.get('block') == block:
-                    self._save()
-                    return
-                if st.get('open') and not isinstance(st.get('block'), str):
-                    st['block'] = block  # a state written before the identity of the block
-                    self._save()
-                    return
-                start = since
-                if st.get('open'):  # the block changed during its episode
-                    out += self._blocked_ended(st, t, 'why_changed')
-                    start = now
-                out += self._blocked_opened(st, t, cfg, items, block, start, since, now)
+                if st.get('open'):
+                    if st.get('block') != block:  # the same stop, with other work (#1209)
+                        out += self._blocked_changed(st, t, cfg, items, block, now)
+                elif now - since >= threshold:
+                    out += self._blocked_opened(st, t, cfg, items, block, since, now)
                 self._save()
         for notice, text in out:
             self._send(notice, text)
@@ -862,18 +855,43 @@ class QueueNotices:
                         urgent=False, since=since),
                  t('blocked_resolved', since=utc(since), why=t(why)))]
 
-    def _blocked_opened(self, st, t, cfg, items, block, start, since, now):
-        """A new episode of the blocked backlog in ``st`` (under the lock), begun at ``start``,
-        for the block ``items`` (``fingerprint`` ``block``) that lasts since ``since``: its
-        activation or reopening, as a list, empty when that block was told today already."""
-        episode = str(int(start))
-        event = REOPENING if st.get('day') == day_of(start) else ACTIVATION
+    def _blocked_opened(self, st, t, cfg, items, block, since, now):
+        """A new episode of the blocked backlog in ``st`` (under the lock), for the block
+        ``items`` (``fingerprint`` ``block``) that lasts since ``since``: its activation or
+        reopening, as a list, empty when that block was told today already."""
+        episode = str(int(since))
+        event = REOPENING if st.get('day') == day_of(since) else ACTIVATION
+        st.update(open=episode, open_since=since, day=day_of(since), event=event, told=False)
+        return self._blocked_told(st, t, cfg, items, block, now)
+
+    def _blocked_changed(self, st, t, cfg, items, block, now):
+        """The block of the open episode of ``st`` changed to ``items`` (``block``) while the
+        condition lasts (under the lock, #1209): the same episode, its work updated in the state
+        and in the log. Told already, it is neither told again nor resolved: a change of the
+        list alone is no new notice. Not told yet (the daily limit held its block back), its
+        notice goes now, within the same limit for the new block, as a list."""
+        legacy = not isinstance(st.get('block'), str)  # a state written before the block
+        if not legacy and not st.get('told'):
+            return self._blocked_told(st, t, cfg, items, block, now)
+        st.update(block=block, items=[subject for subject, _, _ in items])
+        if not legacy:
+            self.log(f'queue notices: {QUEUE_BLOCKED}:{st["open"]}: the blocked work changed, '
+                     f'{len(items)} items ({described(items, t)}): the same episode, no notice '
+                     'again')
+        return []
+
+    def _blocked_told(self, st, t, cfg, items, block, now):
+        """The notice of the open episode of ``st`` (under the lock) for the block ``items``
+        (``block``), recorded among the blocks told on the UTC day of ``now``: its activation or
+        reopening, as a list, empty when that block was told today already."""
+        episode, since = st['open'], st.get('open_since') or 0
+        event = st.get('event') if st.get('event') in (ACTIVATION, REOPENING) else ACTIVATION
         today = day_of(now)
         told = st.get('told_blocks') if isinstance(st.get('told_blocks'), dict) else {}
         blocks = [b for b in told.get(today) or () if isinstance(b, str)]
         fresh = block not in blocks
-        st.update(open=episode, open_since=start, day=day_of(start), event=event, told=fresh,
-                  block=block, told_blocks={today: blocks + [block] if fresh else blocks})
+        st.update(told=fresh, block=block, items=[subject for subject, _, _ in items],
+                  told_blocks={today: blocks + [block] if fresh else blocks})
         if not fresh:
             self.log(f'queue notices: {QUEUE_BLOCKED}:{episode} ({event}): not sent, the same '
                      'block was told today already')
