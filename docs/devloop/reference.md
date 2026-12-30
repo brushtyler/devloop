@@ -2904,7 +2904,7 @@ seconds, `SIGKILL` to the processes still in the group, even once agy itself has
 and installs nothing.
 
 - **The expected screen**, from the fields of the ADR (the comparison with the real screen
-  follows the step on the host of #1106): a title line per group, `Gemini` (group
+  is the trial on the host, under **Host check** below, #1106): a title line per group, `Gemini` (group
   `agy-gemini`) and `Claude and GPT` (also `Claude & GPT`, `Claude e GPT`; group
   `agy-claude-gpt`), the whole line once the box frame is stripped; under it, one line per
   limit, its label (`Weekly`, `7-day`: `seven_day`; `5-hour`: `five_hour`), the percentage
@@ -2940,6 +2940,15 @@ and installs nothing.
   groups. The onboarding of the interactive session, the timer
   and the check of `check-host.sh` are the step on the host of #1106: until then agy stays
   without a reading.
+- **Host check.** The trial of the reader on the host, with the comparison of the real screen
+  with the expected one, is the procedure of
+  [ops/host/migrate.md](../../ops/host/migrate.md#il-collaudo-del-lettore-della-quota-di-agy-1106-1198)
+  (#1198): the reading in a temporary `state_dir`, never devloop's `quota-state.json`, and agy
+  started as the agent user with a temporary `HOME`, so that what it writes there during
+  `/usage` (a newer agy writes a `media_cas` cache in the directory of its CLI) never reaches
+  the operational home, whose admission check before each turn stays as it is, with no
+  exception for it; then the outcomes with the exit codes, the restore and, last, the switch
+  of `agy_reader`, which stays the operator's.
 
 #### Codex quota readings
 
