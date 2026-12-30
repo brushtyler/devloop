@@ -19,8 +19,9 @@ from devloop.dispatch_integrity import status_lines
 from devloop.dispatcher import Dispatcher
 from devloop.integrity import (Hit, Integrity, Rename, Rule, Threshold, check, parse_citation,
                                scan)
+from devloop.workspace import WorkspaceError
 from helpers.devloop_fakes import FakeGH, SnapshotGH
-from test_devloop import CFG, REV, SHA1, FakeRunner, FakeWS, finding, pr, raw_review
+from test_devloop import BASE, CFG, REV, SHA1, FakeRunner, FakeWS, finding, pr, raw_review
 from test_devloop_findings import Flow, comment, fix_comment, review_comment, reviewed_by
 from test_devloop_zero import GRANT, SUCCESS, ZCFG, ZERO_LABELS, changes
 from test_devloop_zero import published as zero_published
@@ -370,6 +371,47 @@ class RuleTests(unittest.TestCase):
         skip = Hit('skip_added', 'tests/test_a.py', 5, '@unittest.skip("x")')
         self.assertIs(integrity.identify(skip, base), skip)
 
+    def test_a_covered_line_is_carried_to_a_new_base_only_when_its_alignment_is_unique(self):
+        """#1215: the base branch merged into the PR adds a test before the block of the
+        withdrawn assertion; the identity of that line is carried to the new base, at its new
+        line and rank. Identical assertions in different contexts keep each its own; a line the
+        new base changed, a block of the same text added next to it (two alignments, two
+        lines), or an identity of another base are not carried."""
+        same = '    expect(result).toBe(true);'
+        old = '\n'.join(['describe("a", () => {', '  const result = a();', same, '});',
+                         'describe("b", () => {', '  const result = b();', same, '});'])
+        added = ['describe("c", () => {', '  const result = c();', same, '});']
+        new = '\n'.join(added) + '\n' + old
+        path = 'src/a.spec.ts'
+        (first,) = scan(file_diff(path, removed=[same], old=3))
+        (second,) = scan(file_diff(path, removed=[same], old=7))
+        first, second = integrity.identify(first, old), integrity.identify(second, old)
+        ((_, a),), ((_, b),) = first.removed, second.removed
+        carried = integrity.carry([a, b], old, new)
+        on_new = [integrity.identify(scan(file_diff(path, removed=[same], old=n))[0], new)
+                  for n in (7, 11)]
+        self.assertEqual(carried, {a: on_new[0].removed[0][1], b: on_new[1].removed[0][1]})
+        self.assertEqual(carried[a], integrity.line_digest(same) + ':1@'
+                         + integrity.base_digest(new))
+        # Covered on the old base, the removal of the same line on the new one is no hit.
+        self.assertIsNone(integrity.beyond(on_new[0], [carried[a]]))
+        self.assertIs(integrity.beyond(on_new[1], [carried[a]]), on_new[1])
+        # A changed line, an ambiguous alignment, another base: nothing carried.
+        changed = old.replace('  const result = a();\n' + same,
+                              '  const result = a();\n    expect(result).toBe(false);')
+        self.assertEqual(integrity.carry([a], old, changed), {})
+        lines = old.split('\n')
+        twice = '\n'.join(lines[:4] + lines[:4] + lines[4:])
+        self.assertEqual(integrity.carry([a], old, twice), {})
+        # The new base changes the context of the line and adds the old one elsewhere: the
+        # alignment keeps the line, the context names another: not carried.
+        moved = '\n'.join([lines[0], '  const result = a2();'] + lines[2:] + lines[:4])
+        self.assertEqual(integrity.carry([a], old, moved), {})
+        self.assertEqual(integrity.carry([b], old, moved),
+                         {b: f'{integrity.line_digest(same)}:1@{integrity.base_digest(moved)}'})
+        self.assertEqual(integrity.carry([a.replace(integrity.base_digest(old), 'f' * 12)],
+                                         old, new), {})
+
 
 class CitationTests(unittest.TestCase):
     def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
@@ -463,6 +505,7 @@ SKIP_DIFF = file_diff('tests/test_a.py', added=['    @unittest.skip("flaky")'], 
 RENAME_DIFF = file_diff('tests/test_b.py', removed=['    def test_old(self):'],
                         added=['    def test_new(self):'], old=3, new=3)
 ISSUE_BODY = 'Remove the flaky test of the parser: skip it until the fix of #12.'
+NEW_BASE = 'e' * 40  # the base branch after it advanced (#1215)
 
 
 class IssueGH(SnapshotGH):
@@ -832,6 +875,94 @@ class DispatcherTests(Flow, unittest.TestCase):
                          ('3/integrity/R3-1', 'test_removed', 4,
                           [f'{tag}:1@{integrity.base_digest(new)}']))
         self.assertIn('Saldo: -1.', finding_['detail'])
+
+    def advanced_base(self):
+        """#1215: the texts of a spec at the base of the withdrawal (``BASE``) and at a new base
+        that adds a test before the block of the assertion withdrawn (as Sicurgest #387), and
+        the ``diff_texts`` of a workspace that reads them by base."""
+        old = ["import { teamFilterSearch, withLeading } from './selector-search';", '',
+               "describe('selector search', () => {",
+               "  it('finds the colleague', () => {",
+               "    expect(teamFilterSearch('ro')).toEqual(['rossi']);", '  });',
+               "  it('keeps the leading text', () => {",
+               "    expect(withLeading('a')).toBe('a');", '  });', '});']
+        added = ["describe('highestCourseVersion', () => {", "  it('picks the highest', () => {",
+                 '    expect(highestCourseVersion([1, 2])).toBe(2);', '  });', '});', '']
+        texts = {BASE: '\n'.join(old), NEW_BASE: '\n'.join(old[:2] + added + old[2:])}
+
+        def diff_texts(ws, base, head, path):
+            return texts[base], None
+        return texts, diff_texts
+
+    def test_a_withdrawal_covers_the_same_removal_on_an_advanced_base(self):
+        """#1215: the assertion of ``teamFilterSearch`` is removed and withdrawn with a verified
+        citation; the base branch, merged into the PR, adds a test before its block, so the
+        file at the merge base, and the identity of the line, change. The PR removes the same
+        assertion: the check opens no round, round 3 goes to the reviewer, and the log names
+        the finding and both bases."""
+        texts, diff_texts = self.advanced_base()
+        path = 'apps/web/src/selector-search.spec.ts'
+        assertion = "    expect(teamFilterSearch('ro')).toEqual(['rossi']);"
+        with mock.patch.object(FakeWS, 'diff_texts', diff_texts):
+            earlier = self.withdrawn_round(file_diff(path, removed=[assertion], old=5),
+                                           'request_changes', [finding(file='x.py', line=4)])
+            self.make(earlier + [fix_comment(2)], diff=file_diff(path, removed=[assertion],
+                                                                 old=11),
+                      runner=FakeRunner(raw_review('approve')))
+            self.ws.base = NEW_BASE
+            self.d.tick()
+        self.assertEqual(len(self.runner.calls), 1)  # the reviewer's turn
+        self.assertEqual([(r['round'], r['reviewer']) for r in self.published('review')],
+                         [(3, REV)])
+        self.assertEqual(self.published('finding'), [])
+        (trace,) = [line for line in self.logs if 'withdrawn on base' in line]
+        for part in ('1/integrity/R1-1', BASE[:12], NEW_BASE[:12],
+                     integrity.base_digest(texts[BASE]), integrity.base_digest(texts[NEW_BASE])):
+            self.assertIn(part, trace)
+
+    def test_on_an_advanced_base_a_new_or_ambiguous_removal_is_still_a_finding(self):
+        """#1215: after the base advanced, the withdrawal covers only the line it names. One
+        more assertion removed is a finding of that one; on a base that repeats the block of
+        the assertion, an alignment that cannot tell the two apart, a citation no longer found,
+        or a former base that cannot be read, the same removal is a finding again."""
+        texts, diff_texts = self.advanced_base()
+        path = 'apps/web/src/selector-search.spec.ts'
+        assertion = "    expect(teamFilterSearch('ro')).toEqual(['rossi']);"
+        leading = "    expect(withLeading('a')).toBe('a');"
+        same = file_diff(path, removed=[assertion], old=11)
+
+        def unreadable(ws, base, head, path):
+            if base == BASE:
+                raise WorkspaceError('the former merge base is gone')
+            return texts[base], None
+        lines = texts[NEW_BASE].split('\n')
+        # The block of the assertion, twice: which one the PR removes cannot be told.
+        twice = '\n'.join(lines[:12] + lines[9:12] + lines[12:])
+        with mock.patch.object(FakeWS, 'diff_texts', diff_texts):
+            self.withdrawn_round(file_diff(path, removed=[assertion], old=5))
+            pr_ = self.d.snapshot().prs[0]
+            receipt = {'base': NEW_BASE, 'head': SHA1}
+            self.ws.integrity_text = same
+            self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+            # One more assertion removed, of ``withLeading``: a finding of that one only.
+            self.ws.integrity_text = same + f'@@ -14,1 +13,0 @@\n-{leading}\n'
+            record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+            (finding_,) = record['blocking_findings']
+            self.assertEqual((finding_['key'], finding_['line']), ('3/integrity/R3-1', 14))
+            self.assertIn('Saldo: -1.', finding_['detail'])
+            cases = (('ambiguous', mock.patch.dict(texts, {NEW_BASE: twice})),
+                     ('citation', mock.patch.object(Dispatcher, '_citation_sources',
+                                                    return_value=('another text', []))),
+                     ('unreadable', mock.patch.object(FakeWS, 'diff_texts', unreadable)))
+            for name, patch in cases:
+                with self.subTest(case=name), patch:
+                    self.ws.integrity_text = same
+                    record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+                    self.assertIsNotNone(record)
+                    (finding_,) = record['blocking_findings']
+                    self.assertEqual((finding_['key'], finding_['line']),
+                                     ('3/integrity/R3-1', 11))
+        self.assertTrue(any('citation is no longer found' in line for line in self.logs))
 
     def test_the_identities_give_way_to_a_record_too_long(self):
         """#986: the identities of the removed lines never make the record of the round too

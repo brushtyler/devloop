@@ -595,10 +595,20 @@ The check runs again on each new head, against the base of the PR, and a finding
   number. It is closed as any other; once closed, it covers its lines too. A line with the same
   text as one already covered, elsewhere in the file, is another line: the check tells them
   apart by their order among the lines of the base with that text.
-- **The base branch merged into the PR** keeps the finding closed only when the file is the same
-  at the new merge base. When the merge changed the file, the order of its lines may name other
-  lines, so the check does not carry the withdrawal over: the lines it removes are a new
-  finding, to close again with its citation.
+- **The base branch merged into the PR** keeps the finding closed when the file is the same at
+  the new merge base. When the merge changed the file, for example with a test added before the
+  block of the withdrawn assertion, the order of its lines may name other lines, so the check
+  carries a withdrawal over only line by line, and only when it can tell which line of the new
+  base is the one withdrawn (#1215): the line is unchanged in the alignment of the two files,
+  read from their start and from their end, and its context, the fewest lines around it that
+  tell it apart from the lines with its text, appears once in the new base, around that line.
+  The withdrawal must also be one with a citation, still found in its source, and the file at
+  the former base must still be readable, from the receipt of the round of the finding. The
+  removal of a line so carried is no new finding and opens no round; the log names the finding,
+  the commit of both bases and the digest of the file at each. A line removed beyond them, a
+  line the new base changed, one whose context it repeats (the block of the assertion added
+  twice, say), a withdrawal closed by the operator, or a citation no longer found is a new
+  finding, as before, to close again with its citation.
 - **The other rules** cover the line they name, by its text: the same line on a later head is
   the same finding, and one more line with the same text is a new one.
 

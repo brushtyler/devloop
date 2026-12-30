@@ -15,7 +15,9 @@ token). On that head:
   hit, and opens no round; one more line removed, even with the text of one already covered, is
   a new finding of that line only. Each line is named by its text, its rank among the lines of
   its file at the merge base with that text, and the digest of that file
-  (``integrity.identify``): a merge base whose file changed has none of the lines covered.
+  (``integrity.identify``): a merge base whose file changed has none of the lines covered,
+  but those a withdrawal with a citation still found in its source covers on the former base
+  and the alignment of the two files names uniquely (#1215, ``integrity.carry``).
 
 A reviewer who marks an integrity finding ``withdrawn``, or the supervisor with ``/devloop
 finding <key> withdrawn <reason>``, closes it only with a citation devloop finds literally in
@@ -28,20 +30,30 @@ reason and no citation; the coordinator never does.
 from collections import Counter
 
 from .apps import DISPATCHER
-from .integrity import (TEXTS, beyond, check, identify, parse_citation, rename_records,
-                        verify_citation)
+from .integrity import (TEXTS, base_digest, beyond, carry, check, identify, parse_citation,
+                        rename_records, verify_citation)
 from .ledger import collect as ledger_collect
 from .ledger import request_hash
 from .markdown import dispatcher_header, marker_room, publishable, render_review
 from .review import (INTEGRITY, OPERATOR, closes, integrity_findings, integrity_review,
-                     open_findings)
+                     open_findings, owner_of)
 from .supervision import ADR_DIR
+from .workspace import WorkspaceError
 
 
 def _kept(closures):
     """The keys of the integrity findings withdrawn, or closed by the operator."""
     return {c['key'] for c in closures if closes(c, INTEGRITY)
             and (c.get('status') == 'withdrawn' or c.get('by') == OPERATOR)}
+
+
+def withdrawn_citations(closures):
+    """``{key: reason}`` of the integrity findings withdrawn with a verified citation (a
+    reviewer, the supervisor), the text that holds it: the only ones whose lines a new merge
+    base can carry, once the citation is found again (#1215)."""
+    return {c['key']: c.get('reason') or '' for c in closures
+            if c.get('by') == INTEGRITY and c.get('status') == 'withdrawn'
+            and isinstance(c.get('citation'), dict)}
 
 
 def covered_fingerprints(reviews, closures, reduced=False):
@@ -116,7 +128,9 @@ class IntegrityMixin:
         bases = {path: self.ws.diff_texts(receipt['base'], receipt['head'], path)[0]
                  for path in {hit.path for hit in hits if hit.removed}}
         hits = [identify(hit, bases[hit.path]) if hit.removed else hit for hit in hits]
-        pairs = uncovered(hits, covered_removals(pr.reviews, pr.closures))
+        removals = covered_removals(pr.reviews, pr.closures)
+        self._carry_withdrawals(pr, receipt, hits, bases, removals)
+        pairs = uncovered(hits, removals)
         hits = [hit for hit, _ in pairs]
         present = {hit.fingerprint for hit in hits}
         author = self._app_login(DISPATCHER) or 'devloop dispatcher'
@@ -152,6 +166,53 @@ class IntegrityMixin:
         self.log(f'  integrity: {len(new)} new findings on {pr.head_sha[:12]} ('
                  + ', '.join(sorted({hit.rule for hit in new})) + ')')
         return record
+
+    def _carry_withdrawals(self, pr, receipt, hits, bases, removals):
+        """Add to ``removals`` (``covered_removals``) the lines a finding withdrawn with a
+        citation covers on a former merge base of the PR and that the merge base of ``receipt``
+        keeps (#1215): the base branch merged into the PR changed the file (``bases``, its text
+        now), and the identities of its lines with it. A line is carried only when the alignment
+        of the two texts names it uniquely (``integrity.carry``), the file at the former base
+        is the one the identities were taken in (the receipt of the round of the finding), and
+        the citation of the withdrawal is still found in its source. Otherwise, as before, its
+        removal is a new hit. The log names the finding and both bases."""
+        wanted = {(hit.rule, hit.path) for hit in hits if hit.removed and bases.get(hit.path)}
+        cited = withdrawn_citations(pr.closures)
+        if not wanted or not cited:
+            return
+        sources = []
+        for record in pr.reviews:
+            old = record.get('receipt')
+            if owner_of(record) != INTEGRITY or not isinstance(old, dict) \
+                    or not all(isinstance(old.get(k), str) for k in ('base', 'head')):
+                continue
+            for f in record['blocking_findings']:
+                where, removed = (f.get('rule'), f.get('file')), f.get('removed')
+                if f.get('key') not in cited or where not in wanted \
+                        or not isinstance(removed, list):
+                    continue
+                new = bases[where[1]]
+                tag = '@' + base_digest(new)
+                former = [d for d in removed if isinstance(d, str) and not d.endswith(tag)]
+                if not former:
+                    continue
+                try:
+                    text = self.ws.diff_texts(old['base'], old['head'], where[1])[0]
+                except WorkspaceError:
+                    text = None
+                carried = carry(former, text, new) if text is not None else {}
+                if not carried:
+                    continue
+                if not sources:
+                    sources.append(self._citation_sources(pr.issue))
+                if self._cited(sources[0], cited[f['key']]) is None:
+                    self.log(f'  integrity: {f["key"]} not carried to base '
+                             f'{receipt["base"][:12]}: its citation is no longer found')
+                    continue
+                removals.setdefault(where, Counter()).update(carried.values())
+                self.log(f'  integrity: {f["key"]}, withdrawn on base {old["base"][:12]} '
+                         f'({where[1]} {base_digest(text)}), covers {len(carried)} lines on '
+                         f'base {receipt["base"][:12]} ({tag[1:]})')
 
     def _log_renames(self, renames, head):
         if renames:

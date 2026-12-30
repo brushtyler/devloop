@@ -2032,7 +2032,17 @@ findings cover, and is no hit when none is left, whatever its net count; with li
 a hit of those only, at the first of them, its net count their number. A withdrawal covers its
 lines on the same base only: when the base branch merged into the PR changes the file at the
 merge base, a rank may name another line with the same text, even with as many of them, so
-every line removed has an identity no closed finding covers, and is a new hit. Without the file at the merge base, or when it does not hold the line where the
+every line removed has an identity no closed finding covers, and is a new hit, unless the
+withdrawal is carried to the new base (#1215). A finding withdrawn with a citation carries a
+line of the former base to the new one when the file at the former base, read at the merge base
+of the `base` and `head` of the receipt of its round, has the digest its identities name; the
+alignment of the two files (`difflib`, on the digests of the lines), from their start and from
+their end, keeps the line at the same line of the new base; the smallest context that tells the
+line apart from those with its text in the former base appears once in the new one, around that
+line; and the citation is still found in its source. The line then counts as covered with its
+identity in the new base; the records are unchanged, and the log of the dispatcher names the
+finding, the commit of both bases and the digest of the file at each. Any other case, a
+withdrawal closed by the operator included, is a new hit as before. Without the file at the merge base, or when it does not hold the line where the
 diff says, the hit records no lines. A record too long for a GitHub comment drops the
 identities before it is written, longest list first, and those findings, like one with no lines,
 cover by their fingerprint only, as those written before #986
