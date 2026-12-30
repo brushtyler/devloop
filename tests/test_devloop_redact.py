@@ -399,6 +399,58 @@ class RedactorTests(unittest.TestCase):
         self.assertEqual(templates, set(redact.PROJECT_UNITS))
 
 
+class RunnerWorkspaceTests(unittest.TestCase):
+    """#1199: the workspace of a GitHub Actions runner, on a host other than the dispatcher's,
+    in a log of CI."""
+
+    def test_the_workspace_becomes_its_parameter_and_the_relative_paths_stay(self):
+        for workspace in ('/home/runner/work/sicur-gest/sicur-gest',
+                          '/Users/runner/work/r/r',
+                          '/srv/ci/actions-runner/_work/my.repo/my.repo'):
+            with self.subTest(workspace=workspace):
+                text = (f'  File "{workspace}/tests/test_x.py", line 7, in test_total\n'
+                        f'cd {workspace}\n{workspace}/src/a.js:3:1: error')
+                self.assertEqual(redact.without_runner_workspace(text),
+                                 '  File "$GITHUB_WORKSPACE/tests/test_x.py", line 7, in '
+                                 'test_total\ncd $GITHUB_WORKSPACE\n'
+                                 '$GITHUB_WORKSPACE/src/a.js:3:1: error')
+
+    def test_the_workspaces_of_windows_and_of_a_container(self):
+        cases = (  # (workspace, separator)
+            ('/__w/r/r', '/'),  # a job in a container
+            ('/__w/my-repo/my-repo', '/'),
+            (r'D:\a\r\r', '\\'),  # a hosted Windows runner
+            (r'd:\a\my.repo\my.repo', '\\'),
+            (r'C:\actions-runner\_work\r\r', '\\'),  # a self-hosted Windows runner
+            ('D:/a/r/r', '/'),
+            (r'D:\\a\\r\\r', '\\\\'),  # in an escaped string
+        )
+        for workspace, sep in cases:
+            with self.subTest(workspace=workspace):
+                text = (f'  File "{workspace}{sep}tests{sep}test_x.py", line 7\n'
+                        f'cd {workspace}')
+                self.assertEqual(redact.without_runner_workspace(text),
+                                 f'  File "$GITHUB_WORKSPACE{sep}tests{sep}test_x.py", line 7\n'
+                                 'cd $GITHUB_WORKSPACE')
+
+    def test_other_paths_stay(self):
+        for text in ('/home/runner/work/r/other/x.py',  # not the repository twice
+                     '/home/runner/work/r/rr/x.py',
+                     '/home/runner/work/_temp/x.sh',
+                     '/home/runner/network/r/r/x.py',  # not the directory of the work
+                     '$GITHUB_WORKSPACE/tests/x.py',
+                     '$DEVLOOP_HOME/actions-runner/_work/r/r/x.py',  # already a parameter
+                     'https://example.com/work/r/r/x.py',
+                     'tests/work/r/r/x.py',
+                     '/__w/r/other/x.py',
+                     r'D:\a\r\other\x.py',
+                     r'D:\b\r\r\x.py',  # not the directory of the work
+                     r'$X\_work\r\r\x.py',  # no drive
+                     'ID:\\a\\r\\r\\x.py', '', None):
+            with self.subTest(text=text):
+                self.assertEqual(redact.without_runner_workspace(text), text)
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())

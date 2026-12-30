@@ -297,6 +297,12 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
     return _selected_lines(step_log_lines(log), max_lines, max_chars)
 
 
+def without_colour_codes(text):
+    """``text`` without the colour codes of a terminal, as ``step_log_lines`` removes them:
+    before the redaction of a CI log (#1199), where a code just before a path would hide it."""
+    return _ANSI.sub('', text) if isinstance(text, str) else text
+
+
 def step_log_lines(log):
     """Every line of ``log``, a failed log as ``failed_step_lines`` reads it, without the job,
     step and timestamp `gh` puts before each line and the colour codes: what reads the whole
