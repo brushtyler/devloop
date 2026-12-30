@@ -47,6 +47,7 @@ and ``ci_rerun_unrelated`` is off (``config.parse_config``).
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass
@@ -784,8 +785,11 @@ def _suite_path(raw, roots, root):
     if not coloured and rest:
         words = rest.split(' ')
         ends = [' '.join(words[i:]) for i in range(len(words)) if words[i]]
+        # ``os.path.isfile`` and not ``Path.is_file``: a candidate it cannot stat, one too long
+        # with the project name before the path for one, is no file, where ``Path.is_file`` of
+        # Python 3.11 and 3.12 raises ``ENAMETOOLONG`` up to ``Workspace.run_tests``.
         rest = (next((end for end in ends if root is not None and not end.startswith('/')
-                      and (Path(root) / end).is_file()), None)
+                      and os.path.isfile(os.path.join(root, end))), None)
                 or next((end for end in ends if '/' in end.split(' ', 1)[0]), ends[-1]))
     return rest[2:] if rest.startswith('./') else rest
 

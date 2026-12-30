@@ -1,13 +1,16 @@
 """Local tests limited to the modules pertinent to the diff (issue #169)."""
 
 import dataclasses
+import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from types import SimpleNamespace
 
 from devloop import config, ledger, localtests, markdown
@@ -311,6 +314,28 @@ class FailedJestSuitesTests(unittest.TestCase):
             found = localtests.failed_suites(
                 'FAIL web my dir/a.test.js\nFAIL order history.test.js (5.5 s)', tmp)
         self.assertEqual(found['suites'], ['my dir/a.test.js', 'order history.test.js'])
+
+    def test_a_candidate_that_cannot_be_stat_is_no_file(self):
+        # A suite name of 252 characters is valid; with the project name before it, the first
+        # candidate has 256 and its stat fails with ENAMETOOLONG. ``Path.is_file`` as in Python
+        # 3.11 and 3.12, which raises it, so that the case fails the same on every version.
+        def is_file(path):
+            try:
+                return stat.S_ISREG(os.stat(path).st_mode)
+            except FileNotFoundError:
+                return False
+        name = 'x' * 244 + '.test.js'
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(Path, 'is_file', is_file):
+            root = Path(tmp)
+            (root / name).write_text('')
+            with self.assertRaises(OSError):
+                os.stat(root / f'web {name}')
+            (root / 'jest.txt').write_text(f'FAIL web {name}\nTest Suites: 1 failed, 1 total\n')
+            ws = Workspace(root, '.state', 'main')
+            passed, _ = ws.run_tests(root, 'cat jest.txt; exit 1', 60)
+            self.assertFalse(passed)
+            self.assertEqual(ws.failed_suites(root), {'suites': [name], 'reported': 1})
 
     def test_suites_in_directories_with_spaces_compare_and_are_recorded_whole(self):
         base_root, branch_root = '/srv/wt/issue-7-base', self.ROOT
