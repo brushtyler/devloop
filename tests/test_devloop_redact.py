@@ -158,6 +158,25 @@ class RedactorTests(unittest.TestCase):
         self.assertEqual(markdown.read_marker(r.redact(ledger.render(register)), 'ledger'),
                          dict(register, records=[dict(clean, section=1)]))
 
+    def test_the_failed_suites_of_a_verification_are_redacted(self):
+        # #1201: the failed Jest suites of a verification, alone and as a section of a fix
+        # register, are free texts: a path of the host in them becomes its parameter, in the
+        # readable body and in the marker; the other fields stay.
+        r = HOST
+        record = {'type': 'verification', 'kind': 'implement', 'attempt': 1, 'command': 'npm t',
+                  'outcome': 'fail', 'duration_ms': 1, 'tree_before': 't', 'tree_after': 't',
+                  'commit': None, 'at': 't',
+                  'failed_suites': ['src/a.test.js', '/srv/u-dl/x/b.test.js'],
+                  'failed_suites_reported': 2, 'failed_suites_completeness': 'complete'}
+        clean = dict(record, failed_suites=['src/a.test.js', '$DEVLOOP_HOME/x/b.test.js'])
+        published = r.redact(ledger.render(record))
+        self.assertNotIn('/srv/u-dl', published)
+        self.assertIn('- `$DEVLOOP_HOME/x/b.test.js`', published)
+        self.assertEqual(markdown.read_marker(published, 'ledger'), clean)
+        register = {'type': 'fix', 'round': 0, 'records': [dict(record, section=1)]}
+        self.assertEqual(markdown.read_marker(r.redact(ledger.render(register)), 'ledger'),
+                         dict(register, records=[dict(clean, section=1)]))
+
     def test_the_identifiers_of_a_record_stay(self):
         # R3-1: a service called as a step and a user called as an agent: the record keeps its
         # step, agent and kind, and still holds; only its texts change.

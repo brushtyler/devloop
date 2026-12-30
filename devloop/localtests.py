@@ -26,6 +26,9 @@ finding and the same summary (#873).
 reproduce on the base commit of the branch is the base's, not the implementer's. Both read what
 unittest prints, so the check runs only with the ``python-unittest-modules`` selection.
 ``case_commands`` run those failed tests alone, before the failure is the host's (#598).
+``failed_suites`` reads the failed Jest suites from the same whole output (#1201), relative to
+the repository, and ``suites_fields`` keeps them in the ``verification`` of the tree tested,
+with how complete the list is.
 
 A verification already green is not run again (#863, ``reusable``): the dispatcher records with
 each local run the fingerprint of what decides its outcome besides the tree
@@ -44,12 +47,14 @@ and ``ci_rerun_unrelated`` is off (``config.parse_config``).
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .generated import capped
 from .github import FAILED_CONCLUSIONS
 
 MODES = ('full', 'changed', 'none')
@@ -693,6 +698,123 @@ def failed_cases(output):
     if not cases or not summaries or counted != len(cases):
         return None
     return sorted(set(cases))
+
+
+# The failed Jest suites of a local run (#1201): the path of each ``FAIL <path>`` line (the one
+# #930 recognises, ``_JEST_FILE``), spaces included, after an optional project name and before
+# the optional details of Jest's reporter (``getResultHeader``: ``(<time> s)``, ``(<n> MB heap
+# size)`` with ``--logHeapUsage``, or both, comma separated), and the failed suites of Jest's
+# final ``Test Suites:`` line. In colour Jest prints the project name in reverse video, as the
+# label ``FAIL``: ``_suite_path`` leaves it out by that.
+_JEST_DETAIL = r'\d+(?:\.\d+)?\s*(?:[nμm]?s|MB heap size)'
+_JEST_DETAILS = re.compile(rf'\s+(?:\({_JEST_DETAIL}(?:,\s*{_JEST_DETAIL})*\)|{_JEST_DETAIL})$')
+_JEST_LABEL = re.compile(r'^\s*FAIL\s+')
+_ANSI_SPLIT = re.compile(f'({_ANSI.pattern})')
+_JEST_SUITES = re.compile(r'^\s*Test Suites:(.*)$')
+_JEST_SUITES_FAILED = re.compile(r'(\d+) failed')
+# Whether the list of a record holds every failed suite (``suites_fields``).
+SUITES_COMPLETE = 'complete'
+SUITES_INCOMPLETE = 'incomplete'
+SUITES_UNVERIFIABLE = 'unverifiable'
+SUITES_COMPLETENESS = (SUITES_COMPLETE, SUITES_INCOMPLETE, SUITES_UNVERIFIABLE)
+
+
+def failed_suites(output, root=None):
+    """The failed Jest suites of ``output``, the whole output of a failed local run (#1201), as
+    ``{'suites': [...], 'reported': N}``: the paths of its ``FAIL <path>`` lines
+    (``_suite_path``), colour codes, project name and details of the reporter left out, each once in the order of its first line (Jest names a failed suite again in its
+    summary), relative to the repository when they start with ``root``, the worktree that ran
+    them (as given or resolved), or with ``./``; ``reported`` the failed suites of Jest's last
+    ``Test Suites:`` line, None without one (Jest stopped before its end). None when the output has
+    neither a failed suite nor a count of them: not a Jest run, or one with no failed suite."""
+    roots = []
+    if root is not None:
+        roots = list(dict.fromkeys(str(p).rstrip('/') + '/'
+                                   for p in (root, Path(root).resolve())))
+    suites, reported = {}, None
+    for raw in (output or '').splitlines():
+        line = _ANSI.sub('', raw).rstrip()
+        if match := _JEST_SUITES.match(line):
+            counted = _JEST_SUITES_FAILED.search(match.group(1))
+            reported = int(counted.group(1)) if counted else 0
+            continue
+        if _JEST_FILE.match(line) and (name := _suite_path(raw, roots, root)):
+            suites.setdefault(name, None)
+    if not suites and not reported:
+        return None
+    return {'suites': list(suites), 'reported': reported}
+
+
+def _without_project(raw):
+    """``raw``, a ``FAIL`` line of Jest in colour, without colour codes and without the text in
+    reverse video other than the label ``FAIL``: the project name (``printDisplayName``)."""
+    kept, segment, inverse = [], [], False
+    for piece in _ANSI_SPLIT.split(raw):
+        if not _ANSI.fullmatch(piece):
+            (segment if inverse else kept).append(piece)
+            continue
+        if not piece.endswith('m'):
+            continue
+        for code in piece[2:-1].split(';'):
+            if code == '7':
+                inverse = True
+            elif code in ('', '0', '27') and inverse:
+                inverse = False
+                if ''.join(segment).strip() == 'FAIL':
+                    kept += segment
+                segment = []
+    if ''.join(segment).strip() == 'FAIL':
+        kept += segment
+    return ''.join(kept)
+
+
+def _suite_path(raw, roots, root):
+    """The path of the suite of ``raw``, a ``FAIL`` line of Jest (``failed_suites``), spaces
+    included, without the details of the reporter, relative to the repository when it starts
+    with one of ``roots`` or with ``./``; '' when it names none. The project name, when Jest
+    prints one before the path, is left out: in colour by its reverse video
+    (``_without_project``); without colour the path is the longest end of the line that is a
+    file of ``root``, else the end from the first word that holds a ``/``, else the last word."""
+    coloured = bool(_ANSI.search(raw))
+    text = _without_project(raw) if coloured else raw
+    rest = _JEST_LABEL.sub('', _JEST_DETAILS.sub('', text.rstrip())).strip()
+    for prefix in roots:
+        at = rest.find(prefix)
+        if at == 0 or (at > 0 and rest[at - 1] == ' '):
+            return rest[at + len(prefix):]
+    if not coloured and rest:
+        words = rest.split(' ')
+        ends = [' '.join(words[i:]) for i in range(len(words)) if words[i]]
+        # ``os.path.isfile`` and not ``Path.is_file``: a candidate it cannot stat, one too long
+        # with the project name before the path for one, is no file, where ``Path.is_file`` of
+        # Python 3.11 and 3.12 raises ``ENAMETOOLONG`` up to ``Workspace.run_tests``.
+        rest = (next((end for end in ends if root is not None and not end.startswith('/')
+                      and os.path.isfile(os.path.join(root, end))), None)
+                or next((end for end in ends if '/' in end.split(' ', 1)[0]), ends[-1]))
+    return rest[2:] if rest.startswith('./') else rest
+
+
+def suites_fields(found):
+    """The fields of a ``verification`` for ``found``, the failed suites of ``failed_suites``
+    (#1201): ``failed_suites``, those ``generated.capped`` keeps, ``failed_suites_omitted``, how
+    many it left out, when any, ``failed_suites_reported``, Jest's count, when there is one, and
+    ``failed_suites_completeness``: ``SUITES_COMPLETE`` only when nothing is left out and the
+    suites are as many as Jest's count, ``SUITES_UNVERIFIABLE`` without a count and with nothing
+    left out, ``SUITES_INCOMPLETE`` otherwise. ``{}`` without ``found``."""
+    if not found:
+        return {}
+    suites, reported = list(found.get('suites') or []), found.get('reported')
+    kept = capped(suites)
+    fields = {'failed_suites': kept}
+    if len(kept) < len(suites):
+        fields['failed_suites_omitted'] = len(suites) - len(kept)
+    if reported is not None:
+        fields['failed_suites_reported'] = reported
+    fields['failed_suites_completeness'] = (
+        SUITES_INCOMPLETE if len(kept) < len(suites)
+        else SUITES_UNVERIFIABLE if reported is None
+        else SUITES_COMPLETE if reported == len(suites) else SUITES_INCOMPLETE)
+    return fields
 
 
 def case_modules(cases):
