@@ -5983,7 +5983,9 @@ API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `s
   The cursors moved by the earlier copy are read as they are, and what it reported is not
   reported again.
 
-`tests/test_devloop_api_limit.py` (`RollbackTests`) reproduces this sequence.
+`tests/test_devloop_api_limit.py` (`RollbackTests`) reproduces this sequence, with the cursor
+read at each start of the earlier copy by its reader, frozen in `tests/helpers/legacy_watch.py`:
+a cursor that reader rejects fails the test.
 
 #### Pin after a merge
 

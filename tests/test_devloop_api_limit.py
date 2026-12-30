@@ -13,14 +13,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 import devloop.__main__ as devloop_main
-from devloop import apilimit, events
+from devloop import apilimit, events, watch
 from devloop.apilimit import AMBIENT, EXTENDED, LENGTHENED, OPENED, PAUSES, Limits
 from devloop.apps import AppAuth, Identities
 from devloop.github import (GitHub, GitHubError, GitHubRateLimited, GitHubUncertain, api_limit,
                             declared_wait, exhausted_reset, rate_limited, split_headers)
 from devloop.watch import ERROR_LINE, LIMITED, Watcher, load_state
 
-from helpers import devloop_project
+from helpers import devloop_project, legacy_watch
 from test_devloop_run import LoopCase
 from test_devloop_watch import OPERATOR, TRUST, Clock, FakeGitHub, Gh246
 
@@ -655,14 +655,28 @@ class RollbackTests(Case):
     def test_the_earlier_copy_resumes_from_the_state_of_the_limit(self):
         """The rollback (guide, «Rollback»): the earlier copy pinned again with the files this
         one left, ``api-limit.json`` with a wait still running and the cursor of `devloop watch`
-        saved before a ``/devloop hold``. The earlier copy (a client without the wait, as before
-        #1159) neither reads nor writes ``api-limit.json``: it calls GitHub, a refusal is a
-        failed round that keeps the cursor, and the first round GitHub answers reports the
-        hold, once. Pinned again, this copy finds the episode in the file: it holds until its
-        end, the next call ends it, and the hold is not reported twice. The earlier copy is
-        this ``Watcher`` with a client without ``limit``: #1159 changes neither ``load_state``
-        nor ``save_state`` nor the form of the cursor, and without ``limit`` a refusal is the
-        ``GitHubError`` of before, a failed round."""
+        saved before a ``/devloop hold``. The earlier copy neither reads nor writes
+        ``api-limit.json``: it calls GitHub, a refusal is a failed round that keeps the cursor,
+        and the first round GitHub answers reports the hold, once. Pinned again, this copy
+        finds the episode in the file: it holds until its end, the next call ends it, and the
+        hold is not reported twice."""
+        self._rollback()
+
+    def test_a_cursor_the_earlier_copy_rejects_fails_the_rollback(self):
+        """The check of the test above holds: a cursor this copy writes in a format the reader
+        of the earlier copy rejects (here a version other than 3) would be lost by the
+        rollback, a new baseline that never reports the hold, and the sequence fails on it."""
+        with mock.patch.object(watch, 'STATE_VERSION', 999), \
+                self.assertRaises(AssertionError) as caught:
+            self._rollback()
+        self.assertIn('the earlier copy rejects the cursor', str(caught.exception))
+
+    def _rollback(self):
+        """The sequence of the rollback. A process of the earlier copy reads the cursor at its
+        start with the reader of the copy before #1159, frozen in ``helpers.legacy_watch`` and
+        independent of ``devloop.watch``, and calls GitHub with a client without ``limit``:
+        without it a refusal is the ``GitHubError`` of before, a failed round. Its rounds are
+        those of this ``Watcher``: #1159 changes neither the comparison nor ``save_state``."""
         cursor, waits = self.tmp / 'watch-state.json', self.tmp / apilimit.FILE
         runner = Refusing()
         runner.issues = [{'number': 7, 'title': 'Crash', 'labels': [],
@@ -670,13 +684,19 @@ class RollbackTests(Case):
         runner.states[7] = {'state': 'open', 'state_reason': None}
         out, err = [], []
 
-        def watcher(limit):
-            # A new process: the copy pinned, `devloop watch` started again.
+        def watcher(limit, load=load_state):
+            # A new process: the copy pinned, `devloop watch` started again, its cursor read
+            # by the reader of that copy (as ``Watcher.run`` at its start).
             gh = GitHub('o/r', run=runner.run, log=self.logged.append, sleep=lambda s: None,
                         limit=limit)
             started = Watcher(gh, TRUST, cursor, now=Clock().now, out=out.append,
                               err=err.append)
-            started.state = load_state(cursor)  # as ``Watcher.run`` at its start
+            started.state = load(cursor)
+            return started
+
+        def earlier():
+            started = watcher(None, legacy_watch.load_state)
+            self.assertIsNotNone(started.state, 'the earlier copy rejects the cursor')
             return started
         self.logged = []
         current = watcher(self.limits.of('dl-dispatcher'))
@@ -692,17 +712,16 @@ class RollbackTests(Case):
         self.assertEqual(len(runner.calls), sent)
         saved_cursor, saved_waits = cursor.read_bytes(), waits.read_bytes()
 
-        # Rollback: the earlier copy, with the wait still running.
+        # Rollback: the earlier copy, with the wait still running, a process for each round.
         self.wall.t = T0 + 600
-        earlier = watcher(None)
-        self.assertIsNone(earlier.round())
+        self.assertIsNone(earlier().round())
         self.assertGreater(len(runner.calls), sent)  # it does not wait
         self.assertEqual(err[-1], 'devloop watch: round failed (rate limit)')
         self.assertEqual(cursor.read_bytes(), saved_cursor)
         runner.refusing = False
-        lines = earlier.round()
+        lines = earlier().round()
         self.assertEqual(lines, ['issue #7 operator reply by brushtyler: /devloop hold'])
-        self.assertEqual(earlier.round(), [])
+        self.assertEqual(earlier().round(), [])
         # The file of the waits is as this copy left it: the earlier one does not know it.
         self.assertEqual(waits.read_bytes(), saved_waits)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
@@ -711,6 +730,7 @@ class RollbackTests(Case):
         # This copy pinned again: the episode it left holds until its end, then ends.
         sent = len(runner.calls)
         again = watcher(Limits(self.tmp, clock=self.wall).of('dl-dispatcher'))
+        self.assertIsNotNone(again.state)
         self.assertIs(again.round(), LIMITED)
         self.assertEqual((len(runner.calls), again.limited), (sent, 1200))
         self.wall.t = T0 + 1800
