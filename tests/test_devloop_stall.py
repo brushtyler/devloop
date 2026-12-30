@@ -1,6 +1,7 @@
 """devloop: stalled agent turns in the tick log and in `status` (#100)."""
 
 import dataclasses
+import functools
 import json
 import os
 import shlex
@@ -226,6 +227,29 @@ class SlowWS(FakeWS):
         return path
 
 
+class ChildWatch(stall.StallWatch):
+    """A watch that checks a turn only while its child is busy (#1193): from the file ``busy``,
+    which the child writes as its busy loop starts, to the file ``done``, written as it ends.
+    The turn's check starts with the first of them, its times in ``checks``."""
+
+    def __init__(self, busy, done, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.busy, self.done, self.checks = busy, done, []
+
+    def turn(self, agent, workdir):
+        check = None
+
+        def gated(pid):
+            nonlocal check
+            if not self.busy.exists() or self.done.exists():
+                return
+            if check is None:
+                check = stall.StallWatch.turn(self, agent, workdir)
+            self.checks.append(self.clock())
+            check(pid)
+        return gated
+
+
 @unittest.skipUnless(HAS_PROC, 'needs /proc')
 class StalledTickTests(unittest.TestCase):
     """A tick with a real agent process, a stand-in for the CLI."""
@@ -241,12 +265,13 @@ class StalledTickTests(unittest.TestCase):
         self.seen = self.root / 'seen.json'
         self.logs = []
 
-    def tick(self, script, action='warn'):
-        """One tick that implements issue #5 with ``script`` as the agent CLI."""
+    def tick(self, script, action='warn', watch=stall.StallWatch):
+        """One tick that implements issue #5 with ``script`` as the agent CLI, its turn checked
+        by a ``watch`` (``self.watch``)."""
         cfg = dataclasses.replace(CFG, agent_stall_action=action)
         current = activity.Activity(self.state)
-        watch = stall.StallWatch(0.5, cfg.agent_stall_action, log=self.logs.append,
-                                 activity=current, home=self.home, interval=0.1)
+        self.watch = watch = watch(0.5, cfg.agent_stall_action, log=self.logs.append,
+                                   activity=current, home=self.home, interval=0.1)
         runner = agents.AgentRunner(self.state / 'logs', 60, stall=watch,
                                     on_turn=lambda agent, path: current.turn(agent.key, path))
         self.gh = FakeGH()
@@ -289,10 +314,21 @@ class StalledTickTests(unittest.TestCase):
         self.assertNotIn('stalled', json.loads(self.seen.read_text()))
 
     def test_agent_with_a_busy_child_is_not_reported(self):
-        busy = 'import time\nt = time.time()\nwhile time.time() - t < 1.5: pass'
-        self.tick(f'python3 -c {shlex.quote(busy)}; {self.finish()}')
+        # The child starts late, as under a loaded parallel runner (#1193): the silence before
+        # it would be a real stall, so the watch checks the turn only during the child's busy
+        # loop. The silent agent of the other tests keeps the proof of a real stall.
+        marks = self.root / 'busy', self.root / 'done'
+        busy = (f'import pathlib, time\nbusy, done = map(pathlib.Path, {tuple(map(str, marks))})\n'
+                'busy.touch()\nt = time.time()\nwhile time.time() - t < 1.5: pass\ndone.touch()')
+        self.tick(f'sleep 0.6; python3 -c {shlex.quote(busy)}; {self.finish()}',
+                  watch=functools.partial(ChildWatch, *marks))
         self.assertEqual([line for line in self.logs if 'stalled' in line], [], self.logs)
         self.assertEqual(self.gh.created[0]['head'], 'agent/issue-5')
+        # The checks spanned more than the stall limit with no transcript event: only the CPU
+        # of the child kept the turn active.
+        checks = self.watch.checks
+        self.assertGreaterEqual(len(checks), 2)
+        self.assertGreater(checks[-1] - checks[0], self.watch.seconds)
 
     def test_abort_stops_the_agent_and_escalates_with_a_comment(self):
         pid_file = self.root / 'pid'
