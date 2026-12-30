@@ -462,6 +462,84 @@ EXIT_STATUS = '''
 '''
 
 
+# The Reaper of the runner (argv[1]) against its workers: one that has ended, and one that its
+# thread waits for and removes while the reaper looks at it, between ``waitid`` and the check of
+# the workers (review of #1214). Then an orphan that ends must still be reaped. Prints a JSON.
+REAPER_RACE = '''
+import importlib.util, json, os, sys, threading
+
+spec = importlib.util.spec_from_file_location('runner', sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+out = {}
+
+
+def ended(pid):
+    """Wait until pid has ended, leaving it waitable."""
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+
+
+reaper = runner.Reaper(1.0)
+proc = reaper.spawn(['sh', '-c', 'exit 7'])
+ended(proc.pid)
+reaper.reap()
+out['kept'] = reaper.reaped
+out['kept_status'] = proc.wait()
+reaper.waited(proc.pid)
+
+proc = reaper.spawn(['sh', '-c', 'exit 7'])
+ended(proc.pid)
+real, owner = os.waitid, []
+
+
+def waited(owned):
+    owner.append(proc.wait())
+    owned.set()
+    reaper.waited(proc.pid)
+
+
+def waitid(*args):
+    found = real(*args)
+    if found is not None and found.si_pid == proc.pid and not owner:
+        # The reaper has seen the worker end: its thread waits for it and removes it now, as
+        # far as the lock lets it.
+        owned = threading.Event()
+        thread = threading.Thread(target=waited, args=(owned,))
+        thread.start()
+        owned.wait()
+        thread.join(1)
+        threads.append(thread)
+    return found
+
+
+threads = []
+os.waitid = waitid
+try:
+    reaper.reap()
+    out['race'] = None
+except OSError as exc:
+    out['race'] = type(exc).__name__
+finally:
+    os.waitid = real
+for thread in threads:
+    thread.join()
+out['race_status'] = owner[0] if owner else None
+
+orphan = os.posix_spawnp('sh', ['sh', '-c', 'exit 0'], os.environ)
+ended(orphan)
+reaper.start()
+reaper.stop()
+out['error'] = reaper.error
+out['reaped'] = reaper.reaped
+try:
+    os.waitpid(orphan, os.WNOHANG)
+    out['orphan_left'] = True
+except ChildProcessError:
+    out['orphan_left'] = False
+print(json.dumps(out))
+'''
+
+
 class RunTestsReaperTests(ProjectMixin, unittest.TestCase):
     """#1213: as the PID 1 of the turn unit, the runner adopts the orphans of the tests, and
     reaps those that have ended while the suite runs, never its workers."""
@@ -486,6 +564,22 @@ class RunTestsReaperTests(ProjectMixin, unittest.TestCase):
         self.assertIsNotNone(reaped, done.stdout)
         self.assertGreaterEqual(int(reaped.group(1)), 21, done.stdout)
         self.assertLess(done.stdout.index('\nReaped'), done.stdout.index('\nSlowest:'))
+
+    def test_a_worker_reaped_and_removed_while_the_reaper_looks_at_it_is_no_orphan(self):
+        # Review of #1214: the reaper saw an ended worker, then its thread waited for it and
+        # removed it from the workers before the reaper took the lock. Taken for an orphan, the
+        # worker was waited for again: ChildProcessError stopped the reaper for the rest of the
+        # run. The scenario runs in its own process, whose only children are its own.
+        done = subprocess.run([sys.executable, '-c', REAPER_RACE, str(SCRIPT)],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {
+            # An ended worker is left to its thread, which gets its status.
+            'kept': 0, 'kept_status': 7,
+            # The race: no error, the status stays with the thread of the worker.
+            'race': None, 'race_status': 7, 'error': None,
+            # The reaper still reaps the orphan that ends next.
+            'reaped': 1, 'orphan_left': False})
 
 
 class RunTestsDistributionTests(ProjectMixin, unittest.TestCase):

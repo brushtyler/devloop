@@ -82,12 +82,14 @@ turn unit kept every ended orphan as a zombie until its end, more than a thousan
 Once a second it looks at its first ended child without reaping it (`waitid` with `WNOWAIT`)
 and reaps it only when it is not one of its workers, whose exit status stays with the thread that
 waits for it; a worker is started and recorded under the same lock, so one that ends at once is
-never taken for an orphan. A process still running is left alone, and a check of
+never taken for an orphan, and the reaper looks, checks and reaps under that lock too, so a worker
+waited for and removed by its thread in between is not waited for again. A process still running is left alone, and a check of
 `tests/helpers/processes.py` still fails on it. The summary gives the count apart from the tests,
 before the `Slowest:` line (`Reaped N processes adopted by the runner, not its workers`), and
 their CPU time joins the time of the reaped children of the runner (`cutime` and `cstime` of its
 `/proc/<pid>/stat`), as for any reaped child. `tests/test_run_tests.py` runs the runner as a child subreaper on tests
-that leave ended orphans, and one still running after a cancellation.
+that leave ended orphans, and one still running after a cancellation, and runs the reaper on a
+worker removed by its thread while the reaper looks at it.
 
 ### The tests of `ops/`
 

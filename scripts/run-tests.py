@@ -278,7 +278,9 @@ class Reaper:
     a zombie until the runner ends. Every ``REAP_SECONDS`` the reaper looks at the first ended
     child with ``WNOWAIT``, which leaves it waitable, and reaps it only when it is not a worker: a
     worker's status belongs to the thread that waits for it. ``spawn`` starts and records a worker
-    under the same lock, so a worker that ends at once is never taken for an orphan. Without
+    under the same lock, so a worker that ends at once is never taken for an orphan; the reaper
+    looks, checks and reaps under it too, so ``waited`` cannot remove a worker it has seen ended
+    before it checks the workers (review of #1214). Without
     ``os.waitid`` (not Linux) it does nothing: there, an init reaps the orphans."""
 
     def __init__(self, interval):
@@ -309,13 +311,15 @@ class Reaper:
         """Reap the ended children that are not workers, until the first ended child is a worker
         or none has ended."""
         while True:
-            try:
-                found = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            except ChildProcessError:
-                return
-            if found is None or found.si_pid == 0:
-                return
+            # The lock covers the look too: a worker seen ended and then waited for and removed
+            # by its thread before the check would be taken for an orphan, and waited for again.
             with self.lock:
+                try:
+                    found = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                except ChildProcessError:
+                    return
+                if found is None or found.si_pid == 0:
+                    return
                 if found.si_pid in self.workers:
                     return  # the thread of the worker reaps it; the others at the next pass
                 os.waitpid(found.si_pid, 0)
