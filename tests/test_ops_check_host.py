@@ -149,8 +149,12 @@ class CheckHostInstallationTests(CheckHostCase):
                       f'sulla domanda di fiducia della cartella, #745); {attach}\n', section)
         beat.write_text(f'{int(time.time()) - 7300} 3600\n')
         section = self.sessions_section()
-        self.assertIn(f'  ATTENZIONE: la sessione devloop-supervisor di {ME} è aperta, ma l\'ultimo '
-                      f'battito ({beat}) è di 121 minuti fa, più di due periodi di 3600s', section)
+        # The minutes are those of when check-host.sh reads the beat: on a loaded host it can
+        # get there more than the 20s after the write that keep them at 121.
+        self.assertRegex(section, re.escape(
+            f'  ATTENZIONE: la sessione devloop-supervisor di {ME} è aperta, ma l\'ultimo '
+            f'battito ({beat}) è di ') + r'12[1-9] ' + re.escape(
+                'minuti fa, più di due periodi di 3600s'))
         self.assertIn(attach, section)
         beat.write_text(f'{int(time.time()) - 130} 3600\n')
         self.assertIn('  ok: sessione devloop-supervisor aperta, battito di 2 minuti fa\n',
