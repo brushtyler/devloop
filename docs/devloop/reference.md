@@ -1168,9 +1168,13 @@ from the whole output, as before.
 
 **The failed Jest suites** (#1201). The output of a failed local run of Jest can name more
 failed suites than its 60 lines hold. The dispatcher reads them from the whole output
-(`localtests.failed_suites`): the path of every `FAIL <path>` line, without colour codes and
-the duration, each once in the order of its first line (Jest's summary of the failing tests
-names a suite again). A path that starts with the worktree that ran it, or with `./`, becomes
+(`localtests.failed_suites`): the path of every `FAIL <path>` line, spaces included, without
+colour codes and the details of the reporter (`(5.2 s)`, `(55 MB heap size)` of
+`--logHeapUsage`, or both), each once in the order of its first line (Jest's summary of the
+failing tests names a suite again). The project name that Jest prints before the path is left
+out: in colour by its reverse video; without colour the path is the longest end of the line
+that is a file of the worktree, else the end from the first word with a `/`, else the last
+word. A path that starts with the worktree that ran it, or with `./`, becomes
 relative to the repository, so that those of the base copy and of the branch compare; a path
 printed relative to another directory stays as Jest prints it. The `verification` of the tree
 tested keeps them in `failed_suites`, with the limits of the

@@ -700,9 +700,15 @@ def failed_cases(output):
 
 
 # The failed Jest suites of a local run (#1201): the path of each ``FAIL <path>`` line (the one
-# #930 recognises, ``_JEST_FILE``), after an optional project name and before an optional
-# duration, and the failed suites of Jest's final ``Test Suites:`` line.
-_JEST_DURATION = re.compile(r'\s+\(?\d+(?:\.\d+)?\s*m?s\)?$')
+# #930 recognises, ``_JEST_FILE``), spaces included, after an optional project name and before
+# the optional details of Jest's reporter (``getResultHeader``: ``(<time> s)``, ``(<n> MB heap
+# size)`` with ``--logHeapUsage``, or both, comma separated), and the failed suites of Jest's
+# final ``Test Suites:`` line. In colour Jest prints the project name in reverse video, as the
+# label ``FAIL``: ``_suite_path`` leaves it out by that.
+_JEST_DETAIL = r'\d+(?:\.\d+)?\s*(?:[nμm]?s|MB heap size)'
+_JEST_DETAILS = re.compile(rf'\s+(?:\({_JEST_DETAIL}(?:,\s*{_JEST_DETAIL})*\)|{_JEST_DETAIL})$')
+_JEST_LABEL = re.compile(r'^\s*FAIL\s+')
+_ANSI_SPLIT = re.compile(f'({_ANSI.pattern})')
 _JEST_SUITES = re.compile(r'^\s*Test Suites:(.*)$')
 _JEST_SUITES_FAILED = re.compile(r'(\d+) failed')
 # Whether the list of a record holds every failed suite (``suites_fields``).
@@ -714,8 +720,8 @@ SUITES_COMPLETENESS = (SUITES_COMPLETE, SUITES_INCOMPLETE, SUITES_UNVERIFIABLE)
 
 def failed_suites(output, root=None):
     """The failed Jest suites of ``output``, the whole output of a failed local run (#1201), as
-    ``{'suites': [...], 'reported': N}``: the paths of its ``FAIL <path>`` lines, colour codes
-    left out, each once in the order of its first line (Jest names a failed suite again in its
+    ``{'suites': [...], 'reported': N}``: the paths of its ``FAIL <path>`` lines
+    (``_suite_path``), colour codes, project name and details of the reporter left out, each once in the order of its first line (Jest names a failed suite again in its
     summary), relative to the repository when they start with ``root``, the worktree that ran
     them (as given or resolved), or with ``./``; ``reported`` the failed suites of Jest's last
     ``Test Suites:`` line, None without one (Jest stopped before its end). None when the output has
@@ -725,29 +731,63 @@ def failed_suites(output, root=None):
         roots = list(dict.fromkeys(str(p).rstrip('/') + '/'
                                    for p in (root, Path(root).resolve())))
     suites, reported = {}, None
-    for line in (output or '').splitlines():
-        line = _ANSI.sub('', line).rstrip()
+    for raw in (output or '').splitlines():
+        line = _ANSI.sub('', raw).rstrip()
         if match := _JEST_SUITES.match(line):
             counted = _JEST_SUITES_FAILED.search(match.group(1))
             reported = int(counted.group(1)) if counted else 0
             continue
-        if not _JEST_FILE.match(line):
-            continue
-        words = _JEST_DURATION.sub('', line).split()[1:]
-        if not words:
-            continue
-        name = words[-1]
-        for prefix in roots:
-            if name.startswith(prefix):
-                name = name[len(prefix):]
-                break
-        else:
-            name = name[2:] if name.startswith('./') else name
-        if name:
+        if _JEST_FILE.match(line) and (name := _suite_path(raw, roots, root)):
             suites.setdefault(name, None)
     if not suites and not reported:
         return None
     return {'suites': list(suites), 'reported': reported}
+
+
+def _without_project(raw):
+    """``raw``, a ``FAIL`` line of Jest in colour, without colour codes and without the text in
+    reverse video other than the label ``FAIL``: the project name (``printDisplayName``)."""
+    kept, segment, inverse = [], [], False
+    for piece in _ANSI_SPLIT.split(raw):
+        if not _ANSI.fullmatch(piece):
+            (segment if inverse else kept).append(piece)
+            continue
+        if not piece.endswith('m'):
+            continue
+        for code in piece[2:-1].split(';'):
+            if code == '7':
+                inverse = True
+            elif code in ('', '0', '27') and inverse:
+                inverse = False
+                if ''.join(segment).strip() == 'FAIL':
+                    kept += segment
+                segment = []
+    if ''.join(segment).strip() == 'FAIL':
+        kept += segment
+    return ''.join(kept)
+
+
+def _suite_path(raw, roots, root):
+    """The path of the suite of ``raw``, a ``FAIL`` line of Jest (``failed_suites``), spaces
+    included, without the details of the reporter, relative to the repository when it starts
+    with one of ``roots`` or with ``./``; '' when it names none. The project name, when Jest
+    prints one before the path, is left out: in colour by its reverse video
+    (``_without_project``); without colour the path is the longest end of the line that is a
+    file of ``root``, else the end from the first word that holds a ``/``, else the last word."""
+    coloured = bool(_ANSI.search(raw))
+    text = _without_project(raw) if coloured else raw
+    rest = _JEST_LABEL.sub('', _JEST_DETAILS.sub('', text.rstrip())).strip()
+    for prefix in roots:
+        at = rest.find(prefix)
+        if at == 0 or (at > 0 and rest[at - 1] == ' '):
+            return rest[at + len(prefix):]
+    if not coloured and rest:
+        words = rest.split(' ')
+        ends = [' '.join(words[i:]) for i in range(len(words)) if words[i]]
+        rest = (next((end for end in ends if root is not None and not end.startswith('/')
+                      and (Path(root) / end).is_file()), None)
+                or next((end for end in ends if '/' in end.split(' ', 1)[0]), ends[-1]))
+    return rest[2:] if rest.startswith('./') else rest
 
 
 def suites_fields(found):

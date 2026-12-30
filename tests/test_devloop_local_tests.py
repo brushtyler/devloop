@@ -270,6 +270,72 @@ class FailedJestSuitesTests(unittest.TestCase):
             fields = localtests.suites_fields(found)
             self.assertEqual(fields['failed_suites_completeness'], localtests.SUITES_COMPLETE)
 
+    def test_a_path_keeps_its_spaces_without_the_details_of_the_reporter(self):
+        # Jest's ``getResultHeader``: the path, spaces included, then ``(<time> s)``,
+        # ``(<n> MB heap size)`` with ``--logHeapUsage``, or both.
+        for line, wanted in (
+                ('FAIL src/order history.test.js', 'src/order history.test.js'),
+                ('FAIL src/a.test.js (55 MB heap size)', 'src/a.test.js'),
+                ('FAIL src/a b.test.js (6.123 s, 55 MB heap size)', 'src/a b.test.js'),
+                ('FAIL ./src/a b.test.js 120ms', 'src/a b.test.js'),
+                (f'FAIL {self.ROOT}/src/old area/orders.test.js (5.2 s)',
+                 'src/old area/orders.test.js'),
+                ('FAIL /opt/my dir/c.test.js', '/opt/my dir/c.test.js')):
+            with self.subTest(line):
+                self.assertEqual(localtests.failed_suites(line + '\nTest Suites: 1 failed, 1 total',
+                                                          self.ROOT),
+                                 {'suites': [wanted], 'reported': 1})
+                self.assertEqual(localtests.suites_fields(localtests.failed_suites(
+                    line + '\nTest Suites: 1 failed, 1 total', self.ROOT))
+                    ['failed_suites_completeness'], localtests.SUITES_COMPLETE)
+
+    def test_the_project_name_is_left_out(self):
+        # In colour Jest prints the project name in reverse video, as the label ``FAIL``.
+        coloured = ('\x1b[0m\x1b[7m\x1b[1m\x1b[31m FAIL \x1b[39m\x1b[22m\x1b[27m\x1b[0m '
+                    '\x1b[0m\x1b[7m\x1b[37m my app \x1b[39m\x1b[27m\x1b[0m '
+                    '\x1b[2mmy dir/\x1b[22m\x1b[1ma.test.js\x1b[22m (55 MB heap size)')
+        self.assertEqual(localtests.failed_suites(coloured)['suites'], ['my dir/a.test.js'])
+        # Without colour: from the first word with a ``/``, else the last word.
+        for line, wanted in (('FAIL web src/a.test.js', 'src/a.test.js'),
+                             ('FAIL my app src/order history.test.js (6.1 s)',
+                              'src/order history.test.js'),
+                             ('FAIL web a.test.js', 'a.test.js'),
+                             (f'FAIL web {self.ROOT}/src/x y.test.js', 'src/x y.test.js')):
+            with self.subTest(line):
+                self.assertEqual(localtests.failed_suites(line, self.ROOT)['suites'], [wanted])
+        # A file of the worktree is the path, however many words it has.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'my dir').mkdir()
+            (Path(tmp) / 'my dir' / 'a.test.js').write_text('')
+            (Path(tmp) / 'order history.test.js').write_text('')
+            found = localtests.failed_suites(
+                'FAIL web my dir/a.test.js\nFAIL order history.test.js (5.5 s)', tmp)
+        self.assertEqual(found['suites'], ['my dir/a.test.js', 'order history.test.js'])
+
+    def test_suites_in_directories_with_spaces_compare_and_are_recorded_whole(self):
+        base_root, branch_root = '/srv/wt/issue-7-base', self.ROOT
+        base = localtests.failed_suites(
+            f'FAIL {base_root}/src/old area/orders.test.js (55 MB heap size)\n'
+            'Test Suites: 1 failed, 1 total', base_root)
+        branch = localtests.failed_suites(
+            f'FAIL {branch_root}/src/new area/orders.test.js (55 MB heap size)\n'
+            'Test Suites: 1 failed, 1 total', branch_root)
+        self.assertEqual(set(branch['suites']) - set(base['suites']),
+                         {'src/new area/orders.test.js'})
+        self.assertEqual(set(base['suites']) - set(branch['suites']),
+                         {'src/old area/orders.test.js'})
+        # Through the verification of the tree, the path stays whole and the list complete.
+        gh = LedgerGH()
+        ws = TreeWS(tests=(False,))
+        ws.failed_suites = lambda path: localtests.failed_suites(
+            'FAIL src/order history.test.js\nFAIL src/a.test.js (55 MB heap size)\n'
+            'Test Suites: 2 failed, 2 total', path)
+        d = Dispatcher(CFG, gh, ws, FakeRunner(), log=lambda _: None, ledger=Ledger(gh))
+        d._run_tests((7, 'implement'), '/wt', 1, 'npm test')
+        (check,) = gh.records(7, 'verification')
+        self.assertEqual(check['failed_suites'], ['src/order history.test.js', 'src/a.test.js'])
+        self.assertEqual(check['failed_suites_completeness'], localtests.SUITES_COMPLETE)
+
     def test_the_workspace_keeps_them_for_the_latest_failed_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
