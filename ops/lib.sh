@@ -2886,6 +2886,19 @@ ops_beat_session() {
     printf '%s %s %s\n' "$at" "$sess" "$start_id"
 }
 
+# ops_access_expr KIND: l'espressione di bash che verifica, con il builtin `[` (che rispetta le
+# ACL, #554, mai /usr/bin/test), l'accesso KIND al percorso "$1": file-r un file leggibile, dir-rx
+# una directory leggibile, dir-wx una directory scrivibile. La usano ops_role_helpers_ready (#1098)
+# e ops_role_session_access (#1169), ciascuna nel suo contesto. Torna 2 su un KIND sconosciuto.
+ops_access_expr() {
+    case $1 in
+        file-r) printf '%s' '[ -f "$1" ] && [ -r "$1" ]' ;;
+        dir-rx) printf '%s' '[ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]' ;;
+        dir-wx) printf '%s' '[ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]' ;;
+        *) return 2 ;;
+    esac
+}
+
 # ops_role_helpers_ready ROLE USER [STRICT] [TOKEN_CLONE]: verifica che USER possa accedere agli
 # helper e ai percorsi operativi di ROLE (#1098), usando il builtin `[` di bash come USER (che
 # rispetta le ACL, #554, mai /usr/bin/test). Con STRICT=1 verifica anche la presenza di ogni
@@ -2907,7 +2920,7 @@ ops_role_helpers_ready() {
         fi
         case $kind in
             file-r)
-                if "${as_user[@]}" /usr/bin/bash -c '[ -f "$1" ] && [ -r "$1" ]' _ "$path" 2>/dev/null; then
+                if "${as_user[@]}" /usr/bin/bash -c "$(ops_access_expr file-r)" _ "$path" 2>/dev/null; then
                     printf '  ok: %s accessibile a %s\n' "$label" "$user"
                 else
                     printf '  da fare: accesso in lettura a %s per %s (setup-%s.sh o ACL)\n' \
@@ -2916,7 +2929,7 @@ ops_role_helpers_ready() {
                 fi
                 ;;
             dir-rx)
-                if "${as_user[@]}" /usr/bin/bash -c '[ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]' _ "$path" 2>/dev/null; then
+                if "${as_user[@]}" /usr/bin/bash -c "$(ops_access_expr dir-rx)" _ "$path" 2>/dev/null; then
                     printf '  ok: %s leggibile da %s\n' "$label" "$user"
                 else
                     printf '  da fare: accesso in lettura alla directory %s per %s (setup-%s.sh o ACL)\n' \
@@ -2925,7 +2938,7 @@ ops_role_helpers_ready() {
                 fi
                 ;;
             dir-wx)
-                if "${as_user[@]}" /usr/bin/bash -c '[ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]' _ "$path" 2>/dev/null; then
+                if "${as_user[@]}" /usr/bin/bash -c "$(ops_access_expr dir-wx)" _ "$path" 2>/dev/null; then
                     printf '  ok: %s scrivibile da %s\n' "$label" "$user"
                 else
                     printf '  da fare: accesso in scrittura alla directory %s per %s (setup-%s.sh o gruppo %s)\n' \
@@ -2960,6 +2973,116 @@ ops_role_helpers_ready() {
             '$SUPERVISOR_CLONE/scripts/supervisor-token.py' "$strict"
     fi
     return "$failed"
+}
+
+# ops_tmux_stale_groups USER GROUP: i gruppi del server tmux già attivo di USER (#1169). Una
+# sessione nuova di USER nasce nel suo server tmux, se c'è, e ne eredita i gruppi: quelli di quando
+# il server è partito, non quelli che la configurazione degli utenti dà a USER dopo (per esempio il
+# gruppo della casella di un progetto aggiunto allo stesso utente, #643). La casella fra i ruoli è
+# root:GROUP 2770 (ensure_coordination): senza GROUP il processo non legge la casella né scrive il
+# battito. Confronta i gruppi configurati (id -G USER) con quelli del processo del server (Gid e
+# Groups di /proc/<pid>/status, sotto OPS_HOST_ROOT nei test). Torna 0, e stampa "<mancanti> <in
+# più> <sessioni>", quando GROUP è fra i gruppi configurati ma non fra quelli del processo:
+# <mancanti> sono i gruppi configurati che il processo non ha, <in più> quelli del processo non più
+# configurati, <sessioni> le sessioni aperte nel server. Torna 1 senza server, con GROUP nel
+# processo o con GROUP fuori dalla configurazione (lo dice il controllo degli helper); 2 se i
+# gruppi del processo non si leggono. Stampa solo numeri: né nomi né identificativi dell'host
+# (#583).
+ops_tmux_stale_groups() {
+    local user=$1 group=$2 gid='' pid='' sessions='' status='' line='' real='' g
+    local missing=0 extra=0 count=0
+    local -a as_user=() configured=() process=()
+    [ "$(id -un)" = "$user" ] || as_user=(sudo -u "$user" -H --)
+    sessions=$("${as_user[@]}" tmux list-sessions -F '#{pid}' 2>/dev/null) || return 1
+    pid=${sessions%%$'\n'*}
+    [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    count=$(printf '%s\n' "$sessions" | grep -c .) || count=0
+    gid=$(getent group "$group" 2>/dev/null | cut -d: -f3) || gid=''
+    [[ $gid =~ ^[0-9]+$ ]] || return 1
+    read -ra configured <<<"$(id -G "$user" 2>/dev/null || true)"
+    [[ " ${configured[*]} " == *" $gid "* ]] || return 1
+    status=$(host_path "/proc/$pid/status")
+    line=$(grep -m1 '^Gid:' "$status" 2>/dev/null) || return 2
+    read -r _ real _ <<<"$line"
+    [[ $real =~ ^[0-9]+$ ]] || return 2
+    line=$(grep -m1 '^Groups:' "$status" 2>/dev/null) || return 2
+    read -ra process <<<"${line#Groups:}"
+    [[ " ${process[*]} " == *" $real "* ]] || process+=("$real")
+    [[ " ${process[*]} " != *" $gid "* ]] || return 1
+    for g in "${configured[@]}"; do
+        [[ " ${process[*]} " == *" $g "* ]] || missing=$((missing + 1))
+    done
+    for g in "${process[@]}"; do
+        [[ " ${configured[*]} " == *" $g "* ]] || extra=$((extra + 1))
+    done
+    printf '%s %s %s\n' "$missing" "$extra" "$count"
+}
+
+# ops_sh_quote S: S fra apici singoli, una parola sola per /bin/sh (anche con apici in S).
+ops_sh_quote() {
+    local q="'" s=$1
+    printf "'%s'" "${s//$q/$q\\$q$q}"
+}
+
+# ops_role_session_access ROLE USER: l'accesso effettivo della sessione nuova di USER alla casella
+# di ROLE ($COORDINATION_DIR/to-ROLE, in lettura) e alla directory del battito
+# ($COORDINATION_DIR/$COORDINATION_HEARTBEAT, in scrittura) (#1169), verificato nel contesto in cui
+# la sessione nascerà: nel server tmux già attivo di USER, se c'è, con tmux run-shell, che esegue
+# la sonda in un processo figlio del server, con le sue credenziali (i gruppi di quando è partito,
+# e le ACL); senza server, come USER con sudo, il contesto del server nuovo che start-role.sh
+# avvierà. Le verifiche sono quelle di ops_access_expr, e ognuna ha un limite di durata
+# (OPS_SESSION_PROBE_TIMEOUT, 10 secondi per default). Un percorso che non c'è non si verifica (lo
+# dice il controllo degli helper). Non cambia permessi, gruppi né sessioni. Stampa una riga
+# "  da fare:" per ogni accesso negato, con i nomi dei parametri, mai l'utente, i gruppi o i
+# percorsi dell'host (#583). Torna 0 se gli accessi ci sono, 1 se uno è negato, 2 se una sonda non
+# dà esito (run-shell senza risposta, oltre il limite, o un'uscita diversa da quella di `[`).
+ops_role_session_access() {
+    local role=$1 user=$2 limit=${OPS_SESSION_PROBE_TIMEOUT:-10} server=0 failed=0 unknown=0
+    local where='nel server tmux nuovo, con i gruppi configurati'
+    local -a as_user=()
+    [ "$(id -un)" = "$user" ] || as_user=(sudo -u "$user" -H --)
+    if "${as_user[@]}" tmux list-sessions -F '#{pid}' >/dev/null 2>&1; then
+        server=1
+        where='nel server tmux già attivo'
+    fi
+    _ops_session_probe() {
+        local kind=$1 path=$2 label=$3 what=$4 expr command out rc=0
+        [ -e "$path" ] || return 0
+        expr=$(ops_access_expr "$kind")
+        if [ "$server" = 1 ]; then
+            # L'esito torna nell'output di run-shell: tmux non dà l'uscita del comando. tmux
+            # espande i formati nel comando: ## vi è un #.
+            command="/usr/bin/bash -c $(ops_sh_quote "$expr") _ $(ops_sh_quote "$path")"
+            command+=' </dev/null >/dev/null 2>&1; echo "devloop-probe-rc=$?"'
+            out=$(timeout "$limit" "${as_user[@]}" tmux run-shell "${command//#/##}" \
+                </dev/null 2>/dev/null) || true
+            if [[ $out =~ devloop-probe-rc=([0-9]+) ]]; then
+                rc=${BASH_REMATCH[1]}
+            else
+                unknown=1
+                return 0
+            fi
+        else
+            timeout "$limit" "${as_user[@]}" /usr/bin/bash -c "$expr" _ "$path" </dev/null \
+                >/dev/null 2>&1 || rc=$?
+        fi
+        [ "$rc" = 0 ] && return 0
+        # Solo 1, l'esito di `[`, è un diniego: il limite (124), una shell che non parte (126,
+        # 127) o un sudo rifiutato non dicono nulla dell'accesso.
+        if [ "$rc" != 1 ]; then
+            unknown=1
+            return 0
+        fi
+        printf '  da fare: accesso in %s alla directory %s per la sessione nuova, %s\n' \
+            "$what" "$label" "$where"
+        failed=1
+    }
+    _ops_session_probe dir-rx "$COORDINATION_DIR/to-$role" "\$COORDINATION_DIR/to-$role" lettura
+    _ops_session_probe dir-wx "$COORDINATION_DIR/$COORDINATION_HEARTBEAT" \
+        "\$COORDINATION_DIR/$COORDINATION_HEARTBEAT" scrittura
+    [ "$failed" = 0 ] || return 1
+    [ "$unknown" = 0 ] || return 2
+    return 0
 }
 
 # ops_pane_text_busy_reason TESTO: stampa il motivo se le ultime righe non vuote del pannello
