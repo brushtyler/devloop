@@ -2248,7 +2248,7 @@ env -i PATH="{self.bin}:/usr/local/bin:/usr/bin:/bin" HOME={shlex.quote(str(role
     LC_ALL=C.UTF-8 bash -c "$wake_cmd --coalesce 0" >/dev/null 2>&1 || exit 92
 keys_file={shlex.quote(str(tmux_dir))}/devloop-supervisor.keys
 deliv_file={shlex.quote(str(self.box / 'heartbeat/supervisor.delivered'))}
-for _ in $(seq 1 120); do
+for _ in $(seq 1 400); do
     if [ -f "$keys_file" ] && grep -q '^KEY:Enter$' "$keys_file" && [ -f "$deliv_file" ]; then
         msg=$(find {shlex.quote(str(self.box / 'to-supervisor'))} -maxdepth 1 -type f ! -name '.*' | head -n 1)
         if [ -n "$msg" ]; then
@@ -2274,10 +2274,12 @@ exit 95
             env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                        OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                        OPS_ARCH='aarch64', LC_ALL='C.UTF-8', HOME=str(role_home))
+            # A wide --startup-timeout: on a loaded host (the suite with 4 jobs) the delivery and
+            # the re-arm of the fake Codex can take more than 12s; the outcome checked is the same.
             done = subprocess.run(
                 [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
-                 str(params_sup), '--startup-timeout', '12', '--verify-delivery', 'supervisor'],
-                capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+                 str(params_sup), '--startup-timeout', '40', '--verify-delivery', 'supervisor'],
+                capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
                           'consegna riuscita.', done.stdout)

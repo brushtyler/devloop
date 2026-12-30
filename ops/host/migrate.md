@@ -6140,6 +6140,164 @@ percorsi dell'host (#583).
 **Rollback**: dal checkout della versione precedente, `start-role.sh` torna a non distinguere
 l'attesa armata male e ad aspettare il limite dell'avvio; nessun file di sistema dell'host cambia.
 
+## Il collaudo del lettore della quota di agy (#1106, #1198)
+
+`ops/host/agy-usage.py` (#1142) legge la quota di agy dalla schermata `/usage` della sessione
+interattiva, senza prompt al modello, e la registra nello `state_dir` che riceve con
+`--state-dir` ([reference](../../docs/devloop/reference.md#agy-quota-readings)). Il suo formato
+della schermata è quello dei campi dell'ADR 0010: il confronto con la schermata reale si fa qui,
+sull'host, prima che l'operatore accenda `[quota] agy_reader`. Il 2026-12-21 una lettura con una
+versione più recente di agy ha creato una cache (`media_cas`) nella directory della CLI della
+home dell'utente degli agent, che la lista delle voci ammesse non contiene: il controllo prima di
+ogni turno ha rifiutato il turno successivo, prima del lancio del modello. Il controllo resta
+com'è, senza eccezioni per quella cache: il collaudo tiene lo stato di runtime di agy in una home
+temporanea, mai nella home operativa dell'utente degli agent, e registra la lettura in uno
+`state_dir` temporaneo, mai nel `quota-state.json` di devloop.
+
+Il lettore gira come root dal checkout dell'operatore; agy la avvia un involucro, in `<tmp>`, come
+l'utente degli agent, con `HOME` e directory corrente nella home temporanea `<home-tmp>`, e il
+lettore gli passa il suo terminale virtuale. I test di devloop provano lo stesso schema con una
+CLI simulata che scrive la cache durante `/usage`, sia quando la lettura riesce sia quando
+fallisce (`tests/test_ops_agy_usage.py`, `HostTrialTests`). Nessun pin, nessuno script, chiave,
+unità, sudoers o ACL nuovi; l'onboarding della sessione interattiva, le impostazioni sigillate, le
+credenziali della home operativa e il timer della lettura periodica restano il passo sull'host di
+#1106. Nei testi pubblicati si riportano l'esito, il codice di uscita e il motivo, e della
+schermata solo la struttura (le etichette, l'ordine, le parole intorno alle percentuali), senza
+l'account, utenti o percorsi dell'host (#583).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`), per un progetto con un agent agy (`kind = "agy"` nel
+file del progetto o nell'overlay), con il suo file di parametri `<parametri>`; `<progetto>` è
+`PROJECT`, o `_default` senza `PROJECT`; `<STATE_DIR>`, `<AGENT_USER>`, `<AGENT_HOME>`,
+`<AGENT_PATH>` e `<SERVICE_NAME>` sono i valori dei parametri del progetto. Il collaudo ferma il
+servizio, con l'autorizzazione dell'operatore per la fermata:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il collaudo del lettore
+   della quota di agy (#1106)"`, che ferma il servizio: nessun turno cambia la home dell'utente
+   degli agent durante il confronto del passo 6. Se non esce con codice 0, fermarsi;
+
+2. **lo stato di prima**: lo `state_dir` temporaneo, l'elenco della directory di agy nella home
+   operativa, l'impronta del `quota-state.json` di devloop (o `assente`) e il controllo in sola
+   lettura dell'host:
+
+   ```bash
+   install -d -m 700 <tmp> <tmp>/state
+   find <AGENT_HOME>/.gemini -printf '%y %P\n' | sort > <tmp>/home-prima.txt
+   { test -f <STATE_DIR>/quota-state.json && sha256sum <STATE_DIR>/quota-state.json || echo assente; } > <tmp>/quota-prima.txt
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps --read-only
+   ```
+
+   `check-host.sh` deve dare, nel passo delle CLI dell'utente degli agent, `ok: $AGENT_HOME/.gemini/antigravity-cli
+   contiene solo voci della lista`, senza `ERRORE` sulle directory delle CLI. Con una voce
+   fuori dalla lista già prima, si segue [una voce
+   sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli) prima di andare avanti;
+
+3. **la home temporanea e l'involucro di agy**: `sudo -u <AGENT_USER> -- mktemp -d` crea una
+   directory nuova dell'utente degli agent, mode 700, e ne stampa il percorso: è `<home-tmp>`,
+   che deve essere vuota (`ls -A <home-tmp>` non stampa nulla). Poi l'involucro, di root, con
+   cui il lettore avvia agy in quella home:
+
+   ```bash
+   printf '%s\n' '#!/bin/sh' 'cd <home-tmp> || exit 1' \
+       'exec sudo -n -u <AGENT_USER> -- env HOME=<home-tmp> USER=<AGENT_USER> LOGNAME=<AGENT_USER> PATH=<AGENT_PATH> TERM="$TERM" COLUMNS="$COLUMNS" LINES="$LINES" <AGENT_HOME>/.local/bin/agy "$@"' \
+       > <tmp>/agy
+   chmod 700 <tmp>/agy
+   <tmp>/agy --version
+   ```
+
+   `<tmp>/agy --version` deve stampare la versione di agy e uscire con 0;
+
+4. **la schermata reale**, nella home temporanea: `<tmp>/agy`, in un terminale di root, apre la
+   sessione interattiva. Se agy chiede l'accesso o un passo di primo avvio (l'onboarding di
+   #1106), l'agent dell'host si ferma e lo chiede all'operatore, che lo fa lui in questa sessione:
+   l'accesso resta nella home temporanea e se ne va con il ripristino. Con l'input vuoto si scrive
+   `/usage`, Invio, e si confronta la schermata con quella attesa della
+   [reference](../../docs/devloop/reference.md#agy-quota-readings): deve avere una riga di titolo
+   `Gemini` e una `Claude and GPT` (o `Claude & GPT`, `Claude e GPT`) e, sotto ciascuna, una
+   riga per il limite settimanale (`Weekly` o `7-day`) e una per quello di 5 ore (`5-hour`),
+   ciascuna con la percentuale rimasta (`72% remaining` o `left`) e il tempo alla ricarica
+   (`Resets in 3d 4h`), in quest'ordine sulla stessa riga. Si annotano le percentuali e i tempi
+   per il passo 5, e si esce da agy senza mandare altro testo. Esito: la schermata uguale a quella
+   attesa, o diversa, e allora il passo 5 deve uscire con 1 e la differenza va in un'issue con la
+   sola struttura;
+
+5. **la lettura**, nello `state_dir` temporaneo:
+
+   ```bash
+   cd <tmp>
+   python3 -I <checkout>/ops/host/agy-usage.py --state-dir <tmp>/state --agy <tmp>/agy
+   echo "exit $?"
+   python3 -I -m json.tool <tmp>/state/quota-state.json
+   ```
+
+   Gli esiti, con il codice di uscita dello script:
+
+   - **esce con 0**: ha registrato i due gruppi, e stampa `agy-gemini: lettura delle <ora>
+     registrata` e `agy-claude-gpt: lettura delle <ora> registrata`. `json.tool` deve mostrare
+     in `groups` solo `agy-gemini` e `agy-claude-gpt`, ciascuno con `read_at` e le finestre
+     `seven_day` e `five_hour`, ognuna con i soli `used_percent`, 100 meno la percentuale
+     rimasta del passo 4, e `resets_at`, `read_at` più il tempo alla ricarica (UTC). Una
+     percentuale o una ricarica che non coincide è una schermata letta male: non si accende
+     `agy_reader`, e si apre un'issue con la sola struttura;
+   - **esce con 1**: non ha registrato nulla. Stampa su stderr `agy-usage: <motivo>: nessuna
+     lettura registrata`, senza il testo dello schermo, e `json.tool` non trova il file. Con
+     `non è un limite riconosciuto`, `manca il gruppo …` o `manca il limite …`, la schermata reale
+     non è quella attesa: un'issue con la sola struttura del passo 4. Con `l'input di agy non si
+     riconosce`, `non ha limiti riconosciuti`, `non è vuoto` o `non mostra solo /usage`, agy
+     mostrava un'altra schermata (un accesso, un primo avvio, un input diverso): si torna al
+     passo 4. Con `la CLI di agy non si trova`, `tempo massimo superato` o `agy è uscita prima
+     della lettura`, si controlla l'involucro (`<tmp>/agy --version`) e si ripete una volta,
+     poi lo si dice all'operatore;
+   - **esce con 2**: un argomento sbagliato (`--state-dir` che non è una directory, un
+     `--timeout` o un `--settle` non sopra 0): si corregge il comando;
+
+6. **la home operativa dopo la lettura**, qualunque sia l'esito del passo 5:
+
+   ```bash
+   find <AGENT_HOME>/.gemini -printf '%y %P\n' | sort | diff <tmp>/home-prima.txt -
+   { test -f <STATE_DIR>/quota-state.json && sha256sum <STATE_DIR>/quota-state.json || echo assente; } | diff <tmp>/quota-prima.txt -
+   ls -A <home-tmp>/.gemini/antigravity-cli
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps --read-only
+   ```
+
+   I due `diff` devono uscire con 0, senza righe: la home operativa e il `quota-state.json` di
+   devloop non sono cambiati. `check-host.sh` deve dare la stessa riga `ok` del passo 2: il turno
+   successivo è ammesso. `ls -A` mostra ciò che agy ha scritto nella home temporanea (per esempio
+   `media_cas`): se ne annotano i soli nomi, per #1106. Una riga nuova nel primo `diff` vuol dire
+   che agy non tiene il suo stato nella `HOME` che riceve: ci si ferma, la voce si tratta come
+   [una voce sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e lo si dice
+   all'operatore; non si accende `agy_reader`;
+
+7. **il ripristino e la fine della manutenzione**:
+
+   ```bash
+   sudo -u <AGENT_USER> -- rm -rf <home-tmp>
+   rm -rf <tmp>
+   devloop --project <progetto> maintenance end
+   ```
+
+   La home temporanea, con l'accesso del passo 4 e la cache di agy, e lo `state_dir` temporaneo
+   non ci sono più (`ls -d <home-tmp> <tmp>` non li trova), e il loop è partito
+   (`systemctl is-active <SERVICE_NAME>` stampa `active`, le ultime righe di `run.log` non hanno
+   un rifiuto dell'avvio);
+
+8. **l'accensione di `agy_reader`, dell'operatore**, per ultima: solo l'operatore la decide e la
+   fa, e solo dopo un passo 5 uscito con 0 con i valori del passo 4, un passo 6 senza
+   differenze e la lettura periodica di #1106 in funzione nello `state_dir` del progetto. Con
+   la chiave accesa senza letture, i turni di agy aspettano una lettura del loro gruppo e, dopo
+   `max_age_hours`, devloop dà `quota_stale`. L'agent dell'host non la accende. In una
+   manutenzione, come ai passi 1 e 7, l'operatore scrive nell'overlay (`<STATE_DIR>/config.local.toml`)
+   o nel file del progetto `[quota]` con `agy_reader = true`. Esito: il loop riparte con la
+   chiave, e dopo il primo turno di agy nessun `quota_stale` del suo gruppo entro
+   `max_age_hours`.
+
+**Rollback**: il collaudo non cambia nessun file dell'host; un collaudo interrotto lascia
+`<home-tmp>` e `<tmp>`, che si tolgono come al passo 7. L'accensione si annulla togliendo
+`agy_reader` dalla tabella `[quota]`, in una manutenzione: devloop torna a non usare le letture
+di agy.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

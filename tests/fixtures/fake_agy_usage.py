@@ -10,6 +10,12 @@ percentage left and the time to the reset. Anything else sent with Enter is a pr
 model: it writes ``PROMPT`` in its log. Every byte it receives goes to the log too, so the tests
 see exactly what the reader typed. It stays until it is stopped.
 
+At ``/usage``, in every mode and before it draws anything, it writes a cache in the directory of
+its CLI under its ``HOME``, as a newer agy did on the host on 2026-12-21 (#1106, #1198):
+``$HOME/.gemini/antigravity-cli/media_cas/<name>``, an entry that the list of the entries of the
+CLIs (``CLI_ALLOWED`` of ``devloop/agentuser.py``) does not admit. The tests start it with a
+``HOME`` of their own, never the one of who runs them.
+
 Usage: ``fake_agy_usage.py MODE LOG``. The modes: ``valid``; ``used`` (the percentages used,
 not left: a screen not recognised); ``negative`` (a percentage left below 0); ``no-group`` (no
 "Claude and GPT"); ``no-window`` (no five-hour limit of "Gemini"); ``slow`` (a spinner that
@@ -36,6 +42,7 @@ DRAFT = b'Explain this code '
 FRAME_DRAFT = b'|||'
 LINES_DRAFT = b'\nExplain this code'
 INPUT = 9  # the top row of the input box
+MEDIA_CAS = 'media_cas'  # the cache of a newer agy (#1198)
 GEMINI = ['Gemini',
           '  Models: Neon, Carbon, Hydrogen, Orchestrator',
           '  Weekly limit    \x1b[32m72%\x1b[0m remaining   Resets in 3d 4h',
@@ -77,7 +84,16 @@ def prompt(text):
         boxed(INPUT, rows)
 
 
+def cache():
+    """The cache a newer agy writes during ``/usage`` in the directory of its CLI (#1198)."""
+    path = os.path.join(os.environ['HOME'], '.gemini', 'antigravity-cli', MEDIA_CAS)
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, 'a3f1c2'), 'wb') as fh:
+        fh.write(b'\x89PNG cached media\n')
+
+
 def usage():
+    cache()
     at(12, '\x1b[2mLoading usage…\x1b[0m')
     time.sleep(0.1)
     if MODE == 'slow':

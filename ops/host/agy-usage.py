@@ -38,7 +38,10 @@ per un argomento sbagliato.
 devloop usa queste letture solo con ``[quota] agy_reader = true``, spenta per default, che
 l'operatore accende dopo il passo sull'host di #1106 (l'onboarding della sessione interattiva,
 il timer): il formato della schermata qui sotto è quello dei campi dell'ADR, e il confronto con
-la schermata reale segue quel passo.
+la schermata reale è il collaudo di ``ops/host/migrate.md``, «Il collaudo del lettore della quota
+di agy (#1106, #1198)», con uno ``state_dir`` temporaneo e agy in una ``HOME`` temporanea: lo
+script avvia ``--agy`` con il proprio ambiente, e ciò che agy scrive durante ``/usage`` resta
+nella ``HOME`` che riceve.
 """
 import argparse
 import codecs
