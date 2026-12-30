@@ -299,7 +299,7 @@ class WatchdogMailboxTests(OpsTestCase):
                 'DEVLOOP_WATCHDOG_MODE=fallback', 'bash', f'{copy}/host/role-watchdog.sh',
                 '--params', f'{copy}/params.env'])
             self.assertEqual(self.messages('alpha', 'to-operator'), [f'{text}\n'])
-        self.assertEqual((state / 'operator-box').read_text(), f'{since}\n')
+        self.assertEqual((state / 'operator-box').read_text(), f'{since} ripiego\n')
         name = next(p for p in (self.projects['alpha'][0] / 'to-operator').iterdir()
                     if p.is_file())
         self.assertRegex(name.name, r'^\d{8}T\d{6}Z-watchdog-[A-Za-z0-9]{6}\.txt$')
@@ -360,7 +360,7 @@ class WatchdogMailboxTests(OpsTestCase):
                         self.assertIn('scrittura diretta di ripiego', done.stdout)
                         self.assertEqual(self.messages(name, 'to-operator'), [f'{text}\n'])
                     self.assertEqual((self.projects[name][1] / 'operator-box').read_text(),
-                                     f'{since}\n')
+                                     f'{since} ripiego\n')
 
     def test_with_telegram_the_notice_is_as_before(self):
         # With Telegram (or before the stream says the backend) the watchdog writes the notice
