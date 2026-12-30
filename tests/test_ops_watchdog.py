@@ -99,11 +99,12 @@ class RoleWatchdogTests(OpsTestCase):
         since, text = path.read_text().rstrip('\n').split(' ', 1)
         return int(since), text
 
-    def alarm(self, name, notify=True, delivered=True):
+    def alarm(self, name, notify=True, delivered=True, interval=None):
         """devloop-role-watchdog-notify@<name>.service (#744): the devloop command of the host,
         as root, with ``watchdog alarm`` on the state of the watchdog of ``name``, and the overlay
         of the project with ``[notify]`` when ``notify`` (``True`` or ``'telegram'``, or
-        ``'mailbox'``, #1050, or ``'broken'``, a TOML that does not parse). Its fakes come first in its PATH: ``id -u`` says root, ``stat``
+        ``'mailbox'``, #1050, or ``'broken'``, a TOML that does not parse), with its
+        ``interval`` when given (#1171). Its fakes come first in its PATH: ``id -u`` says root, ``stat``
         shows the directory of the projects as root's, ``sudo`` records its arguments, runs
         nothing and exits with 0, or with 1 when not ``delivered``; ``runuser`` records its
         arguments and runs the command as the user of the tests (the watchdog), with the fakes of
@@ -168,6 +169,8 @@ exec {shlex.quote(STAT)} "$@"''',
                        'token_file = "/nonexistent/notify-token"\n')
         else:
             overlay = 'language = "it"\n'
+        if interval is not None:
+            overlay += f'interval = {interval}\n'
         (self.tmp / f'state-{name}/config.local.toml').write_text(overlay)
         command = self.tmp / 'devloop-alarm'
         command.write_text(render('host/devloop-command', {'DEVLOOP_PROJECTS_DIR': str(projects)}))

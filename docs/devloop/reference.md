@@ -521,7 +521,12 @@ recognized and kept once; never part of the identity either. No name of a line e
 (`watchdog alarm`) sends it with `--require-channel`; when that does not deliver, or the overlay
 has no `[notify]` any more, it runs `role-watchdog.sh` of the copy `WATCHDOG_OPS_DIR` as the
 watchdog, with `DEVLOOP_WATCHDOG_MODE=fallback`, which writes the notice in `to-operator/` once
-(the file `operator-box` of the state of the watchdog).
+(the file `operator-box` of the state of the watchdog). At the switch of the overlay to `mailbox`,
+before `devloop run` writes it in the stream (#1171), the watchdog still writes its notice itself
+and marks it in `operator-box` as written by the check (`<since> controllo`; the fallback writes
+`<since> ripiego`): `watchdog alarm`, which reads the overlay, then does not run `devloop notify`
+within the `interval` of `[notify]` from that `<since>`, so the notice is in `to-operator/` once;
+after it, `devloop notify` repeats it with the same key, as always.
 
 `devloop status` shows the channel and `operator_mentions` (`notify: …`, `operator mentions:
 …`).

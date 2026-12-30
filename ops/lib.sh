@@ -2863,14 +2863,52 @@ ops_delivery_ok() {
 }
 
 # ops_delivery_failed ROLE: l'ultimo fallimento della consegna della sveglia di ROLE (#1101), da
-# COORDINATION_DIR/heartbeat/ROLE.delivery-failed ("<ora> <motivo>"): stampa "<ora> <motivo>";
-# nulla, e 1, se non c'è o non è valido.
+# COORDINATION_DIR/heartbeat/ROLE.delivery-failed ("<ora> <motivo>[ avvio=<avvio>]", l'avvio dal
+# #1171, ops_delivery_start): stampa "<ora> <motivo>", senza l'avvio; nulla, e 1, se non c'è o non
+# è valido.
 ops_delivery_failed() {
     local at='' why=''
     [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" ] || return 1
     read -r at why <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivery-failed" 2>/dev/null || return 1
-    [[ $at =~ ^[0-9]{1,12}$ ]] && [ -n "$why" ] || return 1
+    [[ $why =~ ^(.*[^\ ])\ +avvio=[A-Za-z0-9._-]+$ ]] && why=${BASH_REMATCH[1]}
+    [[ $at =~ ^[0-9]{1,12}$ ]] && [ -n "$why" ] && [[ $why != avvio=* ]] || return 1
     printf '%s %s\n' "$at" "$why"
+}
+
+# ops_delivery_start ROLE KIND: l'avvio (START_ID di start-role.sh, #1121) con cui role-wait.sh ha
+# registrato la consegna KIND della sveglia di ROLE (#1171), "delivered" o "delivery-failed", dal
+# campo "avvio=<avvio>" in fondo alla riga di COORDINATION_DIR/heartbeat/ROLE.KIND: stampa
+# l'avvio, "-" se il registro non lo ha (scritto prima di #1171, o da un'attesa senza un avvio
+# noto); nulla, e 1, senza il registro.
+ops_delivery_start() {
+    local file=$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.$2 line=''
+    [ -f "$file" ] || return 1
+    { IFS= read -r line || [ -n "$line" ]; } <"$file" 2>/dev/null || return 1
+    if [[ $line =~ \ avvio=([A-Za-z0-9._-]+)\ *$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+    else
+        printf -- '-\n'
+    fi
+}
+
+# ops_delivery_current ROLE AT START: la consegna della sveglia di ROLE registrata alle AT con
+# l'avvio START (ops_delivery_start) è dell'avvio attuale del ruolo (#1171), quello dell'ultimo
+# battito o stato di riposo (ops_beat_session); torna 1 se è di un avvio precedente. Con i due
+# avvii noti decide l'identità: un avvio diverso è una sessione precedente, anche se il suo
+# registro è più recente (l'attesa staccata della sessione chiusa che registra il suo fallimento
+# dopo l'avvio della nuova). Con un avvio non noto ("-": un registro di prima di #1171) decide
+# l'ora: role-wait.sh toglie le consegne prima di scrivere il battito, e una consegna più vecchia
+# dell'ultimo battito o riposo è di un'attesa a cui il ruolo ha già risposto. Senza il registro
+# della sessione, dell'avvio attuale, come prima.
+ops_delivery_current() {
+    local line='' m_at='' m_sess='' m_start=''
+    line=$(ops_beat_session "$1") || return 0
+    read -r m_at m_sess m_start <<<"$line"
+    if [ "$3" != - ] && [ "$m_start" != - ]; then
+        [ "$3" = "$m_start" ]
+        return
+    fi
+    [ "$2" -ge "$m_at" ]
 }
 
 # ops_beat_session ROLE: l'identità della sessione che ha scritto l'ultimo battito o stato di
