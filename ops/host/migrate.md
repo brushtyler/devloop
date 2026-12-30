@@ -6171,6 +6171,82 @@ watchdog di prima legge i registri nuovi (l'ora è il primo campo; nel motivo di
 fallita compare anche `avvio=<avvio>`) e torna a segnalare le consegne di ogni avvio; `operator-box`
 con il secondo campo non è più riconosciuto dal ripiego, che riscrive l'avviso in corso una volta.
 
+## L'attesa stdout del supervisore Codex all'avvio (#1170)
+
+Nel collaudo su `v0.10.0` di un progetto con il supervisore Codex, la sessione nuova ha scritto il
+primo battito e ha preso in carico messaggi, ma ha armato il risveglio senza `--deliver tmux` e
+senza `--start-id`: `heartbeat/supervisor.wait` aveva il modo `wait` (la consegna `stdout`) e
+`heartbeat/supervisor.session` l'identificativo `-`, mentre l'ambiente tmux della sessione aveva
+quello dato da `start-role.sh`. `start-role.sh --verify-delivery` ha atteso fino al limite
+dell'avvio (`--startup-timeout`, 300 secondi per default) e ha concluso che mancava il primo battito
+attribuibile alla sessione nuova, come per un supervisore che non scrive battiti. Il riarmo esplicito
+con `--deliver tmux` e l'identificativo reale ha dato un'attesa `tmux`, e il messaggio della casella
+è stato consegnato dopo il turno e archiviato: il trasporto funziona, è l'aggancio all'avvio che
+sbaglia.
+
+Con #1170 `ops/host/start-role.sh` riconosce il caso appena lo vede: un marker nuovo di
+`heartbeat/supervisor.session`, scritto dopo l'avvio con la sessione attesa, ma con l'identificativo
+dell'avvio `-`, o, con Codex, un `heartbeat/supervisor.wait` nuovo con il modo `wait` (l'attesa
+stdout, che a Codex non consegna le sveglie dopo il turno). Lo segnala subito nel suo log, su
+stderr, con un `ATTENZIONE` che dice il motivo (`identificativo dell'avvio mancante ('-')`,
+`attesa in modalità stdout invece che tmux`, o entrambi) e il **riarmo esatto**:
+
+```text
+Riarmo: nella sessione (sudo -u <utente> -H tmux attach -t <sessione>), chiudere l'attesa armata male e lanciare bash <SUPERVISOR_OPS_DIR>/host/role-wait.sh --role supervisor --deliver tmux --start-id <ID> (ops/host/migrate.md, «L'attesa stdout del supervisore Codex all'avvio (#1170)»).
+```
+
+dove `<ID>` è l'identificativo di questo avvio, lo stesso del primo messaggio della sessione e del
+suo ambiente tmux (con Claude Code il riarmo è lo stesso, senza `--deliver tmux`). L'attesa
+dell'avvio continua: un riarmo corretto entro il limite la fa passare, e con `--verify-delivery` il
+collaudo resta quello di [#1121](#propagazione-dellid-di-avvio-e-conferma-del-risveglio-codex-1121):
+attesa `tmux`, identificativo reale, consegna della sonda dopo il turno, archiviazione e riarmo.
+Senza riarmo, al limite il verdetto nomina l'attesa armata male, con lo stesso riarmo, distinto da
+quello del supervisore che non ha scritto alcun battito (`non ha scritto il primo battito`) e da
+quello di un battito di un'altra sessione o di un avvio precedente (`rilevato solo un battito senza
+identificativo della nuova sessione o di un avvio precedente`). Un'attesa stdout di Codex con
+l'identificativo giusto fa partire il ruolo, e senza `--verify-delivery` l'avvio riesce come prima,
+ma con l'`ATTENZIONE` e il riarmo nel log.
+
+Chiudere l'attesa armata male, prima del riarmo, serve perché tiene il lock
+`heartbeat/supervisor.lock`, e un'attesa nuova con il lock già tenuto si ferma: nella sessione si
+interrompe il comando di attesa in corso (o lo si lascia finire), poi si lancia il riarmo stampato.
+Il testo segnala e basta: non cambia la sessione, le deleghe né il perimetro del ruolo. L'aggancio
+automatico dell'attesa all'avvio resta a un incremento a parte. La parte dell'host che cambia è
+`host/start-role.sh` eseguito dal checkout dell'operatore (`role start`, `role restart`, `role
+boot`, `resume`): nessuna copia di root, unità systemd, utente, sudoers, ACL, parametro o chiave
+nuova dell'overlay o del file del progetto.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1170), per il progetto pilota con il
+supervisore Codex (`[roles.supervisor]` con `kind = "codex"`), con il suo file di parametri
+`<parametri>`; `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **il collaudo di avvio**, come al passo 6 della sezione di #1121, conservando `--sandbox
+   workspace-write --ask-for-approval on-request`:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Collaudo attesa stdout Codex (#1170)"
+   rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor
+   devloop --project <progetto> measure close role-stop:supervisor
+   ```
+
+2. **l'esito**: il comando esce con 0 e stampa `Sessione avviata: sessione <sessione> aperta,
+   attesa viva, consegna riuscita.`, con le verifiche di #1121 (`heartbeat/supervisor.session` con
+   `<sessione>` e un identificativo non `-`, `delivery-ok` con `tmux probe=<nome-sonda>`, la sonda
+   archiviata, il lock tenuto). Se stampa l'`ATTENZIONE` dell'attesa armata male, entrare nella
+   sessione e dare al supervisore il riarmo stampato, entro il limite dell'avvio: il comando deve
+   poi uscire con 0 come sopra. Se esce con 1, lasciare aperta la sessione per la diagnosi e
+   riportare all'operatore l'esito, il motivo e le righe del pannello.
+
+Nei testi pubblicati si riportano l'esito e il motivo, senza utenti, identificativi, sessioni o
+percorsi dell'host (#583).
+
+**Rollback**: dal checkout della versione precedente, `start-role.sh` torna a non distinguere
+l'attesa armata male e ad aspettare il limite dell'avvio; nessun file di sistema dell'host cambia.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
