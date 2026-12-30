@@ -1066,18 +1066,30 @@ class MergeLanguageTests(unittest.TestCase):
             def close_issue(self, number):
                 pass
 
+        class SlowRunner(FakeRunner):
+            """A turn that takes longer, as one of a loaded parallel runner (#1193)."""
+
+            def run(self, *args, **kwargs):
+                time.sleep(0.02)
+                return super().run(*args, **kwargs)
+
         # One fixed clock for the three languages (#699): the receipt carries the times of its
         # records and a hash that covers them, so a second passing between two languages would
-        # make the records differ with the same content.
+        # make the records differ with the same content. The monotonic clock of the ledger too
+        # (#1193): it gives the duration of each turn, which the receipt sums, so a turn slower
+        # in one language, here on purpose, would make the records differ as well.
         now = time.time()
         records = {}
         for language in ('Italian', 'English', 'French'):
             with self.subTest(language=language):
                 gh = OpenIssueGH()
                 gh.labels[100] = {'agent:review'}
+                runner = (SlowRunner if language == 'English' else FakeRunner)(
+                    *[raw_review()] * 3)
                 d = Dispatcher(dataclasses.replace(STRICT, language=language), gh, FakeWS(),
-                               FakeRunner(*[raw_review()] * 3), log=lambda m: None,
-                               ledger=Ledger(gh, clock=lambda: now), clock=lambda: now)
+                               runner, log=lambda m: None,
+                               ledger=Ledger(gh, clock=lambda: now, monotonic=lambda: 0.0),
+                               clock=lambda: now)
                 d.tick()
                 self.assertEqual([a.kind for a in d.tick()], ['merge'])
                 expected = titles.get(language, titles['English'])
