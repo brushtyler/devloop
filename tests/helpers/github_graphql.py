@@ -42,6 +42,11 @@ def graphql_answer(argv, issues=(), prs=(), view=None):
     if 'issueOrPullRequest(' in query:
         node = graphql_node(view) if view is not None else None
         if node is not None:
+            # Its state under the alias of its kind (``github._ISSUE_STATES``): a PR's when
+            # merged, an issue's otherwise.
+            if 'state' in node:
+                alias = 'prState' if node['state'] == 'MERGED' else 'issueState'
+                node[alias] = node.pop('state')
             # A comment's author is a bare login there as here.
             node['comments'] = {'pageInfo': {'hasNextPage': False, 'endCursor': None},
                                 'nodes': list(view.get('comments') or ())}

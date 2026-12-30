@@ -95,7 +95,8 @@ class JobLogAdapterTests(unittest.TestCase):
             return answers.pop(0)
         gh = GitHub('o/r', run=fake_run)
         self.assertEqual(gh.job_log(8), SUITE_LOG)
-        self.assertEqual(calls[0], ['gh', 'run', 'view', '--job', '8', '-R', 'o/r', '--log'])
+        # #1159: the REST log, with `gh api`, whose answers carry the wait of a limit.
+        self.assertEqual(calls[0], ['gh', 'api', 'repos/o/r/actions/jobs/8/logs'])
         self.assertIsNone(gh.job_log(8))
 
 

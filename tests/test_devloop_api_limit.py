@@ -316,6 +316,82 @@ class ClientTests(Case):
         self.assertEqual(len(self.calls), 2)
         self.assertIn('calls resumed', self.logged[-1])
 
+    def test_the_retry_after_of_a_log_of_actions_is_waited(self):
+        """R3-3: `gh run view --log` and `--log-failed` cannot print the headers of their
+        answers (gh 2.46 has no ``--include`` there): ``job_log`` and ``failed_log`` read with
+        `gh api --include`, the job and its REST log. A secondary limit with ``Retry-After:
+        900`` on either holds every call for 900 s, not for the 60 of devloop."""
+        job = json.dumps({'id': 9, 'name': 'tests', 'status': 'completed',
+                          'conclusion': 'failure', 'steps': [
+                              {'name': 'Run tests', 'number': 1, 'conclusion': 'failure'}]})
+        log = '##[group]Run tests\nFAILED (failures=1)\n##[error]exit 1\n'
+        for read in ('job_log', 'failed_log'):
+            with self.subTest(read=read):
+                self.setUp()
+                self.calls, self.logged = [], []
+                state = {'limited': True}
+
+                def answer(argv):
+                    if state['limited']:
+                        return 1, included('403 Forbidden', [('Retry-After', '900')]), SECONDARY
+                    body = job if argv[2] == 'repos/o/r/actions/jobs/9' else log
+                    return 0, included('200 OK', [('X-Ratelimit-Remaining', '3999')]) + body, ''
+                gh = self.client(answer)
+                call = ((lambda: gh.job_log(9)) if read == 'job_log'
+                        else (lambda: gh.failed_log(1, job_id=9)))
+                if read == 'job_log':
+                    self.assertIsNone(call())  # a log that cannot be read, as before
+                else:
+                    with self.assertRaises(GitHubError):
+                        call()
+                self.assertEqual(self.calls[0][1], 'api')
+                self.assertEqual(self.calls[0][-1], '--include')
+                hold = self.limits.held('dl-dispatcher')
+                self.assertEqual((hold.until, hold.declared), (T0 + 900, True))
+                for elapsed in (60, 61, 899):
+                    self.wall.t = T0 + elapsed
+                    self.assertIsNone(gh.job_log(9))
+                    with self.assertRaises(GitHubError):
+                        gh.failed_log(1, job_id=9)
+                    with self.assertRaises(GitHubRateLimited):
+                        gh.open_prs()
+                self.assertEqual(len(self.calls), 1)
+                self.wall.t = T0 + 900
+                state['limited'] = False
+                result = call()
+                if read == 'job_log':
+                    self.assertEqual(result, log)
+                else:
+                    self.assertEqual(result.splitlines()[-1], 'tests\tRun tests\t##[error]exit 1')
+                self.assertIn('calls resumed', self.logged[-1])
+
+    def test_the_failed_log_keeps_the_failed_steps_of_the_failed_jobs(self):
+        """``failed_log`` of a whole run (#1159): the jobs of its latest attempt, the REST log
+        only of those that failed, each line after its job and step as `gh run view
+        --log-failed` printed it, the last ``max_lines``."""
+        jobs = [{'id': 8, 'name': 'lint', 'status': 'completed', 'conclusion': 'success',
+                 'steps': []},
+                {'id': 9, 'name': 'tests', 'status': 'completed', 'conclusion': 'failure',
+                 'steps': [{'name': 'Set up', 'number': 1, 'conclusion': 'success'},
+                           {'name': 'Run tests', 'number': 2, 'conclusion': 'failure'}]}]
+        log = ('##[group]Set up\nready\n##[endgroup]\n##[group]Run tests\nFAILED\n'
+               '##[error]exit 1\n')
+
+        def answer(argv):
+            if argv[1:4] == ['api', '--paginate', 'repos/o/r/actions/runs/1/jobs?per_page=100']:
+                return 0, ''.join(json.dumps(j) + '\n' for j in jobs), ''
+            if argv[1:3] == ['api', 'repos/o/r/actions/jobs/9/logs']:
+                return 0, log, ''
+            raise AssertionError(argv)
+        gh = self.client(answer)
+        self.assertEqual(gh.failed_log(1).splitlines(),
+                         ['tests\tRun tests\t##[group]Run tests', 'tests\tRun tests\tFAILED',
+                          'tests\tRun tests\t##[error]exit 1'])
+        self.assertEqual(gh.failed_log(1, max_lines=1), 'tests\tRun tests\t##[error]exit 1')
+        # The log of the job that succeeded is never read.
+        self.assertNotIn(['gh', 'api', 'repos/o/r/actions/jobs/8/logs', '--include'],
+                         self.calls)
+
     def test_a_read_repeated_after_a_transient_error_asks_the_wait_again(self):
         """A wait opened by another client while this one pauses after a 503 stops the
         repetition: it is not sent."""

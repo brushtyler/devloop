@@ -101,12 +101,17 @@ def _issue_list_query(label=False):
             f'{_PAGE} nodes{{number title {_AUTHOR} {_LABELS}}}}}}}}}')
 
 
-# An issue or a PR, as `gh issue view` reads either, with its comments one page at a time.
+# An issue or a PR, as `gh issue view` reads either, with its comments one page at a time. Its
+# ``state`` under an alias of its own for each kind: ``IssueState`` and ``PullRequestState`` are
+# two types, which GraphQL does not merge under one name, even in fragments that exclude each
+# other; ``issue`` gives it back as ``state``.
+_ISSUE_STATES = (('Issue', 'issueState'), ('PullRequest', 'prState'))
 _COMMENTS = f'comments(first:100,after:$after){{{_PAGE} nodes{{{_ISSUE_COMMENT}}}}}'
 _ISSUE_VIEW = ('query($owner:String!,$name:String!,$number:Int!,$after:String){'
                'repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){'
-               + ''.join(f'... on {kind}{{number title body state {_LABELS} {_COMMENTS}}} '
-                         for kind in ('Issue', 'PullRequest')) + '}}}')
+               + ''.join(f'... on {kind}{{number title body {alias}:state {_LABELS} '
+                         f'{_COMMENTS}}} '
+                         for kind, alias in _ISSUE_STATES) + '}}}')
 
 
 def _pr_view_query(fields):
@@ -203,6 +208,9 @@ _HEADER_BLOCK = (r'HTTP/\d+(?:\.\d+)? \d{3}[^\r\n]*\r?\n'
 _HEADERS_AT = re.compile(_HEADER_BLOCK)
 _PAGE_HEADERS = re.compile(r'(?m)^' + _HEADER_BLOCK)
 _HEADERS_AT_BYTES = re.compile(_HEADER_BLOCK.encode())
+# The fields of a GitHub Actions job that ``CI.failed_log`` reads to keep its failed steps
+# (#1159, ``localtests.failed_step_slices``).
+_LOG_JOB = '{id, name, status, conclusion, steps}'
 # The porcelain commands of `gh` that only read (#1081): any other one may write.
 _PORCELAIN_READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'list'), ('pr', 'view'),
                     ('label', 'list'), ('run', 'view')}
@@ -633,8 +641,9 @@ class GitHub:
         """One run of the `gh` of ``_gh``, its result whatever its exit code. With ``limit``
         (#1159) a `gh api` runs with ``--include``: its stdout loses the headers of the
         answers (``split_headers``), and ``headers`` holds those of the last one, where GitHub
-        declares the wait of a limit. Every read and write of the client is a `gh api`, but
-        for the logs of `gh run view`, which cannot print them ('')."""
+        declares the wait of a limit. Every read and write of the client is a `gh api`, the
+        logs of GitHub Actions included (``failed_log``, ``job_log``): any other `gh` cannot
+        print them ('')."""
         kwargs = {}
         self._time_left(args)  # no token is minted once the time is spent
         if self._token is not None:
@@ -779,6 +788,10 @@ class GitHub:
             after = info.get('endCursor')
             if info.get('hasNextPage') is not True or not after:
                 break
+        issue = dict(issue)
+        for _, alias in _ISSUE_STATES:  # the fragment of its kind holds it
+            if alias in issue:
+                issue['state'] = issue.pop(alias)
         return dict(_porcelain(issue), comments=comments)
 
     def open_issues(self, limit=300):
@@ -1221,20 +1234,48 @@ class GitHub:
     def failed_log(self, run_id, max_lines=80, job_id=None):
         """The last ``max_lines`` of the failed steps of run ``run_id`` (all of them with None),
         or only of its job ``job_id`` when given (#200). When `gh` cannot read the log it raises
-        ``LogUnreadable``, with its stderr (#545)."""
-        target = ('--job', str(int(job_id))) if job_id is not None else (str(run_id),)
-        done = self._gh('run', 'view', *target, '-R', self.repo, '--log-failed', check=False)
-        if done.returncode != 0:
-            raise _log_unreadable(f'gh run view {" ".join(target)}', done)
-        lines = done.stdout.splitlines()
+        ``LogUnreadable``, with its stderr (#545).
+
+        Each line as `gh run view --log-failed` printed it, after the name of its job and of
+        its step, with a tab. Read with `gh api` (#1159), whose answers carry the wait of a
+        limit of the GitHub API: the failed jobs (the job, or the jobs of the latest attempt of
+        the run), then the REST log of each (``job_rest_log``), of which ``failed_step_slices``
+        keeps the failed steps."""
+        from .localtests import failed_step_slices  # localtests imports this module
+        if job_id is not None:
+            endpoint = f'repos/{self.repo}/actions/jobs/{int(job_id)}'
+            jobs = [json.loads(self._log_read(endpoint, _LOG_JOB) or 'null')]
+        else:
+            endpoint = f'repos/{self.repo}/actions/runs/{int(run_id)}/jobs?per_page=100'
+            jobs = [json.loads(line) for line in self._log_read(
+                endpoint, f'.jobs[] | {_LOG_JOB}', paginate=True).splitlines() if line.strip()]
+        lines = []
+        for job in jobs:
+            if (not isinstance(job, dict) or job.get('status') != 'completed'
+                    or job.get('conclusion') not in FAILED_CONCLUSIONS):
+                continue
+            name = job.get('name') or ''
+            lines.extend(f'{name}\t{step}\t{line}'
+                         for step, line in failed_step_slices(self.job_rest_log(job['id']), job))
         return '\n'.join(lines if max_lines is None else lines[-max_lines:])
+
+    def _log_read(self, endpoint, jq, paginate=False):
+        """The stdout of the `gh api` GET of ``endpoint`` with the filter ``jq``, for a log of
+        GitHub Actions; ``LogUnreadable`` with its stderr when `gh` cannot read it (#545)."""
+        done = self._gh('api', *(('--paginate',) if paginate else ()), endpoint, '--jq', jq,
+                        check=False)
+        if done.returncode != 0:
+            raise _log_unreadable(f'gh api {endpoint}', done)
+        return done.stdout
 
     def job_log(self, job_id):
         """The whole log of GitHub Actions job ``job_id`` (#300), or None when `gh` cannot read
-        it (expired, deleted, not yet available)."""
-        done = self._gh('run', 'view', '--job', str(int(job_id)), '-R', self.repo, '--log',
-                        check=False)
-        return done.stdout if done.returncode == 0 else None
+        it (expired, deleted, not yet available). The REST log (``job_rest_log``), read with
+        `gh api` (#1159), whose answers carry the wait of a limit of the GitHub API."""
+        try:
+            return self.job_rest_log(job_id)
+        except LogUnreadable:
+            return None
 
     def job_rest_log(self, job_id):
         """The plain-text log of GitHub Actions job ``job_id`` from the REST endpoint
@@ -1469,9 +1510,11 @@ class GitHub:
                  *fields)
 
     def repo_labels(self):
-        """The names of the repository's labels, read with REST page by page (#1159)."""
-        return self._json_lines('api', '--paginate', f'repos/{self.repo}/labels?per_page=100',
-                                '--jq', '.[].name')
+        """The names of the repository's labels, read with REST page by page (#1159). Each as
+        an object: `gh --jq` prints a bare string without its quotes, not as JSON."""
+        labels = self._json_lines('api', '--paginate', f'repos/{self.repo}/labels?per_page=100',
+                                  '--jq', '.[] | {name}')
+        return [label.get('name') for label in labels]
 
     def rename_label(self, name, new_name, color, description):
         """Rename label ``name`` to ``new_name`` (#248): an edit, not a new label, so that the

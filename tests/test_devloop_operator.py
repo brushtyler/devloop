@@ -136,7 +136,10 @@ class SetupTests(unittest.TestCase):
 
         def fake_run(argv, **kw):
             calls.append(argv)
-            return SimpleNamespace(returncode=0, stdout='"x"\n"agent: y"\n', stderr='')
+            # R3-1: what `gh --jq '.[] | {name}'` prints, one object a line; a bare string
+            # (`.[].name`) would come without its quotes, not JSON.
+            return SimpleNamespace(returncode=0, stdout='{"name":"x"}\n{"name":"agent: y"}\n',
+                                   stderr='')
         gh = GitHub('o/r', run=fake_run)
         gh.rename_label(OLD, OPERATOR, 'b60205', 'd')
         # #1159: with REST, `gh label edit` as before; the name in the path, encoded.
@@ -146,7 +149,7 @@ class SetupTests(unittest.TestCase):
                                     '-f', 'description=d'])
         self.assertEqual(gh.repo_labels(), ['x', 'agent: y'])
         self.assertEqual(calls[1], ['gh', 'api', '--paginate', 'repos/o/r/labels?per_page=100',
-                                    '--jq', '.[].name'])
+                                    '--jq', '.[] | {name}'])
 
     def test_the_adapter_creates_a_label_or_updates_the_one_that_exists(self):
         # `gh label create --force` (#1159: with REST): a 422 already_exists updates it.

@@ -2696,10 +2696,10 @@ be read it says so. The escalation records the head and the label the PR resumes
 
 #### CI failures without the log of the failed step
 
-A job can fail while other jobs of its run are still in progress, or `gh run view --job
---log-failed` can return no lines even after the run completes: for a completed failed job the
-dispatcher falls back to the single-job REST log endpoint and extracts the failed step using the
-job's metadata (#1109). A `ci` finding without those lines leaves the implementer nothing to
+A job can fail while other jobs of its run are still in progress, or its failed log can return
+no lines even after the run completes: for a completed failed job the dispatcher reads again the
+single-job REST log endpoint and extracts the failed step using the job's metadata (#1109; since
+#1159 the failed log itself comes from that endpoint, not from `gh run view --log-failed`). A `ci` finding without those lines leaves the implementer nothing to
 diagnose, so the dispatcher never sends one (#1055): while the log of the failed step of a failed job
 is empty or cannot be read from either source, the finding waits, and each tick reads the logs again, without
 holding the dispatcher, up to `[ci] required_timeout_minutes` (default 30) from the first read
@@ -6209,8 +6209,9 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   `gh label list`) are GraphQL or REST queries that give their callers the same fields, and the
   merge and the labels are written with REST (#1159): only `gh api` prints the headers of the
   answers, where GitHub declares the wait of a [limit of its
-  API](reference.md#the-limit-of-the-github-api). The logs of GitHub Actions alone are read
-  with `gh run view`.
+  API](reference.md#the-limit-of-the-github-api). The logs of GitHub Actions too: the jobs and
+  the REST log of each one (`GET /repos/<repo>/actions/jobs/<id>/logs`), of which devloop keeps
+  the failed steps, in place of `gh run view --log` and `--log-failed`.
   For commit statuses the aggregate state counts, including contexts beyond the first page.
   Of the check runs with the same name and app (a re-run of the workflows starts a new suite,
   and the old run stays on the commit) only the most recent counts: the greatest `started_at`

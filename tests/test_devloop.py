@@ -3,6 +3,7 @@ import errno
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2064,7 +2065,7 @@ class GitHubAdapterTests(unittest.TestCase):
         the fields as the porcelain `--json` gave them."""
         def page(comments, more):
             return json.dumps({'data': {'repository': {'issueOrPullRequest': {
-                'number': 7, 'title': 't', 'body': 'b', 'state': 'OPEN',
+                'number': 7, 'title': 't', 'body': 'b', 'issueState': 'OPEN',
                 'labels': {'nodes': [{'id': 'L', 'name': 'agent:ready', 'description': '',
                                       'color': 'fff'}]},
                 'comments': {'pageInfo': {'hasNextPage': more, 'endCursor': 'C1'},
@@ -2083,6 +2084,12 @@ class GitHubAdapterTests(unittest.TestCase):
                                  'comments': [first, second]})
         (one, _), (two, _) = self.calls
         self.assertIn('issueOrPullRequest(number:$number)', query_of(one))
+        # R3-2: IssueState and PullRequestState are two types, which GraphQL does not merge
+        # under one name even in fragments that exclude each other: an alias for each.
+        fragments = re.findall(r'\.\.\. on (\w+)\{number title body (\w+):state ',
+                               query_of(one))
+        self.assertEqual(fragments, [('Issue', 'issueState'), ('PullRequest', 'prState')])
+        self.assertNotRegex(query_of(one), r'[{ ]state[ }]')
         self.assertIn('number=7', one)
         self.assertNotIn('after=C1', one)
         self.assertIn('after=C1', two)
