@@ -32,7 +32,6 @@ SECTION = '## Il collaudo isolato dei ruoli dopo la compattazione (#1197)'
 TRIAL_SESSION = 'devloop-compact-trial-_default'
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class CompactTrialTests(StartRoleCase):
 
     def setUp(self):
