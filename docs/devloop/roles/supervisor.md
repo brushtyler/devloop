@@ -749,20 +749,25 @@ DEVLOOP_APP_KEY_DIR=<key_dir> python3 scripts/supervisor-token.py --state-dir <s
 - **Before you retry a creation whose outcome is uncertain** (a timeout, an error of the
   network, an exit without the number of the issue), check that the same issue is not there
   already: GitHub may have created it without its answer reaching you. Look for its title among
-  the latest issues of the repository, read only (a `"` of the title written `\"`):
+  all the issues of the repository, read only (a `"` of the title written `\"`). `--paginate`
+  reads every page: without it `gh` reads the first one only, and misses an issue that has more
+  issues opened after it than a page holds:
 
   ```bash
   DEVLOOP_APP_KEY_DIR=<key_dir> python3 scripts/supervisor-token.py --state-dir <state_dir> \
-      --perm issues=read -- gh api \
-      'repos/{owner}/{repo}/issues?state=all&sort=created&direction=desc&per_page=30' \
+      --perm issues=read -- gh api --paginate \
+      'repos/{owner}/{repo}/issues?state=all&sort=created&direction=desc&per_page=100' \
       --jq '.[] | select(.title == "<TITLE>") | "\(.number) \(.user.login) \(.html_url)"'
   ```
 
   An issue with that title by your app (`<slug>[bot]`) is the one you created: create nothing
-  again, and go on with it. Retry the `POST` only when none is there. Creating through REST
-  changes nothing after the creation: the classification of the issue, the native block of its
-  prerequisite (Tasks, "A prerequisite written in the text becomes a native block") and its
-  admission (your reason in a comment and `agent:ready`, Without the coordinator) stay the same.
+  again, and go on with it. Retry the `POST` only when none is there, that is when the search
+  exits with `0` and prints nothing. A search that fails (any other exit, a denial included)
+  tells nothing: retry nothing, and report it as for any error of GitHub (below). Creating
+  through REST changes nothing after the creation: the classification of the issue, the native
+  block of its prerequisite (Tasks, "A prerequisite written in the text becomes a native
+  block") and its admission (your reason in a comment and `agent:ready`, Without the
+  coordinator) stay the same.
 - **Your clone.** A public managed repository updates with a plain `git fetch` (or `git pull`).
   A private one does not read without credentials: update it with your app, `--perm
   contents=read`, through `scripts/role-git.py`, which passes the token to `git` only

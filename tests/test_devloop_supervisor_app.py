@@ -11,6 +11,8 @@ app's key; ``scripts/agent-token.py`` does not expose it, and the supervisor min
 import dataclasses
 import importlib.util
 import os
+import re
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -652,6 +654,52 @@ class IssueCreationRunbookTests(unittest.TestCase):
         rest = github.split('Open an issue with the REST API')[1].split('Before you retry')[0]
         self.assertNotIn('contents=', rest)
         self.assertIn('write nothing on GitHub in another way', github)
+        # A failed search is no "none there": it never allows a new POST.
+        self.assertIn('exits with `0` and prints nothing', github)
+        self.assertIn('A search that fails (any other exit, a denial included) tells nothing: '
+                      'retry nothing', github)
+
+    def test_the_search_before_a_retry_reads_every_page(self):
+        # The issue created without its answer has 130 issues opened after it: on the second
+        # page with per_page=100. The search of the runbook, run against a listing that gives
+        # gh its pages as GitHub does, finds it only because it reads every page.
+        text = (ROOT / 'docs' / 'devloop' / 'roles' / 'supervisor.md').read_text(encoding='utf-8')
+        retry = text.split('**Before you retry a creation whose outcome is uncertain**')[1]
+        block = retry.split('```bash\n')[1].split('```')[0]
+        words = shlex.split(block.replace('\\\n', ' '))
+        gh = words[words.index('--') + 1:]
+        self.assertEqual(gh[:2], ['gh', 'api'])
+        self.assertIn('--perm', words)
+        self.assertEqual(words[words.index('--perm') + 1], 'issues=read')
+        title = 'Offline preparation of the host'
+        bot = 'brushtyler-devloop-supervisor[bot]'
+        issues = [{'number': 2000 - i, 'title': f'Other {i}', 'user': {'login': 'someone'},
+                   'html_url': f'https://github.com/o/r/issues/{2000 - i}'} for i in range(130)]
+        issues.append({'number': 1870, 'title': title, 'user': {'login': bot},
+                       'html_url': 'https://github.com/o/r/issues/1870'})
+        issues += [{'number': 1869 - i, 'title': f'Older {i}', 'user': {'login': 'someone'},
+                    'html_url': ''} for i in range(50)]
+
+        def search(args):
+            """What gh api prints: each page read through the filter of --jq."""
+            endpoint = next(a for a in args[2:] if a.startswith('repos/'))
+            query = dict(p.split('=') for p in endpoint.split('?')[1].split('&'))
+            self.assertEqual((query['state'], query['sort'], query['direction']),
+                             ('all', 'created', 'desc'))
+            self.assertNotIn('page', query)
+            size = int(query['per_page'])
+            pages = [issues[i:i + size] for i in range(0, len(issues), size)]
+            jq = args[args.index('--jq') + 1]
+            wanted = re.fullmatch(r'\.\[\] \| select\(\.title == "<TITLE>"\) \| '
+                                  r'"\\\(\.number\) \\\(\.user\.login\) \\\(\.html_url\)"', jq)
+            self.assertIsNotNone(wanted, jq)
+            read = pages if '--paginate' in args else pages[:1]
+            return [f"{i['number']} {i['user']['login']} {i['html_url']}"
+                    for page in read for i in page if i['title'] == title]
+
+        self.assertEqual(search(gh), [f'1870 {bot} https://github.com/o/r/issues/1870'])
+        # The same search without --paginate reads the first page only and misses it.
+        self.assertEqual(search([a for a in gh if a != '--paginate']), [])
 
 
 if __name__ == '__main__':
