@@ -71,7 +71,12 @@ latest successful round stays, and a successful round resets the count. Each fai
 reported on stderr with the class of its error (``failure_class``), never with ``gh``'s output.
 A round stopped by a limit of the GitHub API (#1159, ``github.GitHubRateLimited``, the wait of
 ``apilimit``) is not a failed round: ``LIMITED``, the state stays, and the next round starts at
-the end of that wait.
+the end of that wait. A round stopped in the middle of a paginated read leaves its checkpoint
+(``apipages``, #1161, #1218): the next round asks the same reads, the comments since the
+``since`` of the state of the latest complete round, so they start from the page that was
+missing (#1219); a baseline stopped so keeps its ``since`` for the next attempt of the same
+process, for at most ``apipages.MAX_AGE``. The checkpoints are about the results of the reads:
+the state, and so the delivery of the lines, moves only with a complete round.
 """
 
 import json
@@ -87,6 +92,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .apipages import MAX_AGE as PAGES_MAX_AGE
 from .apps import (CONTROL_PLANE, COORDINATOR, DISPATCHER, IMPLEMENTER, MERGER, SUPERVISOR,
                    AppAuth, Identities, app_login, used)
 from .dispatch_actions import ready_approval
@@ -434,6 +440,9 @@ class Watcher:
         # The seconds of the wait of the limit of the GitHub API that stopped the latest round
         # (#1159), when it returned ``LIMITED``.
         self.limited = 0
+        # The time from which the baseline reads the comments, kept while it does not complete
+        # (#1219): the next attempt asks the same read, which resumes from its checkpoint.
+        self._baseline_since = None
 
     def time_left(self):
         """Seconds left before the ``timeout`` (None without one). ``github.GitHub`` bounds each
@@ -528,6 +537,7 @@ class Watcher:
             self._err(f'devloop watch: round failed ({failure_class(exc)})')
             return None
         self.state = state
+        self._baseline_since = None
         if summary:
             self._out(f'{started:%H:%M} {summary}')
         return lines
@@ -668,14 +678,22 @@ class Watcher:
 
     # Baseline and comparison -----------------------------------------------
     def _baseline(self, started):
+        """The state of the first round. Its comments are read from ``COMMENT_MARGIN`` before
+        it started or, after an attempt that did not complete (#1219), from the time of that
+        attempt, while younger than the checkpoints of the reads (``apipages.MAX_AGE``): the
+        same read, which resumes from its checkpoint."""
+        since = self._baseline_since
+        if since is None or (started - since).total_seconds() > PAGES_MAX_AGE:
+            since = started - COMMENT_MARGIN
+        self._baseline_since = since
         prs = self._read_prs()
         issues = self._read_issues({})
-        comments = self._read_comments(_stamp(started - COMMENT_MARGIN))
+        comments = self._read_comments(_stamp(since))
         seen = [c['id'] for c in comments]
         state = {'version': STATE_VERSION, 'prs': prs, 'issues': issues, 'closed': {},
                  'authors': self.trust.authors,
                  'comments': {'floor': max(seen, default=0), 'seen': [],
-                              'since': _stamp(started - COMMENT_MARGIN)}}
+                              'since': _stamp(since)}}
         return state, f'watch baseline: {len(prs)} open PRs, {len(issues)} open issues'
 
     def _compare(self, started):
