@@ -52,10 +52,31 @@ class RunbookRuleTests(unittest.TestCase):
             'names the commit or the tree of the candidate',
             '**Compare the published candidate.**',
             '`gh pr view <PR> --json headRefOid`',
-            '`git diff --name-only <candidate> <head>` must list only paths of the perimeter',
-            '`git rev-parse <head>^{tree}` must give that tree',
             'A difference outside the perimeter is not a reuse',
             'Write `/devloop fix <request>`'))
+
+    def test_the_comparison_reads_the_content_not_only_the_paths(self):
+        # R1-1: the same path can hold a change outside the perimeter.
+        docs.assert_documented(self, section(), phrases=(
+            'The paths, as a first check only',
+            'Same paths do not mean same content',
+            'compare the two changes line by line',
+            'read every hunk that differs',
+            'Each one must be a change the perimeter authorizes',
+            'a fixture replaced in the same file is not'))
+
+    def test_the_comparison_leaves_out_the_independent_advances_of_main(self):
+        # R1-2: each change from its own base, never the candidate against the head.
+        part = section()
+        docs.assert_documented(self, part, phrases=(
+            'Do not compare the candidate directly with the head',
+            '`git merge-base origin/main <candidate>`',
+            '`git merge-base origin/main <head>`',
+            '`git diff origin/main...<head>`',
+            'the independent advances of `main` drop out',
+            '`git rev-parse <head>^{tree}` must give that tree only while `main` is '
+            'still at `<candidate-base>`'))
+        self.assertNotIn(docs.normalize('git diff --name-only <candidate> <head>'), part.text)
 
     def test_private_references_stay_in_the_authorized_channel(self):
         docs.assert_documented(self, section(), phrases=(
@@ -71,6 +92,10 @@ class RunbookRuleTests(unittest.TestCase):
     def test_the_two_synthetic_cases(self):
         docs.assert_documented(self, section(), phrases=(
             '**Reuse admitted.**', 'The reuse holds',
+            '`main` has changed only a file the candidate does not touch',
+            "lists the candidate's files and not the one `main` changed",
+            'replaced a fixture in one of those files, the list of paths would be the same',
+            'it would not be a reuse, and you would write the `/devloop fix`',
             '**Candidate superseded.**', 'You do not readmit #N',
             'a new decision and a new test'))
 

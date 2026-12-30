@@ -593,12 +593,30 @@ readmission of someone else:
   and the summary of the implementer) names the commit or the tree of the candidate. When it
   does not, ask the operator in `to-operator/` to check the prompt of that turn for the hash.
 - **Compare the published candidate.** When the pull request opens, read its head
-  (`gh pr view <PR> --json headRefOid`), update your clone (GitHub), and compare:
-  `git diff --name-only <candidate> <head>` must list only paths of the perimeter, and with an
-  exact tree `git rev-parse <head>^{tree}` must give that tree. A difference outside the
-  perimeter is not a reuse. Write `/devloop fix <request>` that asks for the candidate the
-  decision names, citing it by its permalink, and only within that decision. When the difference
-  comes from a superseded candidate, it is the case above: the decision is updated first.
+  (`gh pr view <PR> --json headRefOid`), update your clone (GitHub), and compare the change the
+  pull request makes with the change that was tested, each from its own base. Do not compare the
+  candidate directly with the head: that diff also holds what `main` gained after the test, on
+  paths the candidate does not touch.
+  - The two bases: `<candidate-base>` is the commit of `main` the candidate was tested on
+    (`git merge-base origin/main <candidate>`), and the pull request starts from
+    `git merge-base origin/main <head>`. The tested change is `git diff <candidate-base>
+    <candidate>`, and the published change is `git diff origin/main...<head>` (three dots: from
+    the merge base, so the independent advances of `main` drop out).
+  - The paths, as a first check only: `git diff --name-only origin/main...<head>` must list the
+    paths of `git diff --name-only <candidate-base> <candidate>`, plus only the paths the
+    perimeter allows. Same paths do not mean same content.
+  - The content: compare the two changes line by line (save each with `git diff … >` to a file
+    and run `diff` on the two files), and read every hunk that differs. Each one must be a change
+    the perimeter authorizes. When the perimeter allows only the adaptation of the imports, a
+    changed import line is in it, and a fixture replaced in the same file is not.
+  - With an exact tree, `git rev-parse <head>^{tree}` must give that tree only while `main` is
+    still at `<candidate-base>`. After an advance of `main` the tree changes, and the comparison
+    of the two changes above applies.
+
+  A difference outside the perimeter is not a reuse. Write `/devloop fix <request>` that asks for
+  the candidate the decision names, citing it by its permalink, and only within that decision.
+  When the difference comes from a superseded candidate, it is the case above: the decision is
+  updated first.
 - **The references of a private repository stay in the authorized channel**: on the issue of
   that project, which is its trusted context, or in `to-operator/`. Never copy its hashes, paths
   or content into a public text, devloop's repository and the journal of a public project
@@ -612,9 +630,13 @@ Two synthetic cases:
 
 - **Reuse admitted.** The operator tested the candidate `c0ffee…` (full hash) for issue #N, and
   on #N wrote the decision, the hash and the perimeter "only the adaptation of the imports to the
-  current `main`". `main` has not touched its paths since. You readmit #N. The pull request
-  names `c0ffee…`, and `git diff --name-only c0ffee… <head>` lists only the files of the imports.
-  The reuse holds, and the review goes on as always.
+  current `main`". Since the test, `main` has changed only a file the candidate does not touch,
+  so the candidate is still valid. You readmit #N. The pull request names `c0ffee…`.
+  `git diff --name-only origin/main...<head>` lists the candidate's files and not the one `main`
+  changed, and the two changes, the tested one and the published one, differ only in import
+  lines. The reuse holds, and the review goes on as always. If the head had also replaced a
+  fixture in one of those files, the list of paths would be the same, but that hunk is not an
+  import: it would not be a reuse, and you would write the `/devloop fix`.
 - **Candidate superseded.** Before the readmission of #N, a merge on `main` changes a fixture
   the candidate `c0ffee…` also changes, and its adaptation would change that fixture too, outside
   the perimeter. You do not readmit #N. You ask the operator in `to-operator/` for a new decision
