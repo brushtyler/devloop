@@ -89,6 +89,10 @@ and query, and returns them only complete (#1161,
 The paginated GraphQL reads (the lists, the comments of an issue, its timelines read forwards
 or backwards) have the same checkpoints, their next page the variables of its pagination
 (`GitHub._graphql_pages`, #1218); both go through one loop of pages, `GitHub._read_pages`.
+Within the reads that plan a tick, the dispatcher's client is a `tickreads.TickReads` over the
+ports (#1162): some lists and threads are read once until a write through it drops them, and the
+actions read GitHub themselves
+([Reads reused within a tick](devloop/reference.md#the-reads-reused-within-a-tick)).
 
 `Tracker.open_issue_numbers` (#656) lists the numbers of every open issue, page by page with no
 limit on their count, and `Tracker.comments_since` reads the

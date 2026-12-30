@@ -328,6 +328,7 @@ from .testcost import load_per_cpu
 from .testcost import merge as merge_measures
 from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
+from .tickreads import TickReads
 from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT, clear, materialize, prompt_section
 from .visual import Snapshots as VisualSnapshots
@@ -1693,6 +1694,29 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         """The GitHub client ``actor`` acts with, holding only ``permissions``."""
         return (self.identities.github(self.cfg.app_of(actor), permissions) if self.identities
                 else self.gh)
+
+    @contextmanager
+    def _tick_reads(self):
+        """The reads of a tick that plan (#1162, ``tickreads.TickReads``): within the block
+        the dispatcher's client, and the ledger's when it is the same, reuse the lists and
+        threads already read, until a write drops them. At its end the client is the one of
+        before again, so the actions, and their reads again before a merge or a start, read
+        GitHub themselves."""
+        client = self.gh
+        reads = TickReads(client)
+        ledger = (self.ledger if self.ledger is not None
+                  and getattr(self.ledger, 'gh', None) is client else None)
+        self.gh = reads
+        if ledger is not None:
+            ledger.gh = reads
+        try:
+            yield reads
+        finally:
+            if self.gh is reads:
+                self.gh = client
+            if ledger is not None and ledger.gh is reads:
+                ledger.gh = client
+            reads.close()
 
     def _git_auth(self, actor, permissions):
         return (self.identities.git_auth(self.cfg.app_of(actor), permissions) if self.identities
@@ -3288,19 +3312,21 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self._flush_test_cost()
             self._watch_quota()
             self._watch_main()
-        self._transition_labels(dry_run)
-        if not dry_run:
-            # The runtime defaults of the project (ADR 0012, P12-5): their lapse and the
-            # commands on [report] issue, before the choices of the issues.
-            self._agent_defaults()
-            # The choices of the implementer not answered yet (ADR 0012, P12-2).
-            self._agent_choices()
-        snap = self.snapshot()
-        if not dry_run:
-            # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3).
-            self._reviewer_choices(snap)
-            # The reminders of the operator's waits past their thresholds (#1052).
-            self._remind_operator(snap)
+        # The reads that plan, each read once while no write of the tick changes it (#1162).
+        with self._tick_reads():
+            self._transition_labels(dry_run)
+            if not dry_run:
+                # The runtime defaults of the project (ADR 0012, P12-5): their lapse and the
+                # commands on [report] issue, before the choices of the issues.
+                self._agent_defaults()
+                # The choices of the implementer not answered yet (ADR 0012, P12-2).
+                self._agent_choices()
+            snap = self.snapshot()
+            if not dry_run:
+                # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3).
+                self._reviewer_choices(snap)
+                # The reminders of the operator's waits past their thresholds (#1052).
+                self._remind_operator(snap)
         self._flag_incomplete(snap, dry_run)
         self._reconcile_turns(snap, dry_run)
         self._settle_attempts(snap, dry_run)
@@ -3363,26 +3389,29 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self._flush_test_cost()
         self._watch_quota()
         self._watch_main()
-        self._transition_labels(False)
-        # The runtime defaults of the project (ADR 0012, P12-5): an action running keeps the
-        # implementer and the reviewers it chose.
-        self._agent_defaults()
-        # The choices of the implementer not answered yet (ADR 0012, P12-2), but on the issues
-        # a running action holds: the takeover answers its own.
-        self._agent_choices(set().union(*(numbers for _, numbers in running)))
-        snap = self.snapshot()
-        # The reminders of the operator's waits past their thresholds (#1052).
-        self._remind_operator(snap)
-        prs = {pr.number: pr for pr in snap.prs}
-        issue_of = {number: pr.issue for number, pr in prs.items()}
-        busy = set()
-        for action, numbers in running:
-            busy |= numbers | numbers_of(action.number, issue_of)
-        # A PR an implementation opened while it still runs belongs to it too.
-        busy |= {number for number, issue in issue_of.items() if issue in busy}
-        # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3), but on
-        # the PRs a running action holds: read again at the next tick.
-        self._reviewer_choices(snap, busy)
+        # The reads that plan, each read once while no write changes it (#1162): the actions
+        # running in other threads read GitHub themselves.
+        with self._tick_reads():
+            self._transition_labels(False)
+            # The runtime defaults of the project (ADR 0012, P12-5): an action running keeps
+            # the implementer and the reviewers it chose.
+            self._agent_defaults()
+            # The choices of the implementer not answered yet (ADR 0012, P12-2), but on the
+            # issues a running action holds: the takeover answers its own.
+            self._agent_choices(set().union(*(numbers for _, numbers in running)))
+            snap = self.snapshot()
+            # The reminders of the operator's waits past their thresholds (#1052).
+            self._remind_operator(snap)
+            prs = {pr.number: pr for pr in snap.prs}
+            issue_of = {number: pr.issue for number, pr in prs.items()}
+            busy = set()
+            for action, numbers in running:
+                busy |= numbers | numbers_of(action.number, issue_of)
+            # A PR an implementation opened while it still runs belongs to it too.
+            busy |= {number for number, issue in issue_of.items() if issue in busy}
+            # The choices of the reviewers of the PRs not answered yet (ADR 0012, P12-3), but
+            # on the PRs a running action holds: read again at the next tick.
+            self._reviewer_choices(snap, busy)
         self._flag_incomplete(snap, False, busy)
         self._reconcile_turns(snap, False)
         self._settle_attempts(snap, False)
