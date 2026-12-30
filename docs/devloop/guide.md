@@ -52,7 +52,8 @@ For each failed job the summary, and the `ci` finding of a CI failure, quote the
 its failed step under the name of the job, after the lines that tell which tests failed and why
 when the last ones leave them out (#930: Jest's `FAIL` lines and `●` blocks, the common error
 lines of the other runners), or why its log cannot be read, without the details of the host
-(#873, [The CI finding](reference.md#the-ci-finding)).
+(#873, [The CI finding](reference.md#the-ci-finding)): the workspace of the runner, which may be
+another host, becomes `$GITHUB_WORKSPACE` in the finding (#1199).
 
 A project with dependencies to install, such as the `node_modules/` of an npm project, names in
 its project file the command that installs them (`[prepare] cmd`, #696): the dispatcher runs it

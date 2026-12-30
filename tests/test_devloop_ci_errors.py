@@ -445,6 +445,17 @@ class CIFindingTests(unittest.TestCase):
         self.assertIn(f'open {HOST_PATH}: permission denied', detail)
         self.assertNotIn('/home/', body)
 
+    def test_the_tail_of_a_run_without_jobs_names_the_workspace_of_the_runner(self):
+        # #1199: the traceback of a runner on another host, in the tail of the run.
+        d = self.make([], logs={'42': gh_lines('Unit Tests', 'Run tests', [
+            '  File "/home/runner/work/r/r/tests/test_x.py", line 7, in test_total',
+            'AssertionError: 3 != 4'])})
+        d._do_ci_failed(pr(checks='fail'))
+        body, record = ci_record(self.gh)
+        for text in (body, record['blocking_findings'][0]['detail']):
+            self.assertIn('File "$GITHUB_WORKSPACE/tests/test_x.py", line 7', text)
+            self.assertNotIn('/home/runner', text)
+
     def test_each_failed_job_with_its_error_lines_within_the_limit(self):
         d = self.make([check(1, 'Lint'), check(2, 'Unit Tests')],
                       logs={(RUN, 1): LINT, (RUN, 2): SUITE})

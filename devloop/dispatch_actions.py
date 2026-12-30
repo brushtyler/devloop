@@ -69,7 +69,7 @@ from .planning import TEXTS as PLANNING_TEXTS
 from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
                      profile_of)
 from .ports import summarize_checks
-from .redact import without_host_details
+from .redact import without_host_details, without_runner_workspace
 from .review import (CI_DETAIL_BUDGET, FINDINGS_ONLY, ci_failure_detail, ci_failure_review,
                      current_round, excluded_owners, findings_only, flow_verdict, last_round,
                      normalize_review, open_findings, owner_of, round_verdict)
@@ -1747,7 +1747,7 @@ class ActionsMixin:
         it the run.log has the reason (#545), and the finding too, without the details of the
         host (#873)."""
         try:
-            return self.gh.failed_log(run)
+            return self._redact_step_log(self.gh.failed_log(run))
         except LogUnreadable as exc:
             self.log(f'  the failed log of run {run} cannot be read: {exc}')
             return REVIEW_TEXTS.texts(self.cfg.language)(
@@ -1759,8 +1759,12 @@ class ActionsMixin:
         return without_host_details(str(exc), getattr(self.identities, 'redactor', None))
 
     def _redact_step_log(self, log):
-        """Redact known host details from a CI step log when a redactor is configured (#583,
-        #1109), before ``failed_step_lines`` enforces its character limit."""
+        """A log of a CI run without the details of the hosts, before ``failed_step_lines``
+        enforces its character limit: ``$GITHUB_WORKSPACE`` in place of the workspace of the
+        runner, which may be another host (#1199, ``without_runner_workspace``), then the names
+        of the parameters in place of the values of the dispatcher's host, when a redactor is
+        configured (#583, #1109)."""
+        log = without_runner_workspace(log)
         redactor = getattr(self.identities, 'redactor', None)
         if redactor is None or not log:
             return log

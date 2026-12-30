@@ -170,6 +170,23 @@ ALLOW_OPTION = '--allow-host-details'
 _ANY_PATH = re.compile(r'(?<![\w.~/:$-])/[\w.@+-]+(?:/[\w.@+-]*)*')
 HOST_PATH = '<host path>'
 HOST_KEY_FILE = '<key file>'
+# The workspace of a GitHub Actions runner (#1199), on a host other than the dispatcher's, whose
+# paths no map knows: ``<work>/<name>/<name>``, the directory of the runner's work ``work``
+# (hosted runners, ``/home/runner/work``) or ``_work`` (self-hosted, under the directory of the
+# runner), followed by the name of the repository twice. A path already named by a parameter
+# (``$GITHUB_WORKSPACE/...``, ``$DEVLOOP_HOME/...``) is not one.
+_RUNNER_WORKSPACE = re.compile(r'(?<![\w.~/:$-])/(?:[\w.@+-]+/)*?_?work/([\w.-]+)/\1'
+                               + _AFTER_PATH)
+RUNNER_WORKSPACE = '$GITHUB_WORKSPACE'
+
+
+def without_runner_workspace(text):
+    """``text``, a log of a CI run, with ``RUNNER_WORKSPACE`` in place of the absolute path of
+    the workspace of the runner (#1199): the paths relative to the repository after it stay,
+    ``$GITHUB_WORKSPACE/tests/test_x.py``. Anything else is returned as it is."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _RUNNER_WORKSPACE.sub(RUNNER_WORKSPACE, text)
 
 
 def without_host_details(text, redactor=None):

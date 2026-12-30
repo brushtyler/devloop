@@ -1719,6 +1719,14 @@ the colour codes:
   line when lines are left out, and the last lines of the log within what is left, where a
   failure line among them counts once. A log without such lines before its last ones gives its
   last lines, as before.
+- **The workspace of the runner (#1199).** The runner may be another host than the
+  dispatcher's, whose paths no map knows: before the limits, the absolute path of its workspace
+  (`<work>/<name>/<name>`, under a directory `work`, as `/home/runner/work/<name>/<name>` of
+  the hosted runners, or `_work`, as under the directory of a self-hosted runner) becomes
+  `$GITHUB_WORKSPACE`, in the lines of the failed steps and in the tail of a run without jobs,
+  so in the text of the finding and in its marker alike. The paths relative to the repository
+  after it stay (`File "$GITHUB_WORKSPACE/tests/test_x.py", line 7`), and so do the verdict,
+  the keys of the findings and the names of the jobs.
 - **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
   where a character that is not ASCII takes up to twelve characters before Base64. So the lines
   of all the failed jobs share a budget measured as the marker serializes them: 20000
@@ -3910,6 +3918,7 @@ body published. It covers every visible text: the output of the tests in a `host
 | the unit of a turn, `devloop-turn-<project>-<id>`, alone or in a path | `<unità del turno>`, e.g. `<unità del turno>.service` |
 | the project in the other units of a project (watchdog, sentinel, role boot, role restart, maintenance, mailbox prune, failure notices) | `$PROJECT`, e.g. `devloop-role-watchdog@$PROJECT.timer` |
 | a key file, `<slug>.<date>.private-key.pem` | the role of its app: `<chiave dell'app implementer>` |
+| in the CI logs of the `ci` finding, the workspace of the runner, `<work>/<name>/<name>` ([The CI finding](#the-ci-finding), #1199) | `$GITHUB_WORKSPACE`, e.g. `$GITHUB_WORKSPACE/tests/test_x.py` |
 
 - The longest path is replaced first: the `state_dir` lies in devloop's home, and becomes
   `$STATE_DIR`, never `$DEVLOOP_HOME/...`. A path ends where a name does (`/home/devloop` does
