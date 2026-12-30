@@ -5956,6 +5956,35 @@ pin](#pin-after-a-merge) pins `origin/main` again: to stay on the earlier copy, 
 `SOURCE_REF` and the steps on the host run for the new one: the rollback of
 [Un progetto con la sorgente a un tag nuovo](../../ops/host/migrate.md#un-progetto-con-la-sorgente-a-un-tag-nuovo-666).
 
+**A rollback to a copy before #1159** (the [wait on the limit of the GitHub
+API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `state_dir`:
+
+- **What stays.** `api-limit.json` and `api-limit.lock` stay as they are: the earlier copy
+  neither reads nor writes them, nor removes them. The cursors of `devloop watch`
+  (`watch-state.json`, or the file of `--state`) and of the reader of the events of `devloop
+  run` (`run-watch-state.json`) have the same format in both copies: a round stopped by the
+  limit did not move them past the latest complete round, so the earlier copy reads again from
+  there, and an operator's command written before the limit, a `/devloop hold` included, is
+  reported by its first round that GitHub answers, once.
+- **The wait in the earlier copy.** It does not wait for the end of an episode still running:
+  its calls go to GitHub, and a refusal for the limit is a failure as before #1159, a failed
+  round of `devloop watch` (`round failed (rate limit)`, the cursor kept, the `watch error:` line
+  at the third in a row) and a failed tick of `devloop run`, with the backoff of 1, 5 and 30
+  minutes, and the third failed tick in a row stops the loop with code 4 and an alert
+  ([Continuous loop](#continuous-loop)). To keep such ticks from stopping the loop, start it
+  again on the earlier copy after the end of the wait, which `run.log` records in its line
+  `refused by the <kind> limit of the GitHub API; … until <end>`.
+- **What to check.** In the log of the earlier copy, no line that names `api-limit`; in the
+  first round of `devloop watch` that does not fail, the commands written during the wait; the
+  holds in force ([Holding a merge](#holding-a-merge)) as before the rollback.
+- **Pinned again after it.** The copy with #1159 reads the episode left in `api-limit.json`:
+  one whose end has passed holds nothing, and its first call that succeeds ends it (`calls
+  resumed after …`); one still running holds the calls until its end, as before the rollback.
+  The cursors moved by the earlier copy are read as they are, and what it reported is not
+  reported again.
+
+`tests/test_devloop_api_limit.py` (`RollbackTests`) reproduces this sequence.
+
 #### Pin after a merge
 
 With `[pin] auto = true` (default `false`: the operator's decision), after a merge done by

@@ -18,7 +18,7 @@ from devloop.apilimit import AMBIENT, EXTENDED, LENGTHENED, OPENED, PAUSES, Limi
 from devloop.apps import AppAuth, Identities
 from devloop.github import (GitHub, GitHubError, GitHubRateLimited, GitHubUncertain, api_limit,
                             declared_wait, exhausted_reset, rate_limited, split_headers)
-from devloop.watch import ERROR_LINE, LIMITED, Watcher
+from devloop.watch import ERROR_LINE, LIMITED, Watcher, load_state
 
 from helpers import devloop_project
 from test_devloop_run import LoopCase
@@ -629,6 +629,92 @@ class WatchTests(unittest.TestCase):
         gh.set_labels(5, 'agent:needs-operator')
         self.assertEqual(producer.step(), ['PR #5 labels +agent:needs-operator -agent:review'])
         self.assertEqual(producer._pause(), 60)
+
+
+class Refusing(Gh246):
+    """``Gh246`` that also answers the comments since the cursor (``comments``, as the ``--jq``
+    of ``comments_since`` gives them) and, while ``refusing``, refuses every call it receives
+    for the primary limit of the installation, as GitHub does."""
+
+    def __init__(self):
+        super().__init__()
+        self.comments, self.refusing = [], False
+
+    def run(self, args, **kwargs):
+        if self.refusing:
+            self.calls.append(args)
+            return SimpleNamespace(returncode=1, stdout='', stderr=PRIMARY_REST)
+        if args[1] == 'api' and '/issues/comments' in ' '.join(args):
+            self.calls.append(args)
+            return SimpleNamespace(returncode=0, stderr='', stdout=''.join(
+                json.dumps(c) + '\n' for c in self.comments))
+        return super().run(args, **kwargs)
+
+
+class RollbackTests(Case):
+    def test_the_earlier_copy_resumes_from_the_state_of_the_limit(self):
+        """The rollback (guide, «Rollback»): the earlier copy pinned again with the files this
+        one left, ``api-limit.json`` with a wait still running and the cursor of `devloop watch`
+        saved before a ``/devloop hold``. The earlier copy (a client without the wait, as before
+        #1159) neither reads nor writes ``api-limit.json``: it calls GitHub, a refusal is a
+        failed round that keeps the cursor, and the first round GitHub answers reports the
+        hold, once. Pinned again, this copy finds the episode in the file: it holds until its
+        end, the next call ends it, and the hold is not reported twice."""
+        cursor, waits = self.tmp / 'watch-state.json', self.tmp / apilimit.FILE
+        runner = Refusing()
+        runner.issues = [{'number': 7, 'title': 'Crash', 'labels': [],
+                          'author': {'login': OPERATOR, 'is_bot': False}}]
+        runner.states[7] = {'state': 'open', 'state_reason': None}
+        out, err = [], []
+
+        def watcher(limit):
+            # A new process: the copy pinned, `devloop watch` started again.
+            gh = GitHub('o/r', run=runner.run, log=self.logged.append, sleep=lambda s: None,
+                        limit=limit)
+            started = Watcher(gh, TRUST, cursor, now=Clock().now, out=out.append,
+                              err=err.append)
+            started.state = load_state(cursor)  # as ``Watcher.run`` at its start
+            return started
+        self.logged = []
+        current = watcher(self.limits.of('dl-dispatcher'))
+        self.assertEqual(current.round(), [])
+        self.assertIn('watch baseline: 0 open PRs, 1 open issues', out[0])
+        # The hold arrives, then `devloop run` of the project meets the limit.
+        runner.comments.append({'id': 101, 'login': OPERATOR, 'number': 7,
+                                'body': '/devloop hold', 'pull_request': False})
+        runner.refusing = True
+        self.limits.hit('dl-dispatcher', 'primary', T0 + 1800)
+        sent = len(runner.calls)
+        self.assertIs(current.round(), LIMITED)
+        self.assertEqual(len(runner.calls), sent)
+        saved_cursor, saved_waits = cursor.read_bytes(), waits.read_bytes()
+
+        # Rollback: the earlier copy, with the wait still running.
+        self.wall.t = T0 + 600
+        earlier = watcher(None)
+        self.assertIsNone(earlier.round())
+        self.assertGreater(len(runner.calls), sent)  # it does not wait
+        self.assertEqual(err[-1], 'devloop watch: round failed (rate limit)')
+        self.assertEqual(cursor.read_bytes(), saved_cursor)
+        runner.refusing = False
+        lines = earlier.round()
+        self.assertEqual(lines, ['issue #7 operator reply by brushtyler: /devloop hold'])
+        self.assertEqual(earlier.round(), [])
+        # The file of the waits is as this copy left it: the earlier one does not know it.
+        self.assertEqual(waits.read_bytes(), saved_waits)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
+                         [apilimit.FILE, apilimit.LOCK, 'watch-state.json'])
+
+        # This copy pinned again: the episode it left holds until its end, then ends.
+        sent = len(runner.calls)
+        again = watcher(Limits(self.tmp, clock=self.wall).of('dl-dispatcher'))
+        self.assertIs(again.round(), LIMITED)
+        self.assertEqual((len(runner.calls), again.limited), (sent, 1200))
+        self.wall.t = T0 + 1800
+        self.assertEqual(again.round(), [])  # the hold, already reported, is not repeated
+        self.assertIsNotNone(self.limits.episode('dl-dispatcher').resumed_at)
+        self.assertIsNone(self.limits.held('dl-dispatcher'))
+        self.assertIn('calls resumed', self.logged[-1])
 
 
 class RunLoopTests(LoopCase):
