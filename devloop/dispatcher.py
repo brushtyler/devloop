@@ -1590,9 +1590,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # The time of the migration of the impl: labels of before (``ChoiceStart``): in
         # ``state_dir`` from ``devloop``, in memory without it.
         self.choice_start = choice_start if choice_start is not None else ChoiceStart()
-        # The read of the updates of the choices a tick stopped (#1219, ``ChoiceResume``), so
+        # The read of the updates of the choices not completed yet (#1219, ``ChoiceResume``), so
         # that the first tick after a restart resumes it: in ``state_dir`` from ``devloop``, in
-        # memory without it; whether this process has one to remove once it completes.
+        # memory without it; whether this process has one kept, to remove once it completes.
         self.choice_resume = choice_resume if choice_resume is not None else ChoiceResume()
         self._choice_resuming = False
         # The pushes of a step's branch that failed twice for a transient error of the remote

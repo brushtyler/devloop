@@ -4059,8 +4059,10 @@ resumes from its checkpoint:
   the reminders of the escalations) with a `since` that only that read moves: a tick stopped
   decides nothing on the read stopped, and the next one, or the first after a restart with the same
   `state_dir`, starts from the page that was missing. For the updates of the choices the
-  `since` of the read stopped is kept in `<state_dir>/agent-choice-resume.json`, with the time
-  it stopped, until the read completes: the first tick of a new process asks it besides the
+  `since` of the read is kept in `<state_dir>/agent-choice-resume.json`, with the time of the
+  tick that started it, written before its first page and removed once the read completes, so
+  that a process that ends in the middle of the pages, for a limit or for any other reason (a
+  stop, a crash), leaves it too: the first tick of a new process asks it besides the
   reads at the start of the process (those of every open issue, as before), for at most the two
   hours of a checkpoint. The commands of a thread are applied in
   its order, as without an interruption: a `/devloop hold` read before the limit is applied

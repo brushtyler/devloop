@@ -122,13 +122,14 @@ class ChoiceStart:
 
 
 class ChoiceResume:
-    """The read of the updates of ``_agent_choices`` stopped before it completed (#1219): the
-    time of the previous complete read it reads from (``since``, in seconds since the epoch)
-    and the time it stopped (``at``). In ``state_dir`` (``FILE``), so that the first tick after
-    a restart asks the same read, besides the reads at the start of the process, and resumes it
-    from its checkpoint (``apipages``); without ``state_dir`` it lasts as long as the process.
-    One older than the checkpoints (``apipages.MAX_AGE``), or that cannot be read, counts as
-    missing."""
+    """The read of the updates of ``_agent_choices`` not completed yet (#1219): the time of the
+    previous complete read it reads from (``since``, in seconds since the epoch) and the time of
+    the tick that started it (``at``). Written before the read and removed once it completes, in
+    ``state_dir`` (``FILE``), so that the first tick after a restart, whether a limit or the end
+    of the process stopped the read in the middle of its pages, asks the same read, besides the
+    reads at the start of the process, and resumes it from its checkpoint (``apipages``);
+    without ``state_dir`` it lasts as long as the process. One older than the checkpoints
+    (``apipages.MAX_AGE``), or that cannot be read, counts as missing."""
 
     FILE = 'agent-choice-resume.json'
 
@@ -152,7 +153,7 @@ class ChoiceResume:
         return since if 0 <= now - at <= PAGES_MAX_AGE else None
 
     def save(self, since, at):
-        """The read from ``since`` stopped at ``at``. ``OSError`` when the file cannot be
+        """The read from ``since`` started by the tick of ``at``. ``OSError`` when the file cannot be
         written: it is kept in memory all the same."""
         self._memory = {'since': since, 'at': at}
         if self._path is not None:
@@ -333,26 +334,29 @@ class ChoiceMixin:
         if since is None:
             since = self.choice_resume.since(started)
             self._choice_resuming = since is not None
+        if since is not None and not self._choice_resuming:
+            # Before the reads, so that a process that ends in the middle of their pages, for a
+            # limit or for any other reason, leaves the ``since`` that asks the same read again
+            # after a restart.
+            self._choice_resuming = True
+            try:
+                self.choice_resume.save(since, started)
+            except OSError as err:
+                self.log(f'agent choices: the read is not kept in the state_dir ({err}): a '
+                         f'restart in the middle of it reads it again from its first page')
         try:
             todo = self._choices_at_start() if self._choice_since is None else set()
             if since is not None:
                 self._choices_updated(since, todo)
         except GitHubError as exc:
             self.log(f'agent choices: not read ({exc}); next tick')
-            if since is not None:
-                self._choice_resuming = True
-                try:
-                    self.choice_resume.save(since, started)
-                except OSError as err:
-                    self.log(f'agent choices: the read stopped is not kept in the state_dir '
-                             f'({err}): this process keeps it')
             return
         if self._choice_resuming:
             self._choice_resuming = False
             try:
                 self.choice_resume.clear()
             except OSError as err:
-                self.log(f'agent choices: the read stopped is not removed from the state_dir '
+                self.log(f'agent choices: the read completed is not removed from the state_dir '
                          f'({err}): it gets too old after two hours')
         # On the issue of the summary the command chooses the runtime default of the project
         # (ADR 0012, P12-5, ``DefaultMixin``), never the agents of that issue.

@@ -4493,7 +4493,8 @@ and whether GitHub declared it; `extended` when the first call after the wait wa
 `calls resumed after …` ends it. A refusal of a permission is a failed tick as before. A tick
 stopped in the middle of a paginated read (the conversation of a PR, say) decides nothing on it;
 the next tick, or the first after a restart, asks the same read (for the updates of the choices
-of the agents, the `since` kept in `state_dir/agent-choice-resume.json`), which resumes from its
+of the agents, the `since` kept in `state_dir/agent-choice-resume.json` from before the first
+page until the read completes, also when the process ends in the middle of it), which resumes from its
 [checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (`resumed from page <N>` in
 the log, #1219), and applies the commands of the thread in their order, a `/devloop hold` read
 before the limit included, each once.

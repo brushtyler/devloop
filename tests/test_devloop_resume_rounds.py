@@ -384,10 +384,18 @@ class ChoiceRestartTests(Case):
         folder = self.tmp / apipages.DIR
         return sorted(folder.glob('*.json')) if folder.exists() else []
 
-    def stopped(self):
+    def stopped(self, interrupted=False):
         """A dispatcher whose second read of the choices stops on page 2 of the comments, with
-        the command of the operator on it."""
+        the command of the operator on it: by the limit or, ``interrupted``, by the end of the
+        process in the middle of the request of the page (``KeyboardInterrupt``)."""
         runner = PagedComments()
+        if interrupted:
+            def run(args, **kwargs):
+                if args[1] == 'api' and '&page=2' in args[2]:
+                    runner.asked.append(2)
+                    raise KeyboardInterrupt
+                return PagedComments.run(runner, args, **kwargs)
+            runner.run = run
         gh = PagedChoiceGH(runner, self.limits)
         d = self.make(gh)
         d._agent_choices()  # the reads at the start of the process
@@ -398,8 +406,13 @@ class ChoiceRestartTests(Case):
               'pull_request': False}],
             [{'id': command, 'login': CHOICE_TRUSTED, 'number': 7,
               'body': '/devloop agent implementer codex', 'pull_request': False}]]
-        runner.refuse = True
-        d._agent_choices()
+        if interrupted:
+            with self.assertRaises(KeyboardInterrupt):
+                d._agent_choices()
+            del runner.run  # the new process asks the pages as they are
+        else:
+            runner.refuse = True
+            d._agent_choices()
         self.assertEqual(runner.asked, [1, 2])
         self.assertEqual(gh.records(), [])
         self.assertTrue((self.tmp / ChoiceResume.FILE).exists())
@@ -425,6 +438,39 @@ class ChoiceRestartTests(Case):
         d._agent_choices()
         self.assertEqual(runner.asked, [1, 2])
         self.assertEqual(len(gh.records()), 1)
+
+    def test_a_restart_after_a_process_ended_on_a_page_resumes_from_the_page_missing(self):
+        """The process ends in the middle of page 2 (no ``GitHubError`` caught): the ``since``
+        of the read, kept before its first page, lets the first tick of a new dispatcher, half
+        an hour later, read only page 2 and answer the command once."""
+        runner, gh = self.stopped(interrupted=True)
+        gh.t += 1800
+        self.wall.t += 1800
+        gh.connect(Limits(self.tmp, clock=self.wall))
+        runner.asked.clear()
+        d = self.make(gh)
+        d._agent_choices()
+        self.assertEqual(runner.asked, [2])
+        self.assertEqual([r['key'] for r in gh.records()], ['codex-implementer'])
+        self.assertFalse((self.tmp / ChoiceResume.FILE).exists())
+        self.assertEqual(self.files(), [])
+        runner.asked.clear()
+        gh.t += 60
+        d._agent_choices()
+        self.assertEqual(runner.asked, [1, 2])
+        self.assertEqual(len(gh.records()), 1)
+
+    def test_a_complete_read_leaves_nothing_to_resume(self):
+        """Each read of the updates keeps its ``since`` only while it runs: after a complete
+        one the ``state_dir`` has nothing for a new process."""
+        runner = PagedComments()
+        gh = PagedChoiceGH(runner, self.limits)
+        d = self.make(gh)
+        d._agent_choices()
+        gh.t += 60
+        d._agent_choices()
+        self.assertEqual(runner.asked, [1, 2])
+        self.assertFalse((self.tmp / ChoiceResume.FILE).exists())
 
     def test_a_read_stopped_longer_than_a_checkpoint_lives_is_not_asked_again(self):
         """After ``apipages.MAX_AGE`` the first tick makes only the reads at the start of the
