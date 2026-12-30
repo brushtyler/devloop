@@ -600,10 +600,12 @@ The check runs again on each new head, against the base of the PR, and a finding
   block of the withdrawn assertion, the order of its lines may name other lines, so the check
   carries a withdrawal over only line by line, and only when it can tell which line of the new
   base is the one withdrawn (#1215): the line is unchanged in the alignment of the two files,
-  read from their start and from their end, and its context, the fewest lines around it that
-  tell it apart from the lines with its text, and at least the line before and the one after
-  it, appears once in the new base, around that line. So the same assertion in another test
-  the new base adds, with other lines around it, does not stop the withdrawal. The withdrawal
+  read from their start and from their end; the line before and the one after it are the same
+  as on the former base; and any other line of the new base with the same text and the same
+  two neighbours matches the former base around it over fewer lines, before and after it, than
+  that line does. So the same assertion in another test the new base adds, with other lines
+  around it, near or a few lines farther away (a blank line and the end of the block the same,
+  its initialisation another), does not stop the withdrawal. The withdrawal
   must also be one with a citation, still found in its source, and the file at the former base
   must still be readable, from the receipt of the round of the finding. The removal of a line
   so carried is no new finding and opens no round; the log names the finding, the commit of

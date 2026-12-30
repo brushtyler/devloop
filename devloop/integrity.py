@@ -223,16 +223,41 @@ def _matches(lines, window, size):
             if lines[n] == window[size] and _window(lines, n, size) == window]
 
 
-def _context(lines, at):
-    """The smallest window around the line ``at`` of ``lines`` that no other line has, and
-    never less than the line before and the line after it: the context that tells it apart
-    from the lines with its text. A line alone in its file with its text is thus still named
-    by its neighbours, which a test with the same line added elsewhere does not have (#1215),
-    while a block of the same text copied next to it does."""
-    size = 1
-    while len(_matches(lines, _window(lines, at, size), size)) > 1:
-        size += 1
-    return _window(lines, at, size), size
+def _reach(old, i, new, j, step):
+    """How many lines, from the line ``i`` of ``old`` and the line ``j`` of ``new`` towards
+    ``step`` (-1 before, 1 after), are the same in both, the end of both files counting as one
+    more line the same."""
+    reach = 0
+    while True:
+        reach += 1
+        a, b = i + step * reach, j + step * reach
+        a = old[a] if 0 <= a < len(old) else None
+        b = new[b] if 0 <= b < len(new) else None
+        if a != b:
+            return reach - 1
+        if a is None:
+            return reach
+
+
+def _told_apart(old, i, new, j):
+    """Whether the line ``j`` of ``new`` is the one line of ``new`` that matches the line ``i``
+    of ``old`` (lists of digests) by its context (#1215): the line before and the line after
+    it are the same as around ``i``, and of every other line of ``new`` with the same three
+    lines, the lines the same as around ``i``, before and after it, are no more than around
+    ``j`` on either side, and fewer on one. A line alone in its file with its text is thus
+    still named by its neighbours; another test ``new`` adds with the same neighbours, a blank
+    line and the end of its block say, gives way to the lines farther away that differ (its
+    initialisation); while a block of the same text copied next to it, which matches the former
+    file farther on one side and less on the other, or a context ``new`` changed, is not."""
+    near = _window(old, i, 1)
+    if _window(new, j, 1) != near:
+        return False
+    reach = (_reach(old, i, new, j, -1), _reach(old, i, new, j, 1))
+    for k in _matches(new, near, 1):
+        other = (_reach(old, i, new, k, -1), _reach(old, i, new, k, 1))
+        if k != j and (other[0] > reach[0] or other[1] > reach[1] or other == reach):
+            return False
+    return True
 
 
 def carry(identities, old, new):
@@ -241,9 +266,10 @@ def carry(identities, old, new):
     text of that file at the merge base now, keeps unchanged, with their identity in ``new``. A
     line is carried only when its match in ``new`` is unique: the alignment of the two texts
     from their start and the one from their end keep it at the same line of ``new``, and the
-    smallest context that tells it apart from the lines of the same text in ``old``, at least
-    the line before and the one after it (``_context``), is in ``new`` once, around that same
-    line: the same line in another test ``new`` adds, with other neighbours, does not stop it.
+    smallest context the same around both lines that tells each apart from the lines of the
+    same text in its file, at least the line before and the one after it (``_told_apart``),
+    exists: the same line in another test ``new`` adds, with other neighbours, near or farther
+    away, does not stop it.
     A line ``new`` changed or dropped, one the alignments place apart, or one whose context
     ``new`` changed or repeats (a block of the same text added next to it, say) is not carried:
     its removal is a new hit, as before. An identity of another base than ``old`` is never
@@ -260,7 +286,7 @@ def carry(identities, old, new):
         j = forward.get(i)
         if i is None or j is None or backward.get(i) != j:
             continue
-        if _matches(b, *_context(a, i)) == [j]:
+        if _told_apart(a, i, b, j):
             carried[identity] = names[j]
     return carried
 

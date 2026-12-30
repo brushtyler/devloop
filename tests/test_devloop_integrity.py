@@ -434,6 +434,39 @@ class RuleTests(unittest.TestCase):
         # The same block twice: the alignments, or the context, cannot tell which.
         self.assertEqual(integrity.carry([a], old, '\n'.join(block + block)), {})
 
+    def test_the_context_of_a_carried_line_grows_until_the_new_base_tells_it_apart(self):
+        """#1215: the line before and the one after the assertion, a blank line and the end of
+        its block, are the same in the other test the new base adds; the initialisation two
+        lines before tells the two apart. The context grows on the new base too, as long as it
+        is the same around the line, so the line is carried; a block the same two lines before
+        it as well, or the same block twice, is still not carried."""
+        same = '    expect(result).toBe(true);'
+        block = ['describe("a", () => {', '  const result = a();', '', same, '});']
+        other = ['describe("b", () => {', '  const result = b();', '', same, '});']
+        old, new = '\n'.join(block), '\n'.join(other + block)
+        (hit,) = scan(file_diff('src/a.spec.ts', removed=[same], old=4))
+        ((_, a),) = integrity.identify(hit, old).removed
+        (on_new,) = scan(file_diff('src/a.spec.ts', removed=[same], old=9))
+        ((_, b),) = integrity.identify(on_new, new).removed
+        self.assertEqual(integrity.carry([a], old, new), {a: b})
+        # The initialisation farther away still: the context grows until it differs.
+        far = block[:2] + ['', '', ''] + block[2:]
+        far_other = other[:2] + ['', '', ''] + other[2:]
+        old, new = '\n'.join(far), '\n'.join(far_other + far)
+        ((_, a),) = integrity.identify(
+            scan(file_diff('src/a.spec.ts', removed=[same], old=7))[0], old).removed
+        ((_, b),) = integrity.identify(
+            scan(file_diff('src/a.spec.ts', removed=[same], old=15))[0], new).removed
+        self.assertEqual(integrity.carry([a], old, new), {a: b})
+        # The new base changes the initialisation, the only line that told the two apart: not
+        # carried; nor with the same block twice.
+        old = '\n'.join(block)
+        ((_, a),) = integrity.identify(
+            scan(file_diff('src/a.spec.ts', removed=[same], old=4))[0], old).removed
+        changed = [block[0], '  const result = c();'] + block[2:]
+        self.assertEqual(integrity.carry([a], old, '\n'.join(other + changed)), {})
+        self.assertEqual(integrity.carry([a], old, '\n'.join(block + block)), {})
+
 
 class CitationTests(unittest.TestCase):
     def verify(self, text, issue='Remove the obsolete tests of the old parser.', decisions=(),
@@ -985,6 +1018,30 @@ class DispatcherTests(Flow, unittest.TestCase):
                     self.assertEqual((finding_['key'], finding_['line']),
                                      ('3/integrity/R3-1', 11))
         self.assertTrue(any('citation is no longer found' in line for line in self.logs))
+
+    def test_on_an_advanced_base_the_same_neighbours_of_another_test_do_not_stop_the_carry(self):
+        """#1215: the assertion, once on the former base, follows a blank line; the new base
+        adds before it another test with the same assertion after a blank line, and another
+        initialisation two lines before. The same removal opens no finding; the removal of the
+        assertion of the other test, the same text, is one."""
+        same = '    expect(result).toBe(true);'
+        block = ['describe("a", () => {', '  const result = a();', '', same, '});']
+        other = ['describe("b", () => {', '  const result = b();', '', same, '});']
+        texts = {BASE: '\n'.join(block), NEW_BASE: '\n'.join(other + block)}
+
+        def diff_texts(ws, base, head, path):
+            return texts[base], None
+        path = 'src/a.spec.ts'
+        with mock.patch.object(FakeWS, 'diff_texts', diff_texts):
+            self.withdrawn_round(file_diff(path, removed=[same], old=4))
+            pr_ = self.d.snapshot().prs[0]
+            receipt = {'base': NEW_BASE, 'head': SHA1}
+            self.ws.integrity_text = file_diff(path, removed=[same], old=9)
+            self.assertIsNone(self.d._integrity_check(pr_, receipt, 3, 5, 'pass'))
+            self.ws.integrity_text = file_diff(path, removed=[same], old=4)
+            record = self.d._integrity_check(pr_, receipt, 3, 5, 'pass')
+        (finding_,) = record['blocking_findings']
+        self.assertEqual((finding_['key'], finding_['line']), ('3/integrity/R3-1', 4))
 
     def test_on_an_advanced_base_a_withdrawal_without_lines_covers_nothing(self):
         """#1215: a withdrawal whose record has no lines (dropped for a record too long, or
