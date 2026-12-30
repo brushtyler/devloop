@@ -142,9 +142,10 @@ class ClientTests(Case):
         with self.assertRaises(GitHubRateLimited) as raised:
             gh.pr_comments(7)
         self.assertEqual((raised.exception.kind, raised.exception.left), ('primary', 1234))
-        # One refusal, one read of /rate_limit (which counts in no limit), never repeated.
+        # One refusal, one read of /rate_limit (which counts in no limit), never repeated. The
+        # paginated read asks for its first page itself (#1161).
         self.assertEqual([argv[1:3] for argv in self.calls],
-                         [['api', '--paginate'], ['api', 'rate_limit']])
+                         [['api', 'repos/o/r/issues/7/comments'], ['api', 'rate_limit']])
         self.assertEqual(len(self.logged), 1)
         self.assertIn('refused by the primary limit of the GitHub API', self.logged[0])
         self.assertIn('opened', self.logged[0])
@@ -239,7 +240,8 @@ class ClientTests(Case):
         """`gh` writes only the message of the error on stderr: the headers of the answer come
         on stdout, before its body, and only with --include. The client asks for them, waits
         the 900 s that the answer declares instead of its own 60, and gives its callers the
-        pages without them."""
+        pages without them. Each page of the paginated read is a call of its own (#1161): the
+        second, refused, is asked again after the wait, the first not."""
         state = {'limited': True}
         hour = str(int(T0) + 3600)
         page = included('200 OK', [('Link', '<https://api.github.com/x?page=2>; rel="next"'),
@@ -250,29 +252,33 @@ class ClientTests(Case):
         def answer(argv):
             if argv[1:3] == ['api', 'graphql']:
                 return 0, page + NO_PRS, ''
+            if argv[2] != 'x?page=2':
+                return 0, page + COMMENTS, ''
             if state['limited']:
-                return 1, page + COMMENTS + '\n' + included(
+                return 1, included(
                     '403 Forbidden', [('Content-Type', 'application/json; charset=utf-8'),
                                       ('Retry-After', '900'),
                                       ('X-Ratelimit-Remaining', '4000'),
                                       ('X-Ratelimit-Reset', hour)],
                     '{"message": "You have exceeded a secondary rate limit."}'), SECONDARY
-            return 0, page + COMMENTS + '\n' + page.replace('4999', '4998') + second, ''
+            return 0, included('200 OK', [('X-Ratelimit-Remaining', '4998'),
+                                          ('X-Ratelimit-Reset', hour)], second), ''
         gh = self.client(answer)
         with self.assertRaises(GitHubRateLimited) as raised:
             gh.pr_comments(7)
         self.assertEqual((raised.exception.kind, raised.exception.left), ('secondary', 900))
-        self.assertEqual(self.calls[0][-1], '--include')
-        self.assertEqual(len(self.calls), 1)  # nothing else read
+        self.assertEqual([argv[-1] for argv in self.calls], ['--include', '--include'])
+        self.assertEqual(len(self.calls), 2)  # the two pages, nothing else read
         self.assertIn('declared by GitHub', self.logged[0])
         self.assertEqual(self.limits.episode('dl-dispatcher').until, T0 + 900)
         self.wall.t += 899
         with self.assertRaises(GitHubRateLimited):
             gh.pr_comments(7)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 2)
         self.wall.t += 1
         state['limited'] = False
         self.assertEqual([c['id'] for c in gh.pr_comments(7)], [1, 2])
+        self.assertEqual(self.calls[2][2], 'x?page=2')
         # The reads that were porcelain ask for the headers too (#1159).
         self.assertEqual(gh.open_prs(), [])
         self.assertEqual(self.calls[-1][1:3], ['api', 'graphql'])
@@ -378,7 +384,8 @@ class ClientTests(Case):
                '##[error]exit 1\n')
 
         def answer(argv):
-            if argv[1:4] == ['api', '--paginate', 'repos/o/r/actions/runs/1/jobs?per_page=100']:
+            # The jobs, a paginated read asked for one page at a time (#1161).
+            if argv[1:3] == ['api', 'repos/o/r/actions/runs/1/jobs?per_page=100']:
                 return 0, ''.join(json.dumps(j) + '\n' for j in jobs), ''
             if argv[1:3] == ['api', 'repos/o/r/actions/jobs/9/logs']:
                 return 0, log, ''

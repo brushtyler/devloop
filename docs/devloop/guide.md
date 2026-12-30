@@ -4395,7 +4395,10 @@ count towards the `watch error:` line, and the next round starts at the end of t
 limit (at least the interval), not before. That wait is the same one `devloop run` of the project
 waits: while it runs neither process calls GitHub with that identity, and what happened before
 the limit (an operator's command included) is reported by the first round after it. A refusal
-of a permission (`permission`, a 403 that names no limit) is a failed round as before.
+of a permission (`permission`, a 403 that names no limit) is a failed round as before. A round
+stopped in the middle of the pages of a paginated read keeps them in a
+[checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (#1161): the next round, with
+the same cursor, reads only the pages that were missing.
 
 The watcher reads with the same identity as the ticks' reads (#197): the dispatcher's app,
 when `[apps]` configures one, with its installation token in `GH_TOKEN`, so it works without
@@ -5983,6 +5986,11 @@ API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `s
   The cursors moved by the earlier copy are read as they are, and what it reported is not
   reported again.
 
+**A rollback to a copy before #1161** (the [checkpoints of the paginated
+reads](reference.md#the-checkpoints-of-the-paginated-reads)) needs no step either: the earlier
+copy leaves the pagination to `gh` and ignores `api-pages/` and `api-pages.lock`; pinned again,
+this copy resumes a checkpoint younger than two hours, and drops the older ones.
+
 `tests/test_devloop_api_limit.py` (`RollbackTests`) reproduces this sequence, with the cursor
 read at each start of the earlier copy by its reader, frozen in `tests/helpers/legacy_watch.py`:
 a cursor that reader rejects fails the test.
@@ -6232,7 +6240,10 @@ the engine left `main` with [ADR 0007](../adr/0007-da-ssdlc-a-devloop.md), and `
   and added again by someone else on an external issue) is not reported.
   Comments and reviews have persistent ids: each one still there at the next read is reported.
   The state is saved before the lines are delivered, so an interruption in between (the watcher
-  killed, an `--exec` command that fails) loses those lines rather than repeating them.
+  killed, an `--exec` command that fails) loses those lines rather than repeating them. The
+  [checkpoints of the paginated reads](reference.md#the-checkpoints-of-the-paginated-reads)
+  (#1161) do not change this: they make a read stopped in the middle of its pages complete when
+  asked again, with no page lost or repeated, but never move the state nor deliver a line.
 - **`gh` compatibility.** Every read and write goes through `gh api`, REST or GraphQL, so
   devloop does not depend on newer porcelain flags such as `gh pr checks --json`, nor on the
   `--json` fields a `gh` knows (#211: `gh issue view --json stateReason` is newer than `gh`

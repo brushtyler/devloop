@@ -81,6 +81,12 @@ not count, with a 422 that says it is already there (`GitHubDuplicate`, raised b
 `add_blocked_by`), the dispatcher removes it and adds it again as its own; any other failure, a
 422 for another cause included, removes nothing.
 
+The paginated REST reads of the ports keep their signatures and their results. A client with the
+wait of the limit of the GitHub API reads them one page at a time from the `Link` of each answer,
+with a checkpoint of the pages read in the `state_dir` of the project, per repository, identity
+and query, and returns them only complete (#1161,
+[Checkpoints of the paginated reads](devloop/reference.md#the-checkpoints-of-the-paginated-reads)).
+
 `Tracker.open_issue_numbers` (#656) lists the numbers of every open issue, page by page with no
 limit on their count, and `Tracker.comments_since` reads the
 comments of every issue and PR written or edited since a time, each with whether it belongs to a
