@@ -659,7 +659,10 @@ class RollbackTests(Case):
         #1159) neither reads nor writes ``api-limit.json``: it calls GitHub, a refusal is a
         failed round that keeps the cursor, and the first round GitHub answers reports the
         hold, once. Pinned again, this copy finds the episode in the file: it holds until its
-        end, the next call ends it, and the hold is not reported twice."""
+        end, the next call ends it, and the hold is not reported twice. The earlier copy is
+        this ``Watcher`` with a client without ``limit``: #1159 changes neither ``load_state``
+        nor ``save_state`` nor the form of the cursor, and without ``limit`` a refusal is the
+        ``GitHubError`` of before, a failed round."""
         cursor, waits = self.tmp / 'watch-state.json', self.tmp / apilimit.FILE
         runner = Refusing()
         runner.issues = [{'number': 7, 'title': 'Crash', 'labels': [],

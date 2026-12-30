@@ -5969,9 +5969,9 @@ API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `s
 - **The wait in the earlier copy.** It does not wait for the end of an episode still running:
   its calls go to GitHub, and a refusal for the limit is a failure as before #1159, a failed
   round of `devloop watch` (`round failed (rate limit)`, the cursor kept, the `watch error:` line
-  at the third in a row) and a failed tick of `devloop run`, with the backoff of 1, 5 and 30
-  minutes, and the third failed tick in a row stops the loop with code 4 and an alert
-  ([Continuous loop](#continuous-loop)). To keep such ticks from stopping the loop, start it
+  at the third in a row) and a failed tick of `devloop run`, with the backoff of 1 minute after
+  the first and 5 after the second, and the third failed tick in a row stops the loop at once
+  with code 4 and an alert ([Continuous loop](#continuous-loop)). To keep such ticks from stopping the loop, start it
   again on the earlier copy after the end of the wait, which `run.log` records in its line
   `refused by the <kind> limit of the GitHub API; … until <end>`.
 - **What to check.** In the log of the earlier copy, no line that names `api-limit`; in the
