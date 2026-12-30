@@ -3982,8 +3982,8 @@ variables of its pagination (`[["after", "<cursor>"]]`, `[["before", "<cursor>"]
 nodes a list reads (`limit=<N>`): the same list with another limit is another logical read. The
 read resumed asks for the next page in the same direction, with the cursor GitHub gave, and
 puts the pages together as an uninterrupted read does: every node once, in the order of the
-pages, the latest page first for a timeline read backwards, so the events of the same second keep
-the order of the timeline; the stop of each read is as before (the most nodes of a list, the
+pages, the oldest page (the last read) first for a timeline read backwards, so the events of the
+same second keep the order of the timeline; the stop of each read is as before (the most nodes of a list, the
 last page, the 100 pages of `issue_history`, the "blocked by" of every open or dropped block
 found), as are its completeness (`complete` of `issue_history`) and which page gives the text
 (the last for `issue_history`, the first for `issue` and `issue_dependencies`). The pages read
