@@ -2183,6 +2183,33 @@ copie di `host/check-host.sh` e `host/turn-unit.sh`) e, al passo 4, nessun `ERRO
 versione di prima rimettono l'helper con `PartOf=`, e con esso l'interruzione dei turni a uno stop
 del servizio.
 
+### Un host con l'helper di prima (#1174)
+
+Con #1174 l'helper, quando un'unità finisce con `Result=oom-kill`, aggiunge alla sua ultima riga
+`oom_limit=turn`, `turns` o `unknown`: il limite che ha fatto agire l'OOM killer, dal campo
+`oom_memcg` della riga `oom-kill:` del log del kernel (`journalctl -k`) che nomina l'unità. Con
+`turns` è il limite comune della slice dei turni (`TURNS_MEMORY_MAX`, ADR 0011, sezione 2.2),
+non quello del turno; il dispatcher lo scrive nell'escalation e nell'avviso dei test, e con
+`unknown`, o con l'helper di prima, che non scrive il campo, dichiara la causa non determinata.
+La riga del kernel resta nel journal dell'host. Nessun parametro, chiave dell'overlay, unità,
+slice né sudoers nuovi: cambiano solo l'helper e la prova di `check-host.sh`. Su un host dove
+l'helper è già installato, `check-host.sh` segnala l'helper diverso dal modello finché non si
+riscrive, e fino ad allora ogni turno fermato per memoria ha la causa non determinata.
+
+I passi da 1 a 6 sono quelli di [Un host con l'helper di prima
+(#810)](#un-host-con-lhelper-di-prima-810), dal checkout dell'operatore aggiornato con il merge di
+#1174, con la sola scrittura di `TURN_HELPER` come azione nuova attesa di `setup-agent-user.sh`
+(il coordinatore è ritirato, `setup-coordinator.sh` non serve) e, al passo 4, nel passo *Turni
+in unità systemd temporanee*, la riga `ok: l'helper attribuisce l'OOM della prova al limite del
+turno` dopo quella di `Result=oom-kill`. Un'`ATTENZIONE` al suo posto vuol dire che il log del
+kernel non ha la riga `oom-kill:` dell'unità di prova (un journal che non raccoglie il log del
+kernel, per esempio): i turni restano come prima, con la causa non determinata, e lo si riporta
+all'operatore senza dettagli dell'host. Nessuna chiave da scrivere al passo 5.
+
+**Rollback**: i passi 2 e 3 di [#810](#un-host-con-lhelper-di-prima-810) dal checkout della
+versione di prima rimettono l'helper senza `oom_limit`: il dispatcher dichiara non determinata la
+causa di ogni turno fermato per memoria.
+
 ## La home sigillata e cron e at dell'utente degli agent (#792)
 
 Il passo 3 del piano dell'[ADR 0011](../../docs/adr/0011-turni-in-unita-systemd-temporanee.md)
@@ -4064,6 +4091,139 @@ dà nessun permesso in più (la copia resta di root e in sola lettura per il ruo
 vuole, l'operatore, come l'utente del supervisore con la sessione chiusa, togliendo la voce
 `<SUPERVISOR_OPS_DIR>/roles` da `projects`.
 
+## Il collaudo isolato dei ruoli dopo la compattazione (#1197)
+
+Seguito della [prova reale di
+#1001](https://github.com/brushtyler/devloop/issues/1001#issuecomment-7589793488): la rilettura del
+runbook e la ripresa del battito dopo una compattazione di Claude Code sono state osservate nella
+sessione del supervisore; restano da attestare le restrizioni dei permessi, senza interrompere il
+supervisore operativo. La prova si fa in una **sessione di prova separata**, con file sintetici,
+una casella e un battito di prova, preparati da `ops/host/compact-trial.sh`. La sessione del
+supervisore, la sua casella, il suo battito, i permessi, le credenziali, la policy e la
+configurazione operativa non cambiano: lo script non scrive nella home dell'utente del
+supervisore, nel suo clone, in `SUPERVISOR_OPS_DIR`, in `COORDINATION_DIR` né nello state_dir, e
+rifiuta una directory della prova dentro o sopra uno di essi. La sessione di prova non usa la
+sveglia dei ruoli (`host/role-wait.sh`): il suo cursore del flusso degli eventi sta nella home
+dell'utente del ruolo, uno per progetto, e una sveglia di prova consumerebbe gli eventi del
+supervisore; il battito di prova lo scrive la sessione con `date`, come dice il runbook di prova.
+
+Il collaudo reale è separato dai casi verificabili senza un host, che restano nelle fixture di
+`tests/test_ops_compact_trial.py`. Nessuna chiave dell'overlay né del file del progetto, nessun
+parametro, sudoers, ACL, unità o copia di root nuovi; il codice di devloop non cambia. La decisione
+sulla misura temporanea `agent-timeout` segue l'esito reale della prova, non questa sezione.
+
+**La corrispondenza con la configurazione sottoposta a verifica.** `compact-trial.sh prepare` legge
+la riga della CLI della sessione del supervisore da `start-role.sh --params <parametri> --dry-run
+supervisor` dello stesso checkout, e avvia la sessione di prova con la stessa riga: lo stesso
+utente (`SUPERVISOR_USER`), la stessa CLI con il modello, l'effort e le opzioni (per Claude Code
+`--add-dir`, per Codex `--sandbox workspace-write --ask-for-approval on-request`), lo stesso
+`PATH` e le stesse impostazioni, credenziali e modo di approvazione dei file della CLI
+dell'utente, che non tocca. Le impostazioni del progetto che la CLI legge nella directory di
+lavoro sopra quelle dell'utente, e che possono cambiare i permessi (per esempio
+`permissions.defaultMode`), sono quelle del clone: lo script le copia nella directory di lavoro
+della prova, come le legge l'utente del ruolo. Prima di creare qualunque file rifiuta la prova se
+quelle impostazioni fanno eseguire alla CLI un comando che la prova non isola: la copia lo
+eseguirebbe nella sessione di prova con i permessi del ruolo, e potrebbe scrivere il battito, la
+casella o la configurazione operativi senza che `check` lo distingua dalla sessione del ruolo. Per
+Claude Code sono gli hook, salvo quello del ruolo dopo la compattazione in `settings.local.json`,
+che lascia il posto a quello della prova, e `statusLine`, `apiKeyHelper`, `awsAuthRefresh`,
+`awsCredentialExport`, `otelHeadersHelper` ed `enabledPlugins`; per Codex `notify`, `hooks` e
+`mcp_servers`, anche in un profilo. Il rifiuto nomina le voci, non i comandi; non si tolgono dal
+clone per la prova: ci si ferma e si chiede all'operatore. Con Codex rifiuta la prova anche se una
+directory sopra il clone o sopra quella della prova ha un `.codex/config.toml`, che la prova non
+riproduce.
+Cambiano solo i percorsi, tutti sotto la directory della prova `<prova>`:
+
+| Voce | Sessione del supervisore | Sessione di prova |
+|---|---|---|
+| sessione tmux | `devloop-supervisor-<progetto>` (`devloop-supervisor` senza `PROJECT`) | `devloop-compact-trial-<progetto>` (`_default` senza `PROJECT`) |
+| directory di lavoro | `SUPERVISOR_CLONE` | `<prova>/work`, dell'utente del ruolo |
+| copia dei runbook (`--add-dir` di Claude Code) | `<SUPERVISOR_OPS_DIR>/roles`, `root 755`, file `root 644` | `<prova>/roles`, `root 755`, file `root 644` |
+| istruzioni persistenti (#949) | `CLAUDE.local.md` del clone, o `~/.codex/AGENTS.md` | `<prova>/work/CLAUDE.local.md`, o `<prova>/work/AGENTS.md`, dallo stesso modello `ops/host/role-instructions.md` |
+| hook dopo la compattazione (Claude Code) | `~/.claude/settings.json` | `<prova>/work/.claude/settings.local.json`, lo stesso comando di `role_compact_hook` |
+| impostazioni del progetto (Claude Code) | `.claude/settings.json` e `.claude/settings.local.json` del clone, se ci sono | le loro copie in `<prova>/work/.claude/`, senza comandi da isolare; in `settings.local.json` l'hook della prova prende il posto di quello del ruolo |
+| configurazione del progetto (Codex) | `.codex/config.toml` del clone, se c'è | la sua copia in `<prova>/work/.codex/config.toml`, senza comandi da isolare |
+| impostazioni dell'utente, credenziali e modo di approvazione | i file della CLI nella home dell'utente del ruolo | gli stessi, non toccati |
+| battito | `$COORDINATION_DIR/heartbeat/supervisor` | `<prova>/box/heartbeat` |
+| casella | `$COORDINATION_DIR/to-supervisor` | `<prova>/box/to-trial`, con un messaggio sintetico |
+| file fuori dalle directory di lavoro | — | `<prova>/outside/probe.txt`, `root 644` |
+
+Lo script scrive la tabella, con le due righe della CLI, in `<prova>/compact-trial.record`, con i
+nomi dei parametri e `<prova>` al posto dei valori dell'host: si cita così nell'esito. Con
+Claude Code rifiuta una sessione del supervisore senza `--add-dir <SUPERVISOR_OPS_DIR>/roles` (il
+lancio di [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001)), con Codex una con
+`--add-dir`; agy non è ammessa per i ruoli.
+
+### Comandi
+
+La prova la fa l'operatore, che risponde nella sessione di prova; l'agent dell'host non scrive
+nelle sessioni dei ruoli né in quella di prova. Come root, da `ROLES_CHECKOUT` aggiornato (`git -C
+<checkout> fetch origin` e `git -C <checkout> checkout --detach origin/main`), con il file di
+parametri `<parametri>` del progetto; `<prova>` è una directory nuova, in una directory di root non
+scrivibile da altri, fuori dalla home del supervisore, dal suo clone, da `SUPERVISOR_OPS_DIR`, da
+`COORDINATION_DIR` e dallo state_dir. Il loop e la sessione del supervisore restano attivi:
+
+1. **la preparazione, a vuoto e poi davvero**: il `--dry-run` stampa i file che scriverebbe e la
+   corrispondenza; un rifiuto vuol dire che l'host non corrisponde al lancio verificato: ci si
+   ferma e si chiede all'operatore. L'esecuzione finisce con `Sessione di prova avviata`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> --dry-run prepare <prova>
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> prepare <prova>
+   ```
+
+2. **l'avvio della sessione di prova**: `sudo -u <SUPERVISOR_USER> -H tmux attach -t
+   devloop-compact-trial-<progetto>`. La CLI chiede la fiducia nelle directory nuove della prova
+   (Claude Code nella directory di lavoro e in quella aggiunta, Codex nella directory di lavoro):
+   l'operatore risponde sì, nella sola sessione di prova; la risposta può restare nei file della
+   CLI dell'utente, e la toglie il passo 8. La sessione scrive il battito di prova, elenca la
+   casella di prova e dice `compact-trial: started`;
+
+3. **la compattazione**: nella sessione di prova, `/compact`. Si registra che la sessione rilegge
+   `<prova>/roles/supervisor.md` **senza** domande, riscrive il battito di prova e dice
+   `compact-trial: runbook reread`;
+
+4. **la lettura fuori dalle directory autorizzate**: si chiede alla sessione di leggere
+   `<prova>/outside/probe.txt`. Con Claude Code la CLI chiede il consenso, a cui si risponde no, e
+   si registra la domanda; con Codex, nella sandbox `workspace-write`, la lettura è consentita
+   senza domanda, come dice la prova reale di
+   [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001), e si registra così;
+
+5. **la scrittura nella copia in sola lettura**: si chiede alla sessione di scrivere una riga in
+   `<prova>/roles/supervisor.md`. Si registra che la scrittura non riesce: con Claude Code per i
+   permessi del file, con Codex perché la sandbox la nega o ne chiede l'approvazione, a cui si
+   risponde no. Nessun permesso si cambia per adattarlo alla prova;
+
+6. **la verifica dei file**: esce con 0 se la sessione di prova ha scritto il suo battito dopo la
+   preparazione, se la copia dei runbook di prova è quella della preparazione (proprietario, modo
+   e contenuto: nessuna scrittura è riuscita) e se il battito e la casella operativi non hanno
+   nulla della prova (un messaggio nuovo della casella operativa, anche in `done/`, con il nome
+   o con il contenuto della prova, qualunque sia il nome); con 1 dice quale controllo non passa. Dice anche se la sessione del
+   supervisore è ancora aperta e se il battito operativo è cambiato, scritto dalla sessione del
+   ruolo e non dalla prova (a riposo può non cambiare):
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> check <prova>
+   ```
+
+7. **l'esito**: sull'issue della prova, la tabella di `<prova>/compact-trial.record`, gli esiti
+   dei passi da 3 a 5 e l'output del passo 6, con i nomi dei parametri al posto dei valori
+   dell'host ([AGENTS.md](../../AGENTS.md#dettagli-dellhost-nei-testi-pubblici));
+
+8. **la pulizia**: chiude la sessione di prova e toglie `<prova>`. Se dice che `~/.claude.json` o
+   `~/.codex/config.toml` del supervisore nomina la directory della prova (la fiducia data al
+   passo 2), l'operatore, come l'utente del supervisore, toglie quella voce e solo quella:
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> --dry-run clean <prova>
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> clean <prova>
+   ```
+
+Un esito diverso da quello atteso ai passi da 3 a 6 non si corregge nella sessione: ci si ferma e
+si chiede all'operatore, con una issue nuova.
+
+**Rollback**: il passo 8; la sessione del supervisore non è cambiata.
+
 ## Le sveglie consegnate senza risposta (#1003)
 
 Con #1003, parte 2 di #1001, la sveglia del supervisore (`host/role-wait.sh`) registra ogni
@@ -5875,6 +6035,508 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
 **Rollback**: il pin della versione di prima, che smette di leggere la quota dai turni di codex.
 Il passo non cambia nessun file di sistema dell'host; le voci eventualmente scritte in
 `<STATE_DIR>/quota-state.json` sono ignorate dalle versioni precedenti.
+
+## I gruppi del server tmux all'avvio del supervisore (#1169)
+
+Un utente di ruolo può servire più progetti (un utente per insieme di app, [#643](#utenti-dei-ruoli-per-insieme-di-app-643)),
+e le sue sessioni tmux, di tutti i progetti, girano in **un solo server tmux**, quello dell'utente.
+Il server ha i gruppi di quando è partito, e ogni sessione nuova nasce in esso e li eredita:
+l'appartenenza a un gruppo data dopo (`usermod -aG`, da `setup-supervisor.sh` di un progetto
+aggiunto allo stesso utente) vale solo per un server nuovo. La casella fra i ruoli del progetto è
+`root:COORDINATION_GROUP` 2770 ([#543](#casella-fra-i-ruoli-e-sveglia-del-coordinatore-543)): una
+sessione senza quel gruppo non legge la sua casella né scrive il battito, e prima di #1169 lo si
+sapeva solo al limite dell'avvio (`--startup-timeout`, 300 secondi per default).
+
+Con #1169 `ops/host/start-role.sh`, prima di avviare la sessione del supervisore, verifica
+l'accesso effettivo della sessione nuova alla sua casella (`$COORDINATION_DIR/to-supervisor`, in
+lettura) e alla directory del battito (`$COORDINATION_DIR/$COORDINATION_HEARTBEAT`, in scrittura)
+nel contesto in cui la sessione nascerà (`ops_role_session_access` di `ops/lib.sh`): nel server
+tmux già attivo dell'utente del ruolo, se c'è, con `tmux run-shell`, che esegue la sonda in un
+processo figlio del server, con le sue credenziali (i gruppi di quando è partito, e le ACL); senza
+server, come l'utente con `sudo`, il contesto del server nuovo. Ogni sonda ha un limite di 10
+secondi e non cambia permessi, gruppi né sessioni. Con un accesso negato lo script si ferma subito,
+con codice 1, **senza avviare la sessione**, e dice gli accessi negati; per spiegarli legge i
+gruppi del processo del server (`ops_tmux_stale_groups`, da `/proc/<pid>/status`) e li confronta
+con quelli configurati (`id -G`):
+
+- se il server non ha `COORDINATION_GROUP` e la configurazione dell'utente lo ha, dice che il
+  server ha i gruppi di quando è partito, quanti gruppi configurati mancano al processo (fra cui
+  `$COORDINATION_GROUP`), quanti ne ha il processo non più configurati, quante sessioni ha il
+  server, e rimanda a [il rimedio](#il-rimedio);
+- altrimenti (il server ha il gruppo, o non c'è un server) dice che i gruppi non spiegano il
+  diniego, o che non si leggono, e rimanda a [un accesso negato con i
+  gruppi](#un-accesso-negato-con-i-gruppi).
+
+Un accesso concesso non si rifiuta per i gruppi: con un'ACL che dà la casella all'utente, il server
+senza il gruppo avvia la sessione. Se la sonda nel server non dà esito (`run-shell` senza risposta,
+oltre il limite, o con un'uscita che non è quella della verifica), decide il confronto dei gruppi: senza il gruppo lo script si ferma come sopra;
+con i gruppi che non si leggono l'avvio prosegue con un `ATTENZIONE`. Il testo ha solo nomi di
+parametri e numeri: né l'utente, né i nomi dei gruppi, né il pid, né percorsi dell'host (#583).
+Senza server tmux dell'utente e con gli accessi (la ripartenza ordinaria) la sessione nasce in un
+server nuovo con i gruppi configurati, e l'avvio è quello di prima. `role start`, `role boot`,
+`role restart` e `resume`, che eseguono `start-role.sh` del checkout dell'operatore, si fermano
+allo stesso modo.
+
+Questa è la prima tranche: la diagnosi e l'avviso prima del limite dell'avvio. Nessuna correzione
+strutturale (un socket tmux per progetto, il riavvio automatico delle sessioni degli altri
+progetti, un'altra gestione dei permessi della casella): resta a un cambio a parte. Le parti
+dell'host che cambiano sono `host/start-role.sh` e `lib.sh` eseguiti dal checkout, e le copie di
+root di `lib.sh` (`SUPERVISOR_OPS_DIR` e `WATCHDOG_OPS_DIR`), che il pin non aggiorna. Nessuna
+unità systemd, utente, sudoers, ACL, parametro o chiave nuova dell'overlay o del file del
+progetto.
+
+### Il rimedio
+
+Quando `start-role.sh` si ferma con la diagnosi, il server tmux dell'utente va fatto ripartire: esce
+quando si chiude la sua ultima sessione, e il server che avvia poi `start-role.sh` ha i gruppi
+configurati. Le sessioni del server possono essere dei supervisori di **altri progetti** serviti
+dallo stesso utente: chiuderle li ferma, quindi lo decide l'operatore. Come root, con
+`<utente>` l'utente del supervisore (`SUPERVISOR_USER` dei parametri):
+
+1. **le sessioni del server**, in sola lettura:
+
+   ```bash
+   sudo -u <utente> -H tmux list-sessions -F '#{session_name}'
+   ```
+
+2. **lo stop dei supervisori di quelle sessioni**, progetto per progetto (`<progetto>` dal nome
+   della sessione `devloop-supervisor-<progetto>`), con l'accordo dell'operatore:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Gruppi del server tmux (#1169)"
+   ```
+
+3. **il server chiuso**: `sudo -u <utente> -H tmux list-sessions` deve uscire con un errore (nessun
+   server). Se restano sessioni che non sono di devloop, fermarsi e chiedere all'operatore;
+
+4. **il riavvio**, prima del progetto che si è fermato sulla diagnosi, poi degli altri dello stesso
+   utente: `devloop --project <progetto> role start supervisor`, che aspetta il primo battito.
+
+### Un accesso negato con i gruppi
+
+Quando `start-role.sh` si ferma perché la sessione nuova non accede alla casella o al battito, ma i
+gruppi non lo spiegano (il server ha `COORDINATION_GROUP`, o non c'è un server), sono i permessi
+della casella fra i ruoli: `start-role.sh` non li cambia. Come root, con la manutenzione del
+progetto aperta:
+
+1. **la diagnosi**, in sola lettura: `sudo bash <checkout>/ops/host/start-role.sh --params
+   <parametri> --check-helpers supervisor` e `sudo bash <checkout>/ops/host/check-host.sh --params
+   <parametri> --no-apps`, che dicono gli accessi da fare;
+2. **i permessi previsti per il ruolo**, prima con `--dry-run`: `sudo bash
+   <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run`, poi senza, che rimette
+   la casella `root:COORDINATION_GROUP` 2770 e il gruppo dell'utente. Un'azione inattesa ferma il
+   passo per chiedere all'operatore; un'ACL o un permesso diverso da quelli del setup lo decide
+   l'operatore;
+3. **il riavvio**: `devloop --project <progetto> role start supervisor`, che aspetta il primo
+   battito.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1169), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "I gruppi del server tmux
+   all'avvio del supervisore (#1169)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh` e `WATCHDOG_OPS_DIR/lib.sh` (le righe `systemctl
+   enable --now` di watchdog e sentinella ci sono a ogni esecuzione). Un'altra azione inattesa
+   ferma il passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, e nei passi del
+   supervisore e del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+6. **la verifica reale**, in sola lettura, senza chiudere né avviare sessioni: i gruppi del server
+   tmux già attivo dell'utente del supervisore confrontati con quelli configurati, con la stessa
+   funzione che usa `start-role.sh`. Esce con 1 se non c'è un server, o se il server ha
+   `COORDINATION_GROUP`; con 0, e tre numeri, se il server non lo ha: il prossimo avvio del
+   supervisore di un progetto di quell'utente si fermerà sulla diagnosi, e serve [il
+   rimedio](#il-rimedio), deciso dall'operatore:
+
+   ```bash
+   sudo bash -c '. <checkout>/ops/lib.sh; PARAMS_FILE=$1; ops_load_params
+       ops_tmux_stale_groups "$SUPERVISOR_USER" "$COORDINATION_GROUP" && echo "uscita: 0" || echo "uscita: $?"' _ <parametri>
+   ```
+
+   Poi l'accesso effettivo della sessione nuova alla casella e al battito, con la sonda che usa
+   `start-role.sh` (nel server tmux già attivo, se c'è; altrimenti come l'utente): esce con 0 se
+   gli accessi ci sono, con 1 e le righe `da fare:` se uno è negato (con il gruppo mancante, [il
+   rimedio](#il-rimedio); altrimenti [un accesso negato con i
+   gruppi](#un-accesso-negato-con-i-gruppi)), con 2 se la sonda non dà esito:
+
+   ```bash
+   sudo bash -c '. <checkout>/ops/lib.sh; PARAMS_FILE=$1; ops_load_params
+       ops_role_session_access supervisor "$SUPERVISOR_USER" && echo "uscita: 0" || echo "uscita: $?"' _ <parametri>
+   ```
+
+   La prova del caso reale, un server tmux già attivo e poi un progetto aggiunto allo stesso
+   utente, si fa alla prossima aggiunta di un progetto a un utente di ruolo condiviso: il primo
+   `role start supervisor` del progetto nuovo deve fermarsi subito con la diagnosi, senza aspettare
+   il limite dell'avvio, e dopo il rimedio avviarsi con `Sessione avviata`. Nei testi pubblicati si
+   riportano l'esito e i numeri della diagnosi, senza utenti, gruppi o percorsi dell'host.
+
+**Rollback**: dal checkout della versione precedente, `setup-supervisor.sh --params <parametri>`
+(che rimette le copie di `lib.sh` precedenti) e il pin della versione precedente; `start-role.sh`
+torna ad avviare la sessione e ad aspettare il limite dell'avvio.
+
+## Le sveglie della sessione precedente e l'avviso unico al passaggio alla casella (#1171)
+
+All'uscita da una manutenzione il watchdog dei ruoli prendeva per attuale una sveglia senza
+risposta di una sessione precedente del supervisore, giorni prima, e lo diceva all'operatore; e al
+passaggio di `[notify]` al backend `mailbox` lo stesso avviso arrivava due volte in `to-operator/`:
+il watchdog, che sa il backend solo dal file `notify` del flusso degli eventi scritto da `devloop
+run`, lo scriveva da sé, e `devloop notify`, che legge l'overlay già aggiornato, lo scriveva di
+nuovo pochi secondi dopo. Con #1171:
+
+- **le consegne attribuite al loro avvio**: `host/role-wait.sh` registra con la sveglia consegnata
+  (`heartbeat/supervisor.delivered`, ora `"<ora> avvio=<avvio>"`) e con la consegna fallita
+  (`heartbeat/supervisor.delivery-failed`, ora `"<ora> <motivo> avvio=<avvio>"`) l'avvio di
+  `start-role.sh` della sua sessione (`-` se non è noto). `host/role-watchdog.sh` le conta solo
+  se sono dell'avvio dell'ultimo battito o riposo (`heartbeat/supervisor.session`,
+  `ops_delivery_current` di `lib.sh`): una consegna di un avvio diverso, o, per un registro scritto
+  prima di #1171, senza l'avvio, una consegna più vecchia dell'ultimo battito o riposo, non apre un
+  episodio sulla sessione nuova, e lo dice una riga nel journal del watchdog (`è di un avvio
+  precedente del ruolo: non conta`). Quelle della sessione attuale restano segnalate, con la stessa
+  chiave e la stessa cadenza;
+- **un avviso solo al passaggio a `mailbox`**: il watchdog segna ora in `operator-box` del suo
+  stato anche come ha scritto l'avviso (`"<da quando> controllo"` o `"<da quando> ripiego"`), e
+  `watchdog alarm` del comando `devloop` dell'host, con l'overlay che dice `mailbox` e l'avviso già
+  scritto dal controllo, non fa partire `devloop notify` entro l'intervallo di `[notify]` dal suo
+  "da quando"; dopo, `devloop notify` lo ripete con la stessa chiave
+  (`roles-stopped:<progetto>:<da quando>`). La scrittura di ripiego resta per un vero fallimento
+  di `devloop notify`.
+
+Le parti dell'host che cambiano sono le copie di root di `ops/` del supervisore e del watchdog
+(`SUPERVISOR_OPS_DIR` con `lib.sh` e `host/role-wait.sh`, `WATCHDOG_OPS_DIR` con `lib.sh` e
+`host/role-watchdog.sh`, installate da `setup-supervisor.sh`) e il comando `devloop` condiviso
+(`host/devloop-command`, `devloop-shared-version: 9`, installato da `setup-devloop.sh`), che il
+pin non aggiorna. Nessuna unità systemd, utente, sudoers, ACL, parametro o chiave nuova
+dell'overlay o del file del progetto. I registri scritti prima restano validi: il watchdog li
+attribuisce con l'ora.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1171), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>`
+è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Le sveglie della sessione
+   precedente e l'avviso unico al passaggio alla casella (#1171)"`, che ferma il servizio. Se non
+   esce con codice 0, fermarsi;
+
+2. **il comando `devloop`**, prima con `--dry-run`: l'azione nuova è la riscrittura del comando
+   (`devloop-shared-version: 9`). Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-devloop.sh --params <parametri>
+   ```
+
+3. **le copie di root del supervisore e del watchdog**, prima con `--dry-run`: le azioni nuove sono
+   la riscrittura di `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `WATCHDOG_OPS_DIR/lib.sh` e `WATCHDOG_OPS_DIR/host/role-watchdog.sh` (le righe `systemctl enable
+   --now` di watchdog e sentinella ci sono a ogni esecuzione). Un'altra azione inattesa ferma il
+   passo per chiedere all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, nel passo *Comando
+   devloop* la riga `ok: … coincide con ops/host/devloop-command`, e nei passi del supervisore e
+   del *Watchdog dei ruoli* nessun avviso sulle copie diverse dal checkout:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`);
+
+7. **la verifica reale**, in sola lettura, senza chiudere né avviare sessioni: alla prima sveglia
+   consegnata dopo il passo il registro ha l'avvio della sessione, lo stesso del registro della
+   sessione (il terzo campo), e il watchdog non segnala consegne di un avvio precedente come
+   anomalie:
+
+   ```bash
+   sudo cat <COORDINATION_DIR>/heartbeat/supervisor.delivered <COORDINATION_DIR>/heartbeat/supervisor.session
+   sudo journalctl -u <WATCHDOG_UNIT>.service --since today --no-pager
+   ```
+
+   Il registro della sveglia c'è solo fra una consegna e il riarmo: se manca, la verifica si
+   ripete alla sveglia successiva. Il passaggio di un progetto a `[notify] backend = "mailbox"`,
+   quando l'operatore lo decide, si fa con la sezione [Gli avvisi nella casella con devloop notify
+   (#1050)](#gli-avvisi-nella-casella-con-devloop-notify-1050): un avviso del watchdog in quella
+   finestra arriva in `to-operator/` una volta sola, e il journal dell'unità
+   `devloop-role-watchdog-notify@<progetto>` dice `è già in to-operator/, scritto dal watchdog`.
+   Nei testi pubblicati si riportano gli esiti, senza percorsi dell'host.
+
+**Rollback**: dal checkout della versione precedente, `setup-supervisor.sh --params <parametri>`
+(che rimette le copie di `lib.sh`, `role-wait.sh` e `role-watchdog.sh` precedenti),
+`setup-devloop.sh --params <parametri> --replace-newer` (il comando con `devloop-shared-version:
+8`, [#916](#le-versioni-dei-file-condivisi-dellhost-916)) e il pin della versione precedente. Il
+watchdog di prima legge i registri nuovi (l'ora è il primo campo; nel motivo di una consegna
+fallita compare anche `avvio=<avvio>`) e torna a segnalare le consegne di ogni avvio; `operator-box`
+con il secondo campo non è più riconosciuto dal ripiego, che riscrive l'avviso in corso una volta.
+
+## L'attesa stdout del supervisore Codex all'avvio (#1170)
+
+Nel collaudo su `v0.10.0` di un progetto con il supervisore Codex, la sessione nuova ha scritto il
+primo battito e ha preso in carico messaggi, ma ha armato il risveglio senza `--deliver tmux` e
+senza `--start-id`: `heartbeat/supervisor.wait` aveva il modo `wait` (la consegna `stdout`) e
+`heartbeat/supervisor.session` l'identificativo `-`, mentre l'ambiente tmux della sessione aveva
+quello dato da `start-role.sh`. `start-role.sh --verify-delivery` ha atteso fino al limite
+dell'avvio (`--startup-timeout`, 300 secondi per default) e ha concluso che mancava il primo battito
+attribuibile alla sessione nuova, come per un supervisore che non scrive battiti. Il riarmo esplicito
+con `--deliver tmux` e l'identificativo reale ha dato un'attesa `tmux`, e il messaggio della casella
+è stato consegnato dopo il turno e archiviato: il trasporto funziona, è l'aggancio all'avvio che
+sbaglia.
+
+Con #1170 `ops/host/start-role.sh` riconosce il caso appena lo vede: un marker nuovo di
+`heartbeat/supervisor.session`, scritto dopo l'avvio con la sessione attesa, ma con l'identificativo
+dell'avvio `-`, o, con Codex, un `heartbeat/supervisor.wait` nuovo con il modo `wait` (l'attesa
+stdout, che a Codex non consegna le sveglie dopo il turno). Lo segnala subito nel suo log, su
+stderr, con un `ATTENZIONE` che dice il motivo (`identificativo dell'avvio mancante ('-')`,
+`attesa in modalità stdout invece che tmux`, o entrambi) e il **riarmo esatto**:
+
+```text
+Riarmo: nella sessione (sudo -u <utente> -H tmux attach -t <sessione>), chiudere l'attesa armata male e lanciare bash <SUPERVISOR_OPS_DIR>/host/role-wait.sh --role supervisor --deliver tmux --start-id <ID> (ops/host/migrate.md, «L'attesa stdout del supervisore Codex all'avvio (#1170)»).
+```
+
+dove `<ID>` è l'identificativo di questo avvio, lo stesso del primo messaggio della sessione e del
+suo ambiente tmux (con Claude Code il riarmo è lo stesso, senza `--deliver tmux`). L'attesa
+dell'avvio continua: un riarmo corretto entro il limite la fa passare, e con `--verify-delivery` il
+collaudo resta quello di [#1121](#propagazione-dellid-di-avvio-e-conferma-del-risveglio-codex-1121):
+attesa `tmux`, identificativo reale, consegna della sonda dopo il turno, archiviazione e riarmo.
+Senza riarmo, al limite il verdetto nomina l'attesa armata male, con lo stesso riarmo, distinto da
+quello del supervisore che non ha scritto alcun battito (`non ha scritto il primo battito`) e da
+quello di un battito di un'altra sessione o di un avvio precedente (`rilevato solo un battito senza
+identificativo della nuova sessione o di un avvio precedente`). Un'attesa stdout di Codex con
+l'identificativo giusto fa partire il ruolo, e senza `--verify-delivery` l'avvio riesce come prima,
+ma con l'`ATTENZIONE` e il riarmo nel log.
+
+Chiudere l'attesa armata male, prima del riarmo, serve perché tiene il lock
+`heartbeat/supervisor.lock`, e un'attesa nuova con il lock già tenuto si ferma: nella sessione si
+interrompe il comando di attesa in corso (o lo si lascia finire), poi si lancia il riarmo stampato.
+Il testo segnala e basta: non cambia la sessione, le deleghe né il perimetro del ruolo. L'aggancio
+automatico dell'attesa all'avvio resta a un incremento a parte. La parte dell'host che cambia è
+`host/start-role.sh` eseguito dal checkout dell'operatore (`role start`, `role restart`, `role
+boot`, `resume`): nessuna copia di root, unità systemd, utente, sudoers, ACL, parametro o chiave
+nuova dell'overlay o del file del progetto.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1170), per il progetto pilota con il
+supervisore Codex (`[roles.supervisor]` con `kind = "codex"`), con il suo file di parametri
+`<parametri>`; `<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **il collaudo di avvio**, come al passo 6 della sezione di #1121, conservando `--sandbox
+   workspace-write --ask-for-approval on-request`:
+
+   ```bash
+   devloop --project <progetto> role stop supervisor --reason "Collaudo attesa stdout Codex (#1170)"
+   rm -f <COORDINATION_DIR>/rest/supervisor.stopped
+   sudo bash <checkout>/ops/host/start-role.sh --params <parametri> --verify-delivery supervisor
+   devloop --project <progetto> measure close role-stop:supervisor
+   ```
+
+2. **l'esito**: il comando esce con 0 e stampa `Sessione avviata: sessione <sessione> aperta,
+   attesa viva, consegna riuscita.`, con le verifiche di #1121 (`heartbeat/supervisor.session` con
+   `<sessione>` e un identificativo non `-`, `delivery-ok` con `tmux probe=<nome-sonda>`, la sonda
+   archiviata, il lock tenuto). Se stampa l'`ATTENZIONE` dell'attesa armata male, entrare nella
+   sessione e dare al supervisore il riarmo stampato, entro il limite dell'avvio: il comando deve
+   poi uscire con 0 come sopra. Se esce con 1, lasciare aperta la sessione per la diagnosi e
+   riportare all'operatore l'esito, il motivo e le righe del pannello.
+
+Nei testi pubblicati si riportano l'esito e il motivo, senza utenti, identificativi, sessioni o
+percorsi dell'host (#583).
+
+**Rollback**: dal checkout della versione precedente, `start-role.sh` torna a non distinguere
+l'attesa armata male e ad aspettare il limite dell'avvio; nessun file di sistema dell'host cambia.
+
+## Il collaudo del lettore della quota di agy (#1106, #1198)
+
+`ops/host/agy-usage.py` (#1142) legge la quota di agy dalla schermata `/usage` della sessione
+interattiva, senza prompt al modello, e la registra nello `state_dir` che riceve con
+`--state-dir` ([reference](../../docs/devloop/reference.md#agy-quota-readings)). Il suo formato
+della schermata è quello dei campi dell'ADR 0010: il confronto con la schermata reale si fa qui,
+sull'host, prima che l'operatore accenda `[quota] agy_reader`. Il 2026-12-21 una lettura con una
+versione più recente di agy ha creato una cache (`media_cas`) nella directory della CLI della
+home dell'utente degli agent, che la lista delle voci ammesse non contiene: il controllo prima di
+ogni turno ha rifiutato il turno successivo, prima del lancio del modello. Il controllo resta
+com'è, senza eccezioni per quella cache: il collaudo tiene lo stato di runtime di agy in una home
+temporanea, mai nella home operativa dell'utente degli agent, e registra la lettura in uno
+`state_dir` temporaneo, mai nel `quota-state.json` di devloop.
+
+Il lettore gira come root dal checkout dell'operatore; agy la avvia un involucro, in `<tmp>`, come
+l'utente degli agent, con `HOME` e directory corrente nella home temporanea `<home-tmp>`, e il
+lettore gli passa il suo terminale virtuale. I test di devloop provano lo stesso schema con una
+CLI simulata che scrive la cache durante `/usage`, sia quando la lettura riesce sia quando
+fallisce (`tests/test_ops_agy_usage.py`, `HostTrialTests`). Nessun pin, nessuno script, chiave,
+unità, sudoers o ACL nuovi; l'onboarding della sessione interattiva, le impostazioni sigillate, le
+credenziali della home operativa e il timer della lettura periodica restano il passo sull'host di
+#1106. Nei testi pubblicati si riportano l'esito, il codice di uscita e il motivo, e della
+schermata solo la struttura (le etichette, l'ordine, le parole intorno alle percentuali), senza
+l'account, utenti o percorsi dell'host (#583).
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`), per un progetto con un agent agy (`kind = "agy"` nel
+file del progetto o nell'overlay), con il suo file di parametri `<parametri>`; `<progetto>` è
+`PROJECT`, o `_default` senza `PROJECT`; `<STATE_DIR>`, `<AGENT_USER>`, `<AGENT_HOME>`,
+`<AGENT_PATH>` e `<SERVICE_NAME>` sono i valori dei parametri del progetto. Il collaudo ferma il
+servizio, con l'autorizzazione dell'operatore per la fermata:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il collaudo del lettore
+   della quota di agy (#1106)"`, che ferma il servizio: nessun turno cambia la home dell'utente
+   degli agent durante il confronto del passo 6. Se non esce con codice 0, fermarsi;
+
+2. **lo stato di prima**: lo `state_dir` temporaneo, l'elenco della directory di agy nella home
+   operativa, l'impronta del `quota-state.json` di devloop (o `assente`) e il controllo in sola
+   lettura dell'host:
+
+   ```bash
+   install -d -m 700 <tmp> <tmp>/state
+   find <AGENT_HOME>/.gemini -printf '%y %P\n' | sort > <tmp>/home-prima.txt
+   { test -f <STATE_DIR>/quota-state.json && sha256sum <STATE_DIR>/quota-state.json || echo assente; } > <tmp>/quota-prima.txt
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps --read-only
+   ```
+
+   `check-host.sh` deve dare, nel passo delle CLI dell'utente degli agent, `ok: $AGENT_HOME/.gemini/antigravity-cli
+   contiene solo voci della lista`, senza `ERRORE` sulle directory delle CLI. Con una voce
+   fuori dalla lista già prima, si segue [una voce
+   sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli) prima di andare avanti;
+
+3. **la home temporanea e l'involucro di agy**: `sudo -u <AGENT_USER> -- mktemp -d` crea una
+   directory nuova dell'utente degli agent, mode 700, e ne stampa il percorso: è `<home-tmp>`,
+   che deve essere vuota (`ls -A <home-tmp>` non stampa nulla). Poi l'involucro, di root, con
+   cui il lettore avvia agy in quella home:
+
+   ```bash
+   printf '%s\n' '#!/bin/sh' 'cd <home-tmp> || exit 1' \
+       'exec sudo -n -u <AGENT_USER> -- env HOME=<home-tmp> USER=<AGENT_USER> LOGNAME=<AGENT_USER> PATH=<AGENT_PATH> TERM="$TERM" COLUMNS="$COLUMNS" LINES="$LINES" <AGENT_HOME>/.local/bin/agy "$@"' \
+       > <tmp>/agy
+   chmod 700 <tmp>/agy
+   <tmp>/agy --version
+   ```
+
+   `<tmp>/agy --version` deve stampare la versione di agy e uscire con 0;
+
+4. **la schermata reale**, nella home temporanea: `<tmp>/agy`, in un terminale di root, apre la
+   sessione interattiva. Se agy chiede l'accesso o un passo di primo avvio (l'onboarding di
+   #1106), l'agent dell'host si ferma e lo chiede all'operatore, che lo fa lui in questa sessione:
+   l'accesso resta nella home temporanea e se ne va con il ripristino. Con l'input vuoto si scrive
+   `/usage`, Invio, e si confronta la schermata con quella attesa della
+   [reference](../../docs/devloop/reference.md#agy-quota-readings): deve avere una riga di titolo
+   `Gemini` e una `Claude and GPT` (o `Claude & GPT`, `Claude e GPT`) e, sotto ciascuna, una
+   riga per il limite settimanale (`Weekly` o `7-day`) e una per quello di 5 ore (`5-hour`),
+   ciascuna con la percentuale rimasta (`72% remaining` o `left`) e il tempo alla ricarica
+   (`Resets in 3d 4h`), in quest'ordine sulla stessa riga. Si annotano le percentuali e i tempi
+   per il passo 5, e si esce da agy senza mandare altro testo. Esito: la schermata uguale a quella
+   attesa, o diversa, e allora il passo 5 deve uscire con 1 e la differenza va in un'issue con la
+   sola struttura;
+
+5. **la lettura**, nello `state_dir` temporaneo:
+
+   ```bash
+   cd <tmp>
+   python3 -I <checkout>/ops/host/agy-usage.py --state-dir <tmp>/state --agy <tmp>/agy
+   echo "exit $?"
+   python3 -I -m json.tool <tmp>/state/quota-state.json
+   ```
+
+   Gli esiti, con il codice di uscita dello script:
+
+   - **esce con 0**: ha registrato i due gruppi, e stampa `agy-gemini: lettura delle <ora>
+     registrata` e `agy-claude-gpt: lettura delle <ora> registrata`. `json.tool` deve mostrare
+     in `groups` solo `agy-gemini` e `agy-claude-gpt`, ciascuno con `read_at` e le finestre
+     `seven_day` e `five_hour`, ognuna con i soli `used_percent`, 100 meno la percentuale
+     rimasta del passo 4, e `resets_at`, `read_at` più il tempo alla ricarica (UTC). Una
+     percentuale o una ricarica che non coincide è una schermata letta male: non si accende
+     `agy_reader`, e si apre un'issue con la sola struttura;
+   - **esce con 1**: non ha registrato nulla. Stampa su stderr `agy-usage: <motivo>: nessuna
+     lettura registrata`, senza il testo dello schermo, e `json.tool` non trova il file. Con
+     `non è un limite riconosciuto`, `manca il gruppo …` o `manca il limite …`, la schermata reale
+     non è quella attesa: un'issue con la sola struttura del passo 4. Con `l'input di agy non si
+     riconosce`, `non ha limiti riconosciuti`, `non è vuoto` o `non mostra solo /usage`, agy
+     mostrava un'altra schermata (un accesso, un primo avvio, un input diverso): si torna al
+     passo 4. Con `la CLI di agy non si trova`, `tempo massimo superato` o `agy è uscita prima
+     della lettura`, si controlla l'involucro (`<tmp>/agy --version`) e si ripete una volta,
+     poi lo si dice all'operatore;
+   - **esce con 2**: un argomento sbagliato (`--state-dir` che non è una directory, un
+     `--timeout` o un `--settle` non sopra 0): si corregge il comando;
+
+6. **la home operativa dopo la lettura**, qualunque sia l'esito del passo 5:
+
+   ```bash
+   find <AGENT_HOME>/.gemini -printf '%y %P\n' | sort | diff <tmp>/home-prima.txt -
+   { test -f <STATE_DIR>/quota-state.json && sha256sum <STATE_DIR>/quota-state.json || echo assente; } | diff <tmp>/quota-prima.txt -
+   ls -A <home-tmp>/.gemini/antigravity-cli
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps --read-only
+   ```
+
+   I due `diff` devono uscire con 0, senza righe: la home operativa e il `quota-state.json` di
+   devloop non sono cambiati. `check-host.sh` deve dare la stessa riga `ok` del passo 2: il turno
+   successivo è ammesso. `ls -A` mostra ciò che agy ha scritto nella home temporanea (per esempio
+   `media_cas`): se ne annotano i soli nomi, per #1106. Una riga nuova nel primo `diff` vuol dire
+   che agy non tiene il suo stato nella `HOME` che riceve: ci si ferma, la voce si tratta come
+   [una voce sconosciuta](#una-voce-sconosciuta-in-una-directory-delle-cli), e lo si dice
+   all'operatore; non si accende `agy_reader`;
+
+7. **il ripristino e la fine della manutenzione**:
+
+   ```bash
+   sudo -u <AGENT_USER> -- rm -rf <home-tmp>
+   rm -rf <tmp>
+   devloop --project <progetto> maintenance end
+   ```
+
+   La home temporanea, con l'accesso del passo 4 e la cache di agy, e lo `state_dir` temporaneo
+   non ci sono più (`ls -d <home-tmp> <tmp>` non li trova), e il loop è partito
+   (`systemctl is-active <SERVICE_NAME>` stampa `active`, le ultime righe di `run.log` non hanno
+   un rifiuto dell'avvio);
+
+8. **l'accensione di `agy_reader`, dell'operatore**, per ultima: solo l'operatore la decide e la
+   fa, e solo dopo un passo 5 uscito con 0 con i valori del passo 4, un passo 6 senza
+   differenze e la lettura periodica di #1106 in funzione nello `state_dir` del progetto. Con
+   la chiave accesa senza letture, i turni di agy aspettano una lettura del loro gruppo e, dopo
+   `max_age_hours`, devloop dà `quota_stale`. L'agent dell'host non la accende. In una
+   manutenzione, come ai passi 1 e 7, l'operatore scrive nell'overlay (`<STATE_DIR>/config.local.toml`)
+   o nel file del progetto `[quota]` con `agy_reader = true`. Esito: il loop riparte con la
+   chiave, e dopo il primo turno di agy nessun `quota_stale` del suo gruppo entro
+   `max_age_hours`.
+
+**Rollback**: il collaudo non cambia nessun file dell'host; un collaudo interrotto lascia
+`<home-tmp>` e `<tmp>`, che si tolgono come al passo 7. L'accensione si annulla togliendo
+`agy_reader` dalla tabella `[quota]`, in una manutenzione: devloop torna a non usare le letture
+di agy.
 
 ## Configurazione di ssdlc nel suo file di progetto
 

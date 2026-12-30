@@ -32,6 +32,7 @@ if _TESTS_DIR not in sys.path:
 from helpers import devloop_project
 from helpers.devloop_fakes import META, SHA1, FakeGH, FakeIdentities, SnapshotGH
 from helpers.github_graphql import query_of
+from helpers.processes import wait_gone
 
 # The tests describe one action at a time (the default); parallel actions (#176) have their own
 # tests in test_devloop_parallel.py. The configuration is this repository's (ADR 0006, R3).
@@ -2390,6 +2391,7 @@ class FakeWS:
         self.pushes = []
         self.auths = []
         self.pushed_commits = []
+        self.remote = {}  # branch -> the commit the pushes left it at (#1160)
         self.spans = []
         self.removed = []
         self.touched = False  # a reviewer wrote to the PR worktree
@@ -2567,10 +2569,17 @@ class FakeWS:
     def binary_files(self, path, since, until='HEAD'):
         return []  # the binary files of a commit (#627)
 
-    def push(self, path, branch, replace=False, auth=None, commit=None):
+    def push(self, path, branch, replace=False, auth=None, commit=None, lease=None):
+        if lease is not None and self.remote.get(branch, '') != lease:
+            raise WorkspaceError(f'git push --force-with-lease: ! [rejected] {branch} '
+                                 '(stale info)')
         self.pushes.append((branch, replace))
         self.auths.append(auth)
         self.pushed_commits.append(commit)
+        self.remote[branch] = commit or self._head
+
+    def remote_head(self, path, branch, auth=None):
+        return self.remote.get(branch, '')
 
     def diff_stat(self, path):
         return ' x.py | 2 +-'
@@ -3540,39 +3549,21 @@ class CredentialIsolationTests(unittest.TestCase):
     def test_a_timeout_stops_the_whole_process_group(self):
         # Codex review of #75: when the test command timed out, the parallel runner's workers
         # kept running; an agent CLI's background commands would too.
-        import time
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / 'pid'
             command = f'sleep 60 & echo $! > {pid_file}; wait'
             passed, tail = Workspace(tmp, '.state', 'main').run_tests(tmp, command, 1)
             self.assertFalse(passed)
             self.assertIn('timed out', tail)
-            pid = int(pid_file.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
-                os.kill(pid, 9)
-                self.fail('the background child outlived the timeout')
+            wait_gone(self, int(pid_file.read_text()), 'the background child outlived the timeout')
             runner = agents.AgentRunner(Path(tmp) / 'logs', 1)
             agent = SimpleNamespace(key='x', kind='claude', model='m', effort='e', write_args=(),
                                     review_args=())
             with mock.patch.object(agents, 'build_command', return_value=(['bash', '-c', command], None)), \
                     self.assertRaisesRegex(agents.AgentError, 'timed out'):
                 runner.run(agent, 'write', 'p', 'implement', tmp, 'label')
-            pid = int(pid_file.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
-                os.kill(pid, 9)
-                self.fail('the agent background child outlived the timeout')
+            wait_gone(self, int(pid_file.read_text()),
+                      'the agent background child outlived the timeout')
 
     def test_a_timeout_does_not_wait_for_an_escaped_descendant(self):
         # Codex review of #75, round 2: a child in its own session keeps the pipes open after the
@@ -3633,6 +3624,31 @@ class CredentialIsolationTests(unittest.TestCase):
                          ('x-agent[bot]', 'e@x'))
         ws.push('/wt', 'agent/issue-7')
         self.assertEqual(calls[-1], (['git', 'push', 'origin', 'HEAD:refs/heads/agent/issue-7'], None))
+
+    def test_push_under_a_lease_and_the_remote_head(self):
+        # #1160: the branch read on the remote, and a push that does not overwrite it when it
+        # moved since the read.
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, work = Path(tmp) / 'remote.git', Path(tmp) / 'work'
+            self.git('init', '-q', '--bare', str(remote), cwd=tmp)
+            self.git('init', '-q', str(work), cwd=tmp)
+            self.git('remote', 'add', 'origin', str(remote), cwd=work)
+            ident = ['-c', 'user.name=t', '-c', 'user.email=t@x']
+            self.git(*ident, 'commit', '-q', '--allow-empty', '-m', 'one', cwd=work)
+            ws = Workspace(work, '.state', 'main')
+            one = ws.head(work)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), '')
+            ws.push(work, 'agent/issue-7', replace=True, commit=one, lease='')
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), one)
+            self.git(*ident, 'commit', '-q', '--allow-empty', '-m', 'two', cwd=work)
+            two = ws.head(work)
+            with self.assertRaises(WorkspaceError):  # the branch exists: not at ''
+                ws.push(work, 'agent/issue-7', replace=True, commit=two, lease='')
+            with self.assertRaises(WorkspaceError):  # nor at another commit
+                ws.push(work, 'agent/issue-7', replace=True, commit=two, lease='f' * 40)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), one)
+            ws.push(work, 'agent/issue-7', replace=True, commit=two, lease=one)
+            self.assertEqual(ws.remote_head(work, 'agent/issue-7'), two)
 
     def test_push_refuses_a_url_that_git_rewrites(self):
         # insteadOf and pushInsteadOf could send the push over SSH with a personal key;

@@ -63,6 +63,7 @@ from .markdown import dispatcher_header, publishable
 from .notify import TEXTS as NOTIFY_TEXTS
 from .pin import Repinned
 from .rest import describe_maintenance
+from .stopnotice import tell_stopped
 from .watch import NOTHING_NEW, failure_class
 
 STOP_FILE = 'STOP'
@@ -138,13 +139,15 @@ class Loop:
     soon as no role is at rest, and the next tick starts the work. ``extender``
     (``stopextend.StopExtender``, #978), when given, asks systemd for more time to stop while a
     signal stops the loop and the turns running at the signal (``request``, from the handler) run,
-    from its own thread, until the loop returns."""
+    from its own thread, until the loop returns. ``episode`` (``stopnotice.begin``, #1175) is
+    that of this execution, in the key of the notice of the stop."""
 
     def __init__(self, tick, watch, stop_file, *, log, alert=None, alert_issue=0,
                  idle_timeout=IDLE_TIMEOUT, clock=time.monotonic, sleep=time.sleep,
                  workers=None, language=ENGLISH, notify=None, producer=None, rest=None,
-                 extender=None):
+                 extender=None, episode=None):
         self.tick = tick
+        self.episode = episode
         self.extender = extender
         self.rest = rest
         self.producer = producer
@@ -405,4 +408,6 @@ class Loop:
         text = t('stopped', count=len(failures), classes=', '.join(failures))
         text += (t('stopped_issue', issue=self.alert_issue) if published
                  else t('stopped_log'))
-        self.notify.notify(text, key='run-stopped')
+        # Under the key of the episode of this execution, recorded for the notice of the
+        # failed state of the service that follows (#1175).
+        tell_stopped(self.notify, text, self.episode, log=self.log)

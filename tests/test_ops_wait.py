@@ -460,7 +460,10 @@ class RoleWaitTests(WakeUpCase):
         before = int(time.time())
         done = self.wait('--period', '1')
         self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
-        at = int(record.read_text())
+        # "<ora> avvio=<avvio>" (#1171): no start of start-role.sh here, so "-".
+        at, start = record.read_text().split()
+        at = int(at)
+        self.assertEqual(start, 'avvio=-')
         self.assertLessEqual(before, at)
         self.assertLessEqual(at, int(time.time()))
         self.assertGreaterEqual(at, int((self.heartbeats / 'supervisor').read_text().split()[0]))

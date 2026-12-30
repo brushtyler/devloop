@@ -60,7 +60,8 @@ and `agent_stall_action` (`"warn"`, the default, or `"abort"`) control the
 [stall check](guide.md#stalled-agents); other values stop devloop at startup. `max_parallel_actions`
 (default 1) sets how many actions of a tick run at once ([Parallel actions](#parallel-actions)).
 `max_open_prs` (default 2) and `max_parked_prs` (default 3), integers of at least 1, cap the
-open PRs in progress and those waiting for a person ([Open PR limits](guide.md#open-pr-limits)).
+open PRs in progress and those waiting for a person ([Open PR limits](guide.md#open-pr-limits));
+the PRs in full hold (`agent:merge-hold`) count against neither (#1166).
 `ci_rerun_unrelated` (a boolean, default `true`) re-runs once a CI failure in test modules not
 pertinent to the PR ([CI failures not pertinent to the PR](#ci-failures-not-pertinent-to-the-pr));
 another value stops devloop at startup. It needs the selection and the format of the CI logs of
@@ -386,7 +387,7 @@ does not load, the most common cause of a refused start, still has its channel; 
 ```text
 devloop notify [--key KEY] "<message>"     # exit 0: sent, within the interval, or no channel; 1: failed
 devloop notify --test                      # whatever the interval; exit 1 also without a channel
-devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service
+devloop notify --service-failed PROJECT    # the notice of the OnFailure= unit of the service (#1175: the key of the stop)
 devloop notify --sentinel-failed PROJECT   # that of the sentinel of the roles at rest (#684)
 devloop notify --require-channel ...       # exit 1 also without a channel (#1050: the watchdog's notice)
 devloop notify --condition C [--issue N | --pr N] "<message>"  # under the key of devloop's episode (#1120); exit 3: no key shared, nothing sent
@@ -400,10 +401,12 @@ in the log: a notice lost is worse than one repeated. The text starts with `devl
 and is cut at 3500 characters. The Telegram backend sends one `sendMessage` with a timeout of 15
 seconds and never reads the messages of the bot; an error is logged by its HTTP status or its
 class, never with its text, which may hold the URL and so the token. The keys devloop uses:
-`run-stopped`, `run-refused`, `alert-issue:<N>`, `service-failed:<project>`,
+`run-stopped:-:<episode>` and `service-failed:-:<episode|->` (#1175, *the episode of a stop*
+below), `run-refused`, `alert-issue:<N>`,
 `sentinel-failed:<project>`, `rest-hold`, `rest-unreadable`, `test`, the notices of the queue
 (#1051, `queuenotice`, in the mailbox only, with their envelope) `queue-stopped:-:<episode>`,
-`authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127), the episode being the time it began,
+`authorization-cap:-:<episode>`, `queue-blocked:-:<episode>` (#1127; the same while its blocked
+work changes and the stop lasts, #1209), the episode being the time it began,
 and `queue-saturated:-:<cause>.<since>` (#1156, the only urgent one, the cause `max-parked-prs`,
 `max-open-prs`, `ci-artifact-quota`, `ci-infrastructure`, `ci-unverified` or `ci-queued`), their state in
 `queue-notices.json` of the state_dir, and in the mailbox only (#1052)
@@ -442,6 +445,23 @@ sends nothing, with exit code 0 and a line in the log.
 Without an open episode, with a backend other than `mailbox` or without `[notify]`, nothing is
 sent and the exit code is **3**: the supervisor uses its free path, `mailbox.sh send --to
 operator`, as before. `--condition` takes a message and neither `--key` nor `--require-channel`.
+
+**The episode of a stop** (#1175, `stopnotice`). The loop stopped by three failed ticks and the
+`OnFailure=` unit of its service tell the same stop, both urgent, under keys with the form of the
+identity, so that the reader of the mailbox keeps their class. The episode is the execution of
+`devloop run`: `<seconds>-<token>`, the seconds of the epoch of its start and a random token
+(two executions that begin in the same second have distinct episodes), recorded in
+`run-episode.json` of the state_dir when the loop starts or a start is refused, never the time
+of a send; a start refused because another dispatcher holds the lock of the state_dir leaves
+the record of that execution as it is. A restart is a new execution, so a new stop has a new
+key. The loop tells its stop under
+`run-stopped:-:<episode>` and records it, with whether its notice went. `devloop notify
+--service-failed` reads that record: after a stop told, it sends under the same key, with the
+condition `service-failed`, so within the interval nothing more (one notice) and after it the
+reader adds it to the same item; after a stop not told (a failed send) or an execution that did
+not stop so (a crash, a refused start), under `service-failed:-:<episode>`, its own item; without
+a record that can be read, under `service-failed:-:-`, once per interval. `--key` still replaces
+the key. A record that cannot be written is a line in the log, and the notices go all the same.
 
 **The mailbox backend** (#1050, [guide](guide.md#the-mailbox-channel)). devloop's user runs
 `sudo -n -- /usr/bin/bash <copy>/host/mailbox.sh send --to operator` of the copy of
@@ -502,7 +522,12 @@ recognized and kept once; never part of the identity either. No name of a line e
 (`watchdog alarm`) sends it with `--require-channel`; when that does not deliver, or the overlay
 has no `[notify]` any more, it runs `role-watchdog.sh` of the copy `WATCHDOG_OPS_DIR` as the
 watchdog, with `DEVLOOP_WATCHDOG_MODE=fallback`, which writes the notice in `to-operator/` once
-(the file `operator-box` of the state of the watchdog).
+(the file `operator-box` of the state of the watchdog). At the switch of the overlay to `mailbox`,
+before `devloop run` writes it in the stream (#1171), the watchdog still writes its notice itself
+and marks it in `operator-box` as written by the check (`<since> controllo`; the fallback writes
+`<since> ripiego`): `watchdog alarm`, which reads the overlay, then does not run `devloop notify`
+within the `interval` of `[notify]` from that `<since>`, so the notice is in `to-operator/` once;
+after it, `devloop notify` repeats it with the same key, as always.
 
 `devloop status` shows the channel and `operator_mentions` (`notify: …`, `operator mentions:
 …`).
@@ -684,6 +709,10 @@ A copy that reads `[prompts]` or `[tests]` from the project file still starts wh
 project file nor the overlay sets them, with its prompts or its test selection degraded: at the
 start of `tick` and `run`, and at each reload, devloop says so in the log and, once for each set
 of missing tables, on `[run].alert_issue` (#462, [Step on the host](guide.md#step-on-the-host)).
+For `[tests]` the warning names the local tests in use: with `local_tests = "full"` or `"none"`
+nothing changes for them, with `"changed"` the fallback to `"full"`, and what the CI logs lose
+(#1172); at a reload that removes `[tests]`, it also names the test modes still in use until
+the restart that applies those effects.
 
 **Facts of the repository.** The managed repository holds no file of devloop's configuration.
 Its facts are the files the agents already read in their worktree (`AGENTS.md`, the README,
@@ -1091,7 +1120,7 @@ worktree before committing (#169). `local_tests` says which:
 | `local_tests` | Local tests |
 |---|---|
 | `"full"` (default) | `test_cmd`, the whole suite, as before #169 |
-| `"changed"` (this repository) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. Without a selection, `"full"` |
+| `"changed"` (this repository) | Only the test modules pertinent to the diff, chosen by the project's selection (`[tests] selection`), each with `python3 -m unittest discover -s tests -p '<module>'`, one after the other, stopping at the first that fails. More than one module run together in parallel with `python3 scripts/run-tests.py <module> …` (#1182), when the project declares `[tests] ci_log_format = "run-tests"` and the worktree has a `scripts/run-tests.py` with the line `ACCEPTS_MODULES = True`, its declaration that it accepts module names (a runner without it, such as the one before #1182, keeps the serial command): the same tests, each failed module under a `FAILED MODULE` line at the end of the output. Without a selection, `"full"` |
 | `"none"` | None |
 
 Any other value stops devloop at startup. With `"changed"` the diff is the whole one from the
@@ -1138,6 +1167,29 @@ the last ones (`localtests.command_output_tail`). A message of an `AssertionErro
 whole file stays, cut, with the name of its test. The identities of the failed tests are read
 from the whole output, as before.
 
+**The failed Jest suites** (#1201). The output of a failed local run of Jest can name more
+failed suites than its 60 lines hold. The dispatcher reads them from the whole output
+(`localtests.failed_suites`): the path of every `FAIL <path>` line, spaces included, without
+colour codes and the details of the reporter (`(5.2 s)`, `(55 MB heap size)` of
+`--logHeapUsage`, or both), each once in the order of its first line (Jest's summary of the
+failing tests names a suite again). The project name that Jest prints before the path is left
+out: in colour by its reverse video; without colour the path is the longest end of the line
+that is a file of the worktree, else the end from the first word with a `/`, else the last
+word. A path that starts with the worktree that ran it, or with `./`, becomes
+relative to the repository, so that those of the base copy and of the branch compare; a path
+printed relative to another directory stays as Jest prints it. The `verification` of the tree
+tested keeps them in `failed_suites`, with the limits of the
+[generated files](#generated-files-in-the-commits) (30 at most, 12000 characters with the
+marker), the others counted in `failed_suites_omitted`. Before the record, each path loses the
+details of the host (`redact.without_host_details`, so another absolute path becomes
+`<host path>`), and the published record redacts them again, readable text and marker alike.
+`failed_suites_reported` keeps the failed suites of Jest's final `Test Suites:` line, and
+`failed_suites_completeness` says how complete the list is: `complete` only when nothing is left
+out and the suites are as many as that count, `unverifiable` without the line (Jest stopped
+before its end), `incomplete` otherwise. A run with no `FAIL` line nor a count of failed suites,
+such as one of unittest, and a run stopped at `test_timeout_seconds`, whose output is not read,
+record none. The tail above is unchanged.
+
 **The loop of verification in the prompts** (#822). For an issue that describes a bug, the
 implement prompt asks for a test that reproduces it and fails on the base before the correction,
 then passes after it, named in the description of the PR (`pr_body`), which the reviewer reads;
@@ -1177,6 +1229,44 @@ neither is a CI expected and not reported (#788): local tests never replace it.
 The mode and the modules run (`local_tests`: `{mode, modules}`, only `{mode}` with `"full"`) go to the tick log and, as
 information only, to the markers of implement and fix: they are not part of the policy receipt
 and no approval depends on them.
+
+#### The CPU of the host
+
+The local verifications of the parallel actions of a dispatcher share the CPUs of the host with
+each other and with the other projects (#1200). Every local test command the dispatcher runs
+(the local tests after a writing turn, the full suite before a review, the retry alone of failed
+tests, the modules run on the base commit; not `[prepare] cmd`) first takes its share:
+
+- **The parallel runner** (`python3 scripts/run-tests.py` alone, as `test_cmd` or with module
+  names, in a worktree whose runner has `ACCEPTS_MODULES = True` and a project with
+  `ci_log_format = "run-tests"`) runs with `-j N`: the CPUs the dispatcher may run on (its
+  affinity) less the one-minute load measured right before the start, rounded down, never more
+  than those CPUs nor less than 1. It waits for nothing. The ledger, the history and the
+  [reuse](#reused-verifications) keep the command as given, without `-j`. Without `-j` the runner
+  itself uses the CPUs its own process may run on.
+- **Any other command**, whose processes devloop does not govern (Jest, a serial `unittest`, a
+  runner with options or with a shell operator), runs only when it holds the one slot of the
+  dispatcher: one at a time, in the order of the requests, whatever the load. The release of the
+  slot, at the end of its command or at an error, gives it to the first request waiting.
+
+The load is only a measure, never a condition of the start: under a persistent load the runner
+starts with 1 worker, and the slot passes on at each release. The time limit of the command,
+`test_timeout_seconds`, and its duration start with its process, after the wait. The wait is a
+loop of waits in the action itself, each with `test_timeout_seconds`, the limit the action
+holds, as its own limit from its own start, which no wake-up moves: at its end the
+verification stays **pending**, reason capacity, in a line of the log (`local tests still
+pending after N s, reason capacity`): no pass, no fail, no `verification` record nor run of the
+history, no attempt of `implement_test_retries` spent, and the same action examines it again:
+the same request, in its place in the queue, for the same tree and attempt, waits once more.
+The cancellation of the turns of the action's thread (#521) ends the wait during any of them,
+also when a release has just made the slot free for it, before the slot is given or the command
+starts: the request leaves the queue, or the slot passes on, no command starts, no verification
+is recorded, and the cancellation propagates as that of a turn. A wait that ends with another error leaves the queue in the same way, and the
+next request goes on. No other deadline of devloop bounds the wait; a pending verification is
+not resumed across ticks or restarts: the whole wait belongs to its action. The wait, the
+waits that reached their limit and the workers join the [measures](#cost-of-the-local-tests) of
+the command. The slot is of one dispatcher, a project: no state is shared between the projects of
+a host.
 
 #### Reused verifications
 
@@ -1319,11 +1409,13 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 |---|---|
 | Duration | Of the run, as before |
 | Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
-| Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
+| Load | The one-minute load average divided by the CPUs available, before (right before the start, after any wait for the CPU), after and the highest sampled during the run |
+| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner |
+| Workers | The `-j` given to the parallel runner, none for another command: in the history only, not in the `verification` record |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
 | Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen, and after a timeout only the processes seen terminated before it count: the ones still running are killed by the dispatcher itself, and give only the timeout. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |
-| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one, and, with the [turn units](#turn-units), the result of the unit of the command. With the units, whether the OOM killer stopped the unit of the command (its `Result=oom-kill`, #847): this is in the history, not in the `verification` record, where the count of the host stays as context |
+| OOM kills | How many processes the OOM killer of the kernel killed on the whole host during the run (`oom_kill` of `/proc/vmstat`, from Linux 4.13): of the tests or not, the count does not say whose. devloop never attributes a `SIGKILL` to the OOM killer: only this count tells of one, and, with the [turn units](#turn-units), the result of the unit of the command. With the units, whether the OOM killer stopped the unit of the command (its `Result=oom-kill`, #847), and which limit made it act, the one of the turn, the one the turns of the host share, or not established (`oom_limit`, #1174, [turn units](#turn-units)), which the alert `oom` says: this is in the history, not in the `verification` record, where the count of the host stays as context |
 
 A value that could not be read is "not reported", never 0, and never stops the step. The
 measures are relative, percentages and ratios, never paths nor absolute sizes of the host
@@ -1691,6 +1783,18 @@ the colour codes:
   line when lines are left out, and the last lines of the log within what is left, where a
   failure line among them counts once. A log without such lines before its last ones gives its
   last lines, as before.
+- **The workspace of the runner (#1199).** The runner may be another host than the
+  dispatcher's, whose paths no map knows: before the limits, and after the colour codes are
+  removed, since a code just before a path would hide it, the absolute path of its workspace
+  (`<work>/<name>/<name>`, under a directory `work`, as `/home/runner/work/<name>/<name>` of
+  the hosted runners, `_work`, as under the directory of a self-hosted runner, or `/__w`, as
+  `/__w/<name>/<name>` of a job in a container; on Windows `<drive>:\a`, as
+  `D:\a\<name>\<name>` of the hosted runners, or a `_work` or `work` under the drive, with `\`,
+  `\\` or `/` as the separator) becomes `$GITHUB_WORKSPACE`, in the lines of the failed steps
+  and in the tail of a run without jobs, so in the text of the finding and in its marker alike.
+  The paths relative to the repository after it stay, with their separator
+  (`File "$GITHUB_WORKSPACE/tests/test_x.py", line 7`, `$GITHUB_WORKSPACE\tests\test_x.py`), and
+  so do the verdict, the keys of the findings and the names of the jobs.
 - **Limit of the finding:** the comment holds the finding twice, in its text and in its marker,
   where a character that is not ASCII takes up to twelve characters before Base64. So the lines
   of all the failed jobs share a budget measured as the marker serializes them: 20000
@@ -2876,7 +2980,7 @@ seconds, `SIGKILL` to the processes still in the group, even once agy itself has
 and installs nothing.
 
 - **The expected screen**, from the fields of the ADR (the comparison with the real screen
-  follows the step on the host of #1106): a title line per group, `Gemini` (group
+  is the trial on the host, under **Host check** below, #1106): a title line per group, `Gemini` (group
   `agy-gemini`) and `Claude and GPT` (also `Claude & GPT`, `Claude e GPT`; group
   `agy-claude-gpt`), the whole line once the box frame is stripped; under it, one line per
   limit, its label (`Weekly`, `7-day`: `seven_day`; `5-hour`: `five_hour`), the percentage
@@ -2912,6 +3016,15 @@ and installs nothing.
   groups. The onboarding of the interactive session, the timer
   and the check of `check-host.sh` are the step on the host of #1106: until then agy stays
   without a reading.
+- **Host check.** The trial of the reader on the host, with the comparison of the real screen
+  with the expected one, is the procedure of
+  [ops/host/migrate.md](../../ops/host/migrate.md#il-collaudo-del-lettore-della-quota-di-agy-1106-1198)
+  (#1198): the reading in a temporary `state_dir`, never devloop's `quota-state.json`, and agy
+  started as the agent user with a temporary `HOME`, so that what it writes there during
+  `/usage` (a newer agy writes a `media_cas` cache in the directory of its CLI) never reaches
+  the operational home, whose admission check before each turn stays as it is, with no
+  exception for it; then the outcomes with the exit codes, the restore and, last, the switch
+  of `agy_reader`, which stays the operator's.
 
 #### Codex quota readings
 
@@ -3323,6 +3436,16 @@ approval of the diff (`verdict: "approve"`) separate from automatic merge author
   in their content, SHA-256 digest and marker (recomputed on every promotion and after resyncs),
   `_do_merge` and `_delegated_merge` re-verify the sources right before merging, and the
   dispatcher records a `merge_reserved` ledger event with the sources and reasons.
+- **A hold is not a reservation (#1185):** a merge held until a condition is met (a test on
+  the head, an attestation, another PR on `main`) follows `/devloop hold-merge` or
+  `/devloop hold` and `/devloop release` on the exact head ([Holding a merge](guide.md#holding-a-merge)),
+  with every directive of the merge checked again on that head. The prompts ask the reviewers
+  and the readiness check not to record it as `merge_reserved`, and to record a reservation
+  when a text is ambiguous. A `/devloop release` never lifts a reservation: when one holds, or
+  the sources cannot be read, the release notice says so and lists it, read as the merge reads
+  it (a reservation kept only by the current receipt of the head included), and the lines of the
+  operator merge notice say that a release does not lift it. A reservation already recorded
+  stays until the operator decides.
 - **Prompts and redaction:** `devloop/prompts/preflight.md` and `devloop/prompts/review.md`
   instruct agents to populate `merge_reserved` and `merge_reserved_reason` instead of relying
   on free prose; `devloop/redact.py` redacts `merge_reserved_reason` in `review` and `preflight`
@@ -3926,6 +4049,7 @@ body published. It covers every visible text: the output of the tests in a `host
 | the unit of a turn, `devloop-turn-<project>-<id>`, alone or in a path | `<unità del turno>`, e.g. `<unità del turno>.service` |
 | the project in the other units of a project (watchdog, sentinel, role boot, role restart, maintenance, mailbox prune, failure notices) | `$PROJECT`, e.g. `devloop-role-watchdog@$PROJECT.timer` |
 | a key file, `<slug>.<date>.private-key.pem` | the role of its app: `<chiave dell'app implementer>` |
+| in the CI logs of the `ci` finding, the workspace of the runner, `<work>/<name>/<name>` (also `/__w/<name>/<name>` and `D:\a\<name>\<name>`, [The CI finding](#the-ci-finding), #1199) | `$GITHUB_WORKSPACE`, e.g. `$GITHUB_WORKSPACE/tests/test_x.py` |
 
 - The longest path is replaced first: the `state_dir` lies in devloop's home, and becomes
   `$STATE_DIR`, never `$DEVLOOP_HOME/...`. A path ends where a name does (`/home/devloop` does
@@ -4400,18 +4524,32 @@ the key everything runs as before.
   session of its own, and the processes of the agent user cannot leave the cgroup of a system
   service. Once the command ended, the helper reads `Result=`, makes sure the cgroup is empty,
   removes the unit and the turn's `/tmp`, and writes one last line on stderr
-  (`devloop-turn-unit: unit=… result=… closed=…`), which devloop takes out of the output.
+  (`devloop-turn-unit: unit=… result=… closed=… memory_max=…`, with `oom_limit=…` after an OOM
+  kill, below), which devloop takes out of the output.
 - **The proof.** After every run, before the check of the files of the worktree, devloop asks
   the helper (`status`) whether the unit is stopped with an empty cgroup, once more after a
   `stop` if not. Without that proof the turn fails with `turnunit.TurnNotClosed`: its result is
   not used, its worktree stays as it is, and the escalation is critical, class `failure`, with
   the name of the unit. It is a condition of the host (constraint 5 of ADR 0001).
 - **Memory.** A unit stopped by the kernel's OOM killer (`Result=oom-kill`) fails the turn with
-  `agents.TurnMemoryExceeded`, a `tool_failure` whose reason says `stopped: over the memory
-  limit of the turn (TURN_MEMORY_MAX=…)`: no automatic retry and no fallback model (D4); its
-  uncommitted work is kept as for a timeout (#374). The retry is the operator's or the
+  `agents.TurnMemoryExceeded`, a `tool_failure`: no automatic retry and no fallback model (D4);
+  its uncommitted work is kept as for a timeout (#374). The retry is the operator's or the
   supervisor's `/devloop retry`. A test command stopped so fails with the same reason in its
-  output.
+  output. The reason names the limit that made the OOM killer act (#1174): with `Result=oom-kill`
+  the line of the helper ends with `oom_limit=`, which the helper takes from the first
+  `oom-kill:` line of the kernel's log (`journalctl -k`, since the start of the unit) whose
+  `task_memcg` is the unit, by its `oom_memcg`:
+
+  | `oom_limit` | `oom_memcg` | The reason |
+  |---|---|---|
+  | `turn` | the unit | `stopped: over the memory limit of the turn (TURN_MEMORY_MAX=…)` |
+  | `turns` | `devloop-turns.slice` | `stopped by the OOM killer: over the memory limit shared by the turns of the host (TURNS_MEMORY_MAX), not over the one of the turn (TURN_MEMORY_MAX=…)`: the kernel stops the turn with the largest process, which may not be the one that went over it (ADR 0011, 2.2) |
+  | `unknown` | none: no line of the unit, another limit (the whole host, another slice), a log that cannot be read | `stopped by the OOM killer (Result=oom-kill): which limit made it act … is not established` |
+
+  A helper installed before #1174 writes no `oom_limit`: the reason is the one of `unknown`.
+  The kernel's line, with its processes and cgroups, stays in the journal of the host; only the
+  word reaches devloop. The count of the OOM kills of the host stays the context of the
+  [measures of the tests](#cost-of-the-local-tests) (#847), never the attribution.
 - **Processes.** The stall check and the measures of the tests (#761) read the processes of the
   turn from the cgroup of its unit (`/sys/fs/cgroup/devloop.slice/devloop-turns.slice/<unit>`):
   its leader, the PID 1 of the unit, from which every process of the unit descends.
@@ -4911,7 +5049,7 @@ programs it runs goes to stderr. The object is built in `devloop/statusjson.py`.
 | `issues` | the issues in progress without a PR yet, `{number, state}`, `state` `working` |
 | `queue` | the ready issues, in start order ([guide](guide.md#start-order-of-ready-issues)) |
 | `escalations` | the issues and PRs in `agent:needs-operator` (under both its names) or `agent:needs-supervisor` |
-| `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force |
+| `capacity` | `open_prs` of `max_open_prs`, `parked_prs` of `max_parked_prs`, with the temporary limits in force, and `held_prs` (#1166), the PRs in full hold (`agent:merge-hold`, not parked), counted against neither limit ([Open PR limits](guide.md#open-pr-limits)) |
 | `next` | the next actions, `{kind, number, reason}`, as `devloop status` lists them |
 | `diagnostics` | what could not be read without failing the command, `{code, message}` |
 | `pin` | the state of the pin (#998): `behind`, `failed` and `held`, below |

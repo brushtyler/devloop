@@ -280,7 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
                       reconcile_command)
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
-from .localtests import environment_print, module_command, reusable, select_modules
+from .localtests import (Slot, Waited, environment_print, free_jobs, module_command,
+                         parallel_runner, reusable, runner_command, select_modules)
 from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
@@ -289,6 +290,7 @@ from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devlo
                        render_prerequisite,
                        render_operator_release, resume_text)
 from .mergereserve import format_lines as merge_reserve_lines
+from .redact import without_host_details
 
 _UNSET = object()
 from .activity import iso, restart_line
@@ -321,6 +323,8 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, DECIDE,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
 from .testcost import FULL, PREPARE, RETRY, SELECTION
+from .testcost import cpus as allowed_cpus
+from .testcost import load_per_cpu
 from .testcost import merge as merge_measures
 from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
@@ -339,7 +343,8 @@ from .conditional import verifiable_rules
 from .visualci import REVIEW as VISUAL_REVIEW
 from .visualci import materialize as materialize_comparison
 from .visualci import prompt_section as comparison_section
-from .workspace import CLI_CONFIG, PrepareFailed, TransientPushError, WorkspaceError
+from .workspace import (CANCEL_POLL_SECONDS, CLI_CONFIG, PrepareFailed, TransientPushError,
+                        WorkspaceError)
 
 # The colours of the labels of the review level, of level 0 and of the priorities; their
 # descriptions, in the project's ``language`` (#635), are ``label_*`` of ``TEXTS``.
@@ -393,6 +398,11 @@ TEXTS = Catalog(
                       '(`{commit}`): `/devloop retry` pushes them again, without a new turn, and '
                       'completes the step; on a PR whose branch got the push anyway, the retry '
                       'only completes it.'),
+        'publication_kept': ('\n\nThe turn and its tests are done, and its commit is kept '
+                             '(`{commit}`) with what the step publishes: `/devloop retry` '
+                             'resumes the publication without a new turn, after the checks of '
+                             'the veto and of the protected paths of now; a branch or a PR '
+                             'that GitHub got already is not published twice.'),
         'rounds_more': ' plus {granted} granted',
         'rounds_counted': 'Rounds counted against the limit ({count} of {limit}, '
                           '`max_review_rounds`{more}):',
@@ -498,7 +508,18 @@ TEXTS = Catalog(
                           'the host during the run, of the tests or not: the count of the kernel '
                           'does not say whose'),
         'test_cost_oom_unit': ('\n- `oom`: the OOM killer of the kernel stopped the unit of the '
-                               'command (`Result=oom-kill`), over the memory limit of the turn'),
+                               'command (`Result=oom-kill`): which limit made it act, the one '
+                               'of the turn (`TURN_MEMORY_MAX`) or the one shared by the turns '
+                               'of the host (`TURNS_MEMORY_MAX`), is not established'),
+        'test_cost_oom_unit_turn': ('\n- `oom`: the OOM killer of the kernel stopped the unit of '
+                                    'the command (`Result=oom-kill`), over the memory limit of '
+                                    'the turn'),
+        'test_cost_oom_unit_turns': ('\n- `oom`: the OOM killer of the kernel stopped the unit '
+                                     'of the command (`Result=oom-kill`), over the memory limit '
+                                     'shared by the turns of the host (`TURNS_MEMORY_MAX`), not '
+                                     'over the one of the turn: the kernel stops the turn with '
+                                     'the largest process, which may not be the one that went '
+                                     'over it'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -711,6 +732,12 @@ TEXTS = Catalog(
                       'sono conservati (`{commit}`): `/devloop retry` li ripete con un nuovo '
                       'push, senza un nuovo turno, e completa il passo; su una PR il cui branch '
                       'ha ricevuto comunque il push, il retry si limita a completarlo.'),
+        'publication_kept': ('\n\nIl turno e i suoi test sono conclusi, e il suo commit è '
+                             'conservato (`{commit}`) con ciò che il passo pubblica: '
+                             '`/devloop retry` riprende la pubblicazione senza un nuovo turno, '
+                             'dopo i controlli attuali del veto e dei percorsi protetti; un '
+                             'branch o una PR già arrivati su GitHub non si pubblicano due '
+                             'volte.'),
         'rounds_more': ' più {granted} concessi',
         'rounds_counted': 'Round contati sul limite ({count} di {limit}, '
                           '`max_review_rounds`{more}):',
@@ -815,8 +842,18 @@ TEXTS = Catalog(
                           'sull\'host durante l\'esecuzione, dei test o no: il conteggio del '
                           'kernel non dice di chi'),
         'test_cost_oom_unit': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
-                               'comando (`Result=oom-kill`), oltre il limite di memoria del '
-                               'turno'),
+                               'comando (`Result=oom-kill`): quale limite l\'ha fatto agire, '
+                               'quello del turno (`TURN_MEMORY_MAX`) o quello comune ai turni '
+                               'dell\'host (`TURNS_MEMORY_MAX`), non è accertato'),
+        'test_cost_oom_unit_turn': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
+                                    'comando (`Result=oom-kill`), oltre il limite di memoria '
+                                    'del turno'),
+        'test_cost_oom_unit_turns': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità '
+                                     'del comando (`Result=oom-kill`), oltre il limite di '
+                                     'memoria comune ai turni dell\'host (`TURNS_MEMORY_MAX`), '
+                                     'non quello del turno: il kernel ferma il turno con il '
+                                     'processo più grande, che può non essere quello che l\'ha '
+                                     'superato'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -1296,10 +1333,12 @@ def dependency_cycles(edges):
 
 
 def pr_counts_line(snapshot, cfg):
-    """The two counters, as the tick log and ``status`` show them."""
-    working, held = pr_counts(snapshot, cfg)
+    """The counters, as the tick log and ``status`` show them: the two limits, and the PRs in
+    full hold, counted apart (#1166)."""
+    working, parked_prs, held = pr_counts(snapshot, cfg)
     return (f'open PRs: {working}/{cfg.max_open_prs} in progress (max_open_prs), '
-            f'{held}/{cfg.max_parked_prs} parked (max_parked_prs)')
+            f'{parked_prs}/{cfg.max_parked_prs} parked (max_parked_prs), '
+            f'{held} in full hold ({cfg.labels.merge_hold})')
 
 
 def pr_rounds(pr, cfg, reviews=None):
@@ -1491,6 +1530,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # (``_flush_test_cost``).
         self.test_cost = test_cost
         self._test_cost_lock = threading.Lock()
+        # The one local verification at a time of the commands whose processes devloop does
+        # not govern (#1200, ``localtests.Slot``), shared by the threads of parallel actions.
+        self.capacity = Slot()
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
@@ -2069,7 +2111,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         supervisor, with those of today in the journal (None without it); and the blocked backlog
         (#1127), with the issues escalated to the operator or to the supervisor and whether the
         operator paused devloop or the host is in maintenance; and the saturation of the queue
-        (#1156), with the same pause or maintenance. ``cfg``: the configuration of the plan, with
+        (#1156), with the same pause or maintenance and, with ``[delegations] capacity`` on, the
+        grants of the day in the journal and those in force (``_capacity``), which prevail over
+        the overlay (#1180). ``cfg``: the configuration of the plan, with
         the temporary capacity limits of the supervisor (#412); ``self.cfg`` without it."""
         if self.queue_notices is None:
             return
@@ -2079,8 +2123,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         intentional = rest is not None and (rest.paused() is not None
                                              or rest.maintenance() is not None)
         self._queue_notice('blocked', snap, cfg, active, self._escalated_issues, intentional)
-        self._queue_notice('saturated', snap, cfg, intentional)
         journal = getattr(self.ledger, 'journal', None)
+        # The grants of the day, for the temporary raise the saturation names (#1180).
+        try:
+            grants = (len(journal.grants()) if journal is not None and cfg.delegations.capacity
+                      else None)
+        except JournalError:
+            grants = None
+        # The grants in force (``_capacity``), which prevail over the overlay (#1180).
+        self._queue_notice('saturated', snap, cfg, intentional, grants,
+                           getattr(self, '_capacity_seen', {}))
         try:
             count = len(journal.authorizations()) if journal is not None else None
         except JournalError:
@@ -3778,8 +3830,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             reason += t('cli_state')
         if _content_refused(exc):  # the provider's message is in the failure (#777)
             reason += t('content_refused')
-        if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645)
-            reason += t('push_kept', commit=exc.kept_push[:12])
+        if getattr(exc, 'kept_push', None):  # the commits a retry pushes again (#645, #1160)
+            reason += t('push_kept' if isinstance(exc, TransientPushError) else 'publication_kept',
+                        commit=exc.kept_push[:12])
         cls = ('configuration' if _cli_state_refused(exc)  # the CLIs' entries (#517)
                else PREPARE_FAILED if isinstance(exc, PrepareFailed)  # critical (#696)
                else PUSH_FAILED if isinstance(exc, TransientPushError)
@@ -4501,7 +4554,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return None, {'mode': mode, 'modules': []}
         modules = select_modules(self.ws.worktree_changes(path), self.ws.test_modules(path),
                                  self.cfg.tests)
-        return (module_command(modules) if modules else None), {'mode': mode, 'modules': modules}
+        parallel = parallel_runner(path, self.cfg.tests)
+        return ((module_command(modules, parallel) if modules else None),
+                {'mode': mode, 'modules': modules})
 
     def _run_tests(self, where, path, attempt, command, retried=None):
         """Run ``command``, recording it in the ledger with the tree tested; returns
@@ -4531,14 +4586,29 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if changed:
             self.log('  the tests changed ' + ', '.join(changed[:10])
                      + (f' and {len(changed) - 10} more' if len(changed) > 10 else ''))
+        suites = None if passed else self._failed_suites(path)
         entry = self.ledger.verification(where[0], kind=where[1], attempt=attempt,
                                          command=' && '.join(commands), passed=passed,
                                          duration_ms=duration, tree_before=before,
                                          tree_after=after, register=fix_register(where),
                                          retried=retried, changed_by_tests=changed,
                                          measures=measures, environment=self._test_print(),
-                                         devloop=devloop_version(), cost_warnings=warned)
+                                         devloop=devloop_version(), cost_warnings=warned,
+                                         failed_suites=suites)
         return passed, tail, entry
+
+    def _failed_suites(self, path):
+        """The failed Jest suites of the latest run in ``path`` (#1201,
+        ``Workspace.failed_suites``) for its ``verification``, None when the workspace gives
+        none: each without the details of the host (``redact.without_host_details``, a path
+        outside the worktree included), once."""
+        read = getattr(self.ws, 'failed_suites', None)
+        found = read(path) if callable(read) else None
+        if not found:
+            return None
+        redactor = getattr(self.identities, 'redactor', None)
+        suites = (without_host_details(str(s), redactor) for s in found.get('suites') or [])
+        return dict(found, suites=list(dict.fromkeys(suites)))
 
     def _test_print(self):
         """The fingerprint of what decides the outcome of a local run besides the tree (#863,
@@ -4650,19 +4720,97 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         goes to the history and is compared with the thresholds on its own (#761,
         ``_test_cost``); ``measures`` and ``duration_ms`` are those of all of them, for the
         ``verification`` record, and ``warnings`` the sorted kinds of the thresholds any of them
-        exceeded, alerted or not (#863: such a run is never reused)."""
+        exceeded, alerted or not (#863: such a run is never reused). Each command first takes
+        its share of the CPU (#1200, ``_take_capacity``): its wait (``wait_ms``,
+        ``wait_expired``) and its workers (``jobs``) join its measures, apart from its duration,
+        and the ledger and the history keep the command as given, never its ``-j``."""
         parts, duration, warnings = [], 0, set()
         for command in commands:
-            started = time.monotonic()
-            passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
-            took = int((time.monotonic() - started) * 1000)
+            run, jobs, waited = self._take_capacity(path, command)
+            try:
+                # The time limit of the command, and its duration, start with its process,
+                # after the wait for the CPU (#1200).
+                started = time.monotonic()
+                passed, tail = self.ws.run_tests(path, run, self.cfg.test_timeout_seconds)
+                took = int((time.monotonic() - started) * 1000)
+            finally:
+                if waited is not None:
+                    self.capacity.release()
             measured = self._measures(path)
+            if isinstance(measured, dict):
+                measured = dict(measured, wait_ms=int((waited.seconds if waited else 0) * 1000),
+                                wait_expired=waited.expired if waited else 0, jobs=jobs)
             parts.append(measured)
             duration += took
             warnings.update(self._test_cost(where, category, command, passed, took, measured))
             if not passed:
                 break
         return passed, tail, merge_measures(parts), duration, sorted(warnings)
+
+    def _take_capacity(self, path, command):
+        """``(run, jobs, waited)`` before ``command`` runs in ``path`` (#1200). The parallel
+        runner of a worktree that has it (``parallel_runner``, ``runner_command``) runs as
+        ``run`` with ``jobs`` workers, the CPUs this process may run on less the load measured
+        now (``free_jobs``), and waits for nothing: ``waited`` None. Any other command runs as
+        it is, ``jobs`` None, once it holds the ``Slot``, which the caller releases: ``waited``
+        (``localtests.Waited``).
+
+        The wait is a loop of waits, each of at most ``test_timeout_seconds``, the limit the
+        action holds, from its own start (``Slot.wait``). At the end of one the verification
+        stays pending, neither passed nor failed, with no record nor attempt spent, the reason,
+        capacity, in the log, and this same action examines it again: the same request, in its
+        place in the queue, for the same tree and attempt, waits once more. The cancellation of
+        the turns of this thread (#521, ``AgentRunner.cancellable``), looked at during each wait,
+        before the slot is given and again before the command starts, ends it: the request
+        leaves the queue, or the slot just given passes on, the next one goes on, and
+        ``TurnCancelled`` propagates, no command started, no verification recorded. Any other error leaves the queue in the same
+        way. No other deadline of devloop bounds the wait: the time limit of the command starts
+        with its process."""
+        if parallel_runner(path, self.cfg.tests):
+            count = allowed_cpus()
+            load = load_per_cpu()
+            jobs = free_jobs(count, load)
+            run = runner_command(command, jobs)
+            if run is not None:
+                if count and jobs < count:
+                    self.log(f'  local tests with {jobs} of {count} workers: load per CPU '
+                             f'{load:.2f} at the start')
+                return run, jobs, None
+        limit = self.cfg.test_timeout_seconds
+        cancel = self._cancel_event()
+        if self.capacity.busy():
+            self.log('  local tests waiting for the CPU: another local verification of this '
+                     'dispatcher holds it')
+        ticket = self.capacity.request()
+        started, expired = time.monotonic(), 0
+        cancelled = TurnCancelled('local tests cancelled while they waited for the CPU: no '
+                                  'pass, no fail, no verification recorded')
+        try:
+            while not self.capacity.wait(ticket, limit, cancel, CANCEL_POLL_SECONDS):
+                if cancel is not None and cancel.is_set():
+                    raise cancelled
+                expired += 1
+                self.log(f'  local tests still pending after {int(time.monotonic() - started)} '
+                         f's, reason capacity: no pass, no fail, no attempt spent; examined '
+                         f'again in this action, in their place, wait {expired + 1} of at most '
+                         f'{limit} s')
+            if cancel is not None and cancel.is_set():
+                # Cancelled once the slot was given, before the command starts: it passes on.
+                self.capacity.release()
+                raise cancelled
+        except BaseException:
+            self.capacity.leave(ticket)
+            raise
+        waited = Waited(time.monotonic() - started, expired)
+        if waited.seconds >= 1:
+            self.log(f'  local tests start after {int(waited.seconds)} s of wait for the CPU')
+        return command, None, waited
+
+    def _cancel_event(self):
+        """The event that cancels the turns of this thread (#521, ``AgentRunner.cancel_event``),
+        or None: also the wait of its local tests for the CPU (#1200)."""
+        hook = getattr(self.runner, 'cancel_event', None)
+        return hook() if hook is not None else None
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None
@@ -4916,6 +5064,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         for kind, detail in due.items():
             key = (f'test_cost_{kind}_{detail["source"]}' if 'source' in detail
                    else f'test_cost_{kind}')
+            if 'limit' in detail:  # the limit of an OOM kill of the unit (#1174)
+                key += f'_{detail["limit"]}'
             lines += t(key, **detail)
 
         def shown(value, unit=''):

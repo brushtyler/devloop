@@ -1,5 +1,5 @@
 #!/bin/bash
-# devloop-shared-version: 8
+# devloop-shared-version: 9
 # Il comando devloop dell'host (ops/host/devloop-command, #588). setup-devloop.sh lo installa in
 # DEVLOOP_COMMAND (default /usr/local/bin/devloop), 755 di root, sostituendo il segnaposto della
 # directory dei progetti con DEVLOOP_PROJECTS_DIR; check-host.sh verifica che coincida.
@@ -709,7 +709,10 @@ fi
 # l'avviso a devloop notify e l'overlay non ha più [notify], non si legge o non dice "mailbox",
 # la scrittura diretta di ripiego: role-watchdog.sh della copia di root WATCHDOG_OPS_DIR, come il
 # proprietario dello stato del watchdog (runuser), con DEVLOOP_WATCHDOG_MODE=fallback, una volta
-# per avviso. Con Telegram, come prima.
+# per avviso. Con Telegram, come prima. Al passaggio al backend "mailbox", prima che devloop run
+# lo pubblichi (#1171), il watchdog scrive ancora l'avviso da sé (operator-box, "<da quando>
+# controllo"): con l'overlay che dice "mailbox", devloop notify non lo riscrive entro l'intervallo
+# di [notify] dal suo "da quando", e poi lo ripete con la stessa chiave.
 if [ "$1" = watchdog ]; then
     [ "${2:-}" = alarm ] && [ $# -eq 3 ] \
         || die 'watchdog vuole alarm e la directory dello stato del watchdog (lo esegue devloop-role-watchdog-notify@<progetto>.service)'
@@ -717,21 +720,23 @@ if [ "$1" = watchdog ]; then
     [[ $dir =~ ^/[A-Za-z0-9._/@-]+$ ]] && [ -d "$dir" ] && ! [ -L "$dir" ] \
         || die "watchdog alarm: $dir non è la directory dello stato del watchdog"
     alarm=$dir/operator
-    # Un file regolare del proprietario della directory (l'utente del watchdog), con un solo
-    # nome e piccolo: root non legge per il watchdog un file d'altri. Il watchdog possiede la
-    # directory e può sostituire operator in ogni momento: il file si apre senza seguire link
-    # (O_NOFOLLOW, e O_NONBLOCK contro una fifo), i controlli sono sul descrittore aperto (fstat)
-    # e la lettura, limitata, dallo stesso descrittore. Esce con 3 senza il file, con 4 su un
-    # file che non è l'avviso; stampa la prima riga, senza NUL.
+    # watchdog_file NOME: la prima riga del file NOME dello stato del watchdog (operator, e
+    # operator-box, #1171), senza NUL. Un file regolare del proprietario della directory
+    # (l'utente del watchdog), con un solo nome e piccolo: root non legge per il watchdog un file
+    # d'altri. Il watchdog possiede la directory e può sostituire i suoi file in ogni momento: il
+    # file si apre senza seguire link (O_NOFOLLOW, e O_NONBLOCK contro una fifo), i controlli sono
+    # sul descrittore aperto (fstat) e la lettura, limitata, dallo stesso descrittore. Esce con 3
+    # senza il file, con 4 su un file che non è quello del watchdog.
     a_owner=$(stat -c %u -- "$dir") && [[ $a_owner =~ ^[0-9]+$ ]] \
         || die "watchdog alarm: non leggo il proprietario di $dir"
-    a_line=$(python3 -I -B - "$dir" "$a_owner" <<'EOF'
+    watchdog_file() {
+        python3 -I -B - "$dir" "$a_owner" "$1" <<'EOF'
 import errno, os, stat, sys
 limit = 4096
 try:
     dfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open('operator', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+        fd = os.open(sys.argv[3], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
                      dir_fd=dfd)
     finally:
         os.close(dfd)
@@ -756,7 +761,8 @@ if len(data) > limit:
     sys.exit(4)
 sys.stdout.buffer.write(data.split(b'\n', 1)[0].replace(b'\0', b' ') + b'\n')
 EOF
-    ) || {
+    }
+    a_line=$(watchdog_file operator) || {
         rc=$?
         [ "$rc" = 3 ] && exit 0
         die "watchdog alarm: $alarm non è l'avviso del watchdog (un file suo, regolare, non un link): non lo leggo"
@@ -785,11 +791,18 @@ except (OSError, tomllib.TOMLDecodeError):
 backend = table.get('backend') if isinstance(table, dict) else None
 if not backend:
     sys.exit(1)
-print(backend if backend in ('telegram', 'mailbox') else 'other')
+# The interval of [notify] (#1171), with the default of devloop/config.py (NOTIFY_INTERVAL).
+interval = table.get('interval', 900)
+if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
+    interval = 900
+print(backend if backend in ('telegram', 'mailbox') else 'other', interval)
 EOF
     ); then
         channel=0
     fi
+    n_interval=''
+    read -r backend n_interval <<<"$backend" || true
+    [[ $n_interval =~ ^[0-9]{1,9}$ ]] || n_interval=900
     # #1050: il watchdog ha lasciato l'avviso a devloop notify, quando il file notify del flusso
     # degli eventi dice "mailbox" (ops_notify_mailbox di ops/lib.sh).
     left=0 hint=$STATE_PATH/events/notify h_line=''
@@ -838,6 +851,21 @@ EOF
     # consegnato solo quando devloop notify esce con 0 e il backend letto qui è "mailbox". Con
     # left=1 e un overlay che qui non si legge (un TOML rotto, un link), o con un altro backend,
     # devloop notify non lo mette in to-operator/: la scrittura diretta di ripiego, comunque.
+    # #1171: al passaggio al backend "mailbox", prima che devloop run lo pubblichi nel file
+    # notify, il watchdog ha scritto l'avviso in to-operator/ da sé, e lo ha segnato in
+    # operator-box, "<da quando> controllo": devloop notify, che con "mailbox" lo scriverebbe di
+    # nuovo, non parte entro l'intervallo di [notify] da quel momento; dopo, con la stessa chiave,
+    # lo ripete come sempre. La scrittura di ripiego ("<da quando> ripiego") segue un tentativo di
+    # devloop notify, che resta come prima.
+    a_boxed=''
+    if [ "$backend" = mailbox ] && a_boxed=$(watchdog_file operator-box) \
+        && [ "$a_boxed" = "$a_since controllo" ] \
+        && [ $(($(date +%s) - a_since)) -lt "$n_interval" ]
+    then
+        printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s, è già in to-operator/, scritto dal watchdog: devloop notify (backend mailbox) lo ripete dopo l'intervallo di [notify] (%ss), con la stessa chiave\n" \
+            "$project" "$(utc "$a_since")" "$n_interval"
+        exit 0
+    fi
     if [ "$backend" = mailbox ] || [ "$left" = 1 ]; then
         printf "devloop: l'avviso all'operatore del watchdog dei ruoli del progetto %s, dalle %s, con devloop notify (backend %s)\n" \
             "$project" "$(utc "$a_since")" "${backend:-non letto}"

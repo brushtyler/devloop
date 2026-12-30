@@ -40,6 +40,13 @@
 # Per host dichiara solo la creazione della sessione: l'agent dell'host non scrive battiti, e il
 # suo avvio non si verifica.
 #
+# Prima di avviare il supervisore (#1169) verifica l'accesso effettivo della sessione nuova alla
+# sua casella e al battito, nel contesto in cui nascerà: il server tmux già attivo dell'utente del
+# ruolo, se c'è (con tmux run-shell), o il server nuovo. Con un accesso negato si ferma subito,
+# senza avviare la sessione: se il processo del server non ha il gruppo della casella fra i ruoli,
+# che l'utente ha ricevuto dopo l'avvio del server, con la differenza fra i gruppi configurati e
+# quelli del processo; in ogni caso con il rimedio di ops/host/migrate.md.
+#
 # Con --check (#753) non avvia nulla: verifica che la CLI del ruolo (quella di [roles.<ruolo>], o
 # quella di --cli) sia pronta per l'utente del ruolo, con ops_cli_readiness di ops/lib.sh
 # (installata, login, fiducia nella directory di lavoro, modo di approvazione ammesso), e stampa
@@ -477,6 +484,10 @@ if [ "$ROLE" = supervisor ]; then
     # sessione tmux del solo progetto conservando sandbox e perimetro di approvazione, e propaga
     # l'identità dell'avvio anche se la shell della CLI filtra l'ambiente.
     [ "$CLI" != codex ] || WAKE_CMD="$WAKE_CMD --deliver tmux --start-id $START_ID"
+    # Il riarmo esatto che start-role.sh stampa nel log locale quando l'attesa della sessione nuova
+    # è armata male (#1170): il risveglio con l'identificativo di questo avvio, e con Codex in tmux.
+    REARM_CMD=$WAKE_CMD
+    [ "$CLI" = codex ] || REARM_CMD="$WAKE_CMD --start-id $START_ID"
     TOKENS=" For the section \"GitHub\": the key_dir of your app (DEVLOOP_APP_KEY_DIR) is $ROLE_KEY_DIR; you work in your clone $ROLE_DIR, and you run scripts/$ROLE-token.py from the clone $TOKEN_CLONE (cd there for each command)."
     CHANNEL="Values of this installation (ops/params.env), for the sections \"At startup\", \"Channel\" and \"Watching\" of the runbook: the state_dir of devloop is $STATE_PATH; the mailbox of the roles is $COORDINATION_DIR (group $COORDINATION_GROUP): your messages are in $COORDINATION_DIR/to-supervisor/, yours to the operator go in $COORDINATION_DIR/to-operator/; the script of the mailboxes (send, list, show, done) is bash $SUPERVISOR_OPS_DIR/host/mailbox.sh; your wake-up is $WAKE_CMD.$TOKENS Start now with the section \"At startup\".
 
@@ -558,6 +569,8 @@ SESSION=$(ops_role_session "$ROLE")
 # Come l'utente del ruolo (sudo -u … -H), o direttamente se lo script gira già come lui.
 AS_ROLE=()
 [ "$(id -un)" = "$ROLE_USER" ] || AS_ROLE=(sudo -u "$ROLE_USER" -H --)
+# Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
+BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
 step "Sessione tmux $SESSION"
 if [ "$DRY_RUN" != 1 ]; then
     if "${AS_ROLE[@]}" tmux has-session -t "=$SESSION" >/dev/null 2>&1; then
@@ -567,6 +580,47 @@ if [ "$DRY_RUN" != 1 ]; then
     # ruolo, e due sessioni del ruolo non girano insieme.
     if [ -n "$PROJECT" ] && "${AS_ROLE[@]}" tmux has-session -t "=devloop-$ROLE" >/dev/null 2>&1; then
         die "la sessione devloop-$ROLE di $ROLE_USER, con il nome di prima di #629, esiste già: chiuderla prima (sudo -u $ROLE_USER -H tmux kill-session -t =devloop-$ROLE), o entrarci (sudo -u $ROLE_USER -H tmux attach -t devloop-$ROLE)"
+    fi
+    # L'accesso effettivo della sessione nuova alla casella e al battito (#1169), nel contesto in
+    # cui nascerà: il server tmux già attivo dell'utente del ruolo, se c'è, di cui eredita le
+    # credenziali di quando è partito (ops_role_session_access, con tmux run-shell); senza, il
+    # server nuovo, con i gruppi configurati. Un accesso negato si saprebbe solo al limite
+    # dell'avvio: lo script si ferma prima di avviare la sessione. I gruppi del processo del server
+    # confrontati con quelli configurati (ops_tmux_stale_groups) spiegano il diniego: senza il
+    # gruppo della casella, che la configurazione dell'utente ha ricevuto dopo (un progetto
+    # aggiunto allo stesso utente, #643), il rimedio è un server nuovo; con il gruppo, sono i
+    # permessi della casella. Quando la sonda non dà esito, decide il confronto dei gruppi. Un
+    # accesso concesso (per esempio da un'ACL) non si rifiuta per i gruppi. Lo script non cambia
+    # permessi né sessioni; il testo ha solo nomi di parametri e numeri (#583).
+    if [ "$ROLE" != host ]; then
+        access_rc=0
+        access=$(ops_role_session_access "$ROLE" "$ROLE_USER") || access_rc=$?
+        stale_rc=1
+        if [ "$access_rc" != 0 ]; then
+            stale_rc=0
+            stale=$(ops_tmux_stale_groups "$ROLE_USER" "$COORDINATION_GROUP") || stale_rc=$?
+        fi
+        denied=''
+        [ -z "$access" ] || denied="
+Accessi negati alla sessione nuova:
+$access"
+        if [ "$stale_rc" = 0 ]; then
+            read -r stale_missing stale_extra stale_sessions <<<"$stale"
+            die "il server tmux già attivo di \$SUPERVISOR_USER ha i gruppi di quando è partito: non ha \$COORDINATION_GROUP, il gruppo della casella fra i ruoli, che la configurazione dell'utente gli dà. La sessione nuova nascerebbe in quel server, e il $ROLE non leggerebbe la sua casella (\$COORDINATION_DIR/to-$ROLE) né scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.$denied
+Gruppi configurati che il processo del server non ha: $stale_missing, fra cui \$COORDINATION_GROUP; gruppi del processo non più configurati: $stale_extra; sessioni aperte nel server: $stale_sessions.
+Rimedio: ops/host/migrate.md, «I gruppi del server tmux all'avvio del supervisore (#1169)»: il server esce con la sua ultima sessione, e il server nuovo che avvia start-role.sh ha i gruppi configurati."
+        elif [ "$access_rc" = 1 ]; then
+            if [ "$stale_rc" = 2 ]; then
+                groups_note="I gruppi del processo del server tmux già attivo di \$SUPERVISOR_USER non si leggono: il diniego non si attribuisce ai gruppi."
+            else
+                groups_note="I gruppi non spiegano il diniego: il server tmux di \$SUPERVISOR_USER, se c'è, ha \$COORDINATION_GROUP, o la configurazione dell'utente non lo ha (lo dice start-role.sh --check-helpers)."
+            fi
+            die "la sessione nuova del $ROLE non leggerebbe la sua casella o non scriverebbe il battito ($BEAT_NAME) fino al limite dell'avvio: niente avviato.$denied
+$groups_note
+Rimedio: ops/host/migrate.md, «I gruppi del server tmux all'avvio del supervisore (#1169)», «Un accesso negato con i gruppi»: setup-$ROLE.sh rimette i permessi della casella fra i ruoli."
+        elif [ "$access_rc" = 2 ] && [ "$stale_rc" = 2 ]; then
+            warn "non verifico l'accesso della sessione nuova alla casella e al battito nel server tmux già attivo di \$SUPERVISOR_USER, né ne leggo i gruppi: la sessione nuova ne avrà le credenziali, non verificate (#1169)"
+        fi
     fi
 fi
 # Il primo messaggio non passa dalla riga di comando di tmux, che rifiuta un comando oltre circa
@@ -617,8 +671,6 @@ LAUNCH=("${AS_ROLE[@]}" tmux new-session -d -s "$SESSION" -c "$ROLE_DIR"
 if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run]'; else printf '  +'; fi
 printf ' %q' "${LAUNCH[@]}"
 printf ' <istruzioni: %s>\n' "$RUNBOOK"
-# Il battito del ruolo, con il nome del parametro: lo script non stampa la casella dell'host.
-BEAT_NAME="\$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$ROLE"
 if [ "$DRY_RUN" = 1 ]; then
     if [ "$ROLE" != host ]; then
         say "  [dry-run] poi il primo battito del ruolo ($BEAT_NAME), al più ${STARTUP_TIMEOUT}s (--startup-timeout)"
@@ -640,6 +692,7 @@ signal_id() { stat -c '%i %y' -- "$1" 2>/dev/null || true; }
 BEAT_BEFORE=$(signal_id "$BEAT_FILE")
 REST_BEFORE=$(signal_id "$REST_FILE")
 SESSION_MARK_BEFORE=$(signal_id "$SESSION_MARK_FILE")
+WAIT_FILE_BEFORE=$(signal_id "$BEAT_FILE.wait")
 STARTED=$(date +%s)
 if ! "${LAUNCH[@]}"; then
     "${AS_ROLE[@]}" rm -f "$FIRST" || true
@@ -677,6 +730,49 @@ beat_attributable() {
     fi
     SAW_FOREIGN_BEAT=1
     return 1
+}
+
+# wait_misarmed: la sessione nuova ha scritto un battito o un riposo suo (#1170), cioè un marker
+# nuovo in heartbeat/<ruolo>.session con lo stesso SESSION e un'ora non precedente all'avvio, ma la
+# sua attesa è armata male: senza l'identificativo dell'avvio ('-'), o, con Codex, in modalità
+# stdout (heartbeat/<ruolo>.wait nuovo con modo "wait") invece che tmux. Stampa il motivo; 1 se
+# l'attesa è armata bene, se il ruolo non ha scritto alcun battito o se il marker è di un'altra
+# sessione o di un altro avvio.
+wait_misarmed() {
+    local line='' m_at='' m_sess='' m_start='' w_at='' w_mode='' id why=''
+    id=$(signal_id "$SESSION_MARK_FILE")
+    [ -n "$id" ] && [ "$id" != "$SESSION_MARK_BEFORE" ] || return 1
+    line=$(ops_beat_session "$ROLE") || return 1
+    read -r m_at m_sess m_start <<<"$line"
+    [ "$m_at" -ge "$STARTED" ] && [ "$m_sess" = "$SESSION" ] || return 1
+    # L'identificativo esplicito di un altro avvio è di un helper residuo, non della sessione
+    # nuova: resta la diagnosi del battito non attribuibile.
+    [ "$m_start" = "$START_ID" ] || [ "$m_start" = - ] || return 1
+    [ "$m_start" != - ] || why="identificativo dell'avvio mancante ('-')"
+    if [ "$CLI" = codex ]; then
+        id=$(signal_id "$BEAT_FILE.wait")
+        if [ -n "$id" ] && [ "$id" != "$WAIT_FILE_BEFORE" ] && line=$(ops_wait_state "$ROLE"); then
+            read -r w_at w_mode <<<"$line"
+            if [ "$w_at" -ge "$STARTED" ] && [ "$w_mode" = wait ]; then
+                why="${why:+$why, }attesa in modalità stdout invece che tmux"
+            fi
+        fi
+    fi
+    [ -n "$why" ] || return 1
+    printf '%s\n' "$why"
+}
+
+# report_misarmed: segnala subito nel log locale (#1170), una volta per motivo, l'attesa armata male
+# di wait_misarmed, con il riarmo esatto; l'attesa dell'avvio continua, e un riarmo corretto nel
+# frattempo la fa passare.
+MISARMED=''
+REARM_HINT="Riarmo: nella sessione ($ATTACH), chiudere l'attesa armata male e lanciare $REARM_CMD (ops/host/migrate.md, «L'attesa stdout del supervisore Codex all'avvio (#1170)»)."
+report_misarmed() {
+    local why
+    why=$(wait_misarmed) || { MISARMED=''; return 0; }
+    [ "$why" != "$MISARMED" ] || return 0
+    MISARMED=$why
+    warn "il $ROLE ha scritto un battito nuovo della sessione $SESSION ($BEAT_NAME), ma la sua attesa è armata male: $why. Le sveglie dopo il turno non le arrivano, e la verifica dell'avvio non la attribuisce alla sessione nuova: attendo ancora un riarmo corretto, al più fino a ${STARTUP_TIMEOUT}s dall'avvio. $REARM_HINT" >&2
 }
 
 # role_started: il ruolo è partito, cioè role-wait.sh ha scritto il suo battito ("<ora> <periodo>")
@@ -725,9 +821,14 @@ role_started() {
 # se c'è, eventuali errori di accesso agli helper (#1098), il comando per entrare; la sessione
 # resta aperta.
 startup_failed() {
-    local headline=${1:-} pane shown map helper_out='' helper_todo=''
+    local headline=${1:-} pane shown map helper_out='' helper_todo='' misarmed=''
+    misarmed=$(wait_misarmed) || misarmed=''
     if [ -z "$headline" ]; then
-        if [ "$SAW_BEAT" = 1 ]; then
+        if [ -n "$misarmed" ] && [ "$SAW_BEAT" = 1 ]; then
+            headline="il $ROLE ha scritto il primo battito della sessione $SESSION ($BEAT_NAME), ma la sua attesa è armata male ($misarmed) fino a ${STARTUP_TIMEOUT}s dall'avvio: la sessione $SESSION è aperta, ma l'attesa non le consegna le sveglie dopo il turno."
+        elif [ -n "$misarmed" ]; then
+            headline="il $ROLE non ha scritto un primo battito attribuibile alla nuova sessione $SESSION ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio: ha scritto un battito nuovo della sessione, ma la sua attesa è armata male ($misarmed). La sessione $SESSION è aperta: non è un ruolo senza battito, è l'attesa da riarmare."
+        elif [ "$SAW_BEAT" = 1 ]; then
             headline="la sessione $SESSION è aperta e il $ROLE ha scritto il primo battito ($BEAT_NAME), ma l'attesa del $ROLE non è viva entro ${STARTUP_TIMEOUT}s dall'avvio."
         elif [ "$SAW_FOREIGN_BEAT" = 1 ]; then
             headline="il $ROLE non ha scritto un primo battito attribuibile alla nuova sessione $SESSION ($BEAT_NAME) entro ${STARTUP_TIMEOUT}s dall'avvio (rilevato solo un battito senza identificativo della nuova sessione o di un avvio precedente): la sessione $SESSION è aperta, ma il ruolo non è partito."
@@ -762,6 +863,9 @@ startup_failed() {
     fi
     {
         say "$(basename "$0"): $headline"
+        if [ -n "$misarmed" ]; then
+            say "Attesa armata male: $misarmed. $REARM_HINT"
+        fi
         if [ -n "$shown" ]; then
             say "Le ultime righe del pannello:"
             printf '%s\n' "$shown" | sed 's/^/    | /'
@@ -810,6 +914,7 @@ verify_post_turn_delivery() {
         if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
             startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita (${d_fail#* })."
         fi
+        report_misarmed
         if ! busy=$(ops_pane_busy_reason "$SESSION" "${AS_ROLE[@]}"); then
             if ops_lock_held "$BEAT_FILE.lock" || ops_lock_held "$REST_FILE.lock"; then
                 break
@@ -848,6 +953,7 @@ verify_post_turn_delivery() {
             rm -f "$probe" 2>/dev/null || true
             startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita ($d_why)."
         fi
+        report_misarmed
         if [ "$saw_delivery" = 0 ]; then
             id=$(signal_id "$BEAT_FILE.delivery-ok")
             if [ -n "$id" ] && [ "$id" != "$delivery_ok_before" ] \
@@ -903,9 +1009,13 @@ until role_started; do
     if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
         startup_failed "sessione $SESSION aperta, ma la consegna della sveglia non è riuscita (${d_fail#* })."
     fi
+    report_misarmed
     [ "$(date +%s)" -lt "$DEADLINE" ] || startup_failed
     sleep 1
 done
+# Un'attesa con l'identificativo giusto ma, con Codex, in modalità stdout fa partire il ruolo: si
+# segnala subito anche quella (#1170).
+report_misarmed
 if [ "$VERIFY_DELIVERY" = 1 ]; then
     verify_post_turn_delivery
     say "Sessione avviata: sessione $SESSION aperta, attesa viva, consegna riuscita. Per entrarci: $ATTACH"

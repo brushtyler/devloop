@@ -17,7 +17,8 @@ from .i18n import ENGLISH, Catalog
 from .policy import PARALLEL_CANCEL, SEQUENTIAL, receipt_of
 from .review import (CI, INTEGRITY, UNPROVEN, current_round, findings_only, flow_verdict,
                      open_findings, owner_of, round_verdict)
-from .supervision import BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RECHECK, RETRY
+from .supervision import (BUDGET_GRANTABLE, GRANT_BUDGET, ISSUE_STEPS, MERGE, RECHECK, RETRY,
+                          TOOL_FAILURE)
 
 # The texts of the choice of the implementer and of the reasons of the review rounds, in the
 # project's ``language`` (#635); English for a language without translation. ``why_*``: how the
@@ -125,6 +126,9 @@ MERGE_LANE = frozenset({'merge', 'delegated_merge'})
 # The turns ``agent:merge-hold`` stops besides the merge (#877): no new review nor fix of a held
 # PR starts, a ``/devloop fix`` included, until the hold is released.
 HELD_TURNS = frozenset({'review', 'fix'})
+# The ``scope`` of the hold record of a ``/devloop hold-merge`` (#1165): the same
+# ``agent:merge-hold`` holds the merge, but not the turns of ``HELD_TURNS``.
+MERGE_ONLY = 'merge'
 # Priority labels of ready issues (#146) and their rank: the lower, the earlier an issue starts.
 PRIORITY_LABELS = {'priority:high': 'high', 'priority:normal': 'normal', 'priority:low': 'low'}
 PRIORITY_RANK = {'high': 0, 'normal': 1, 'low': 2}
@@ -218,6 +222,9 @@ class PullRequest:
     merge_status: str = None
     hold: dict = None
     merge_mode: str = None
+    # The scope of the latest hold record of the dispatcher, when it records a hold (#1165):
+    # ``MERGE_ONLY`` after a ``/devloop hold-merge``, '' otherwise, as for a label added by hand.
+    hold_scope: str = ''
     # Fixes asked with ``FIX_COMMAND`` and not run yet (#195), oldest first, as
     # ``{comment, by, request}``: one fix of the current head answers all of them.
     fix_requests: list = field(default_factory=list)
@@ -670,11 +677,25 @@ def parked(pr, cfg):
             or pr.merge_mode is not None and pr.merge_mode not in MERGING)
 
 
+def full_hold(pr, cfg):
+    """Whether ``pr`` is in full hold (#877, #1166): ``agent:merge-hold``, which stops its merge
+    and its new reviews and fixes, so that it takes the slots of neither limit. Not a
+    ``parked`` PR, which stays parked, held or not; nor one with a release still to apply
+    (``PullRequest.hold``): it takes back its slot of ``max_open_prs`` in the same plan that
+    applies the release, so that the PR coming back admits no work in excess."""
+    if cfg.labels.merge_hold not in pr.labels or parked(pr, cfg):
+        return False
+    command = getattr(pr, 'hold', None)
+    return not (command and command.get('event') == 'release')
+
+
 def pr_counts(snapshot, cfg):
-    """``(working, parked)``: how many open devloop PRs count against ``max_open_prs`` and how
-    many against ``max_parked_prs`` (#199)."""
-    held = sum(1 for pr in snapshot.prs if parked(pr, cfg))
-    return len(snapshot.prs) - held, held
+    """``(working, parked, held)``: how many open devloop PRs count against ``max_open_prs``,
+    how many against ``max_parked_prs`` (#199), and how many are in full hold, counted apart
+    and against neither limit (``full_hold``, #1166)."""
+    waiting = sum(1 for pr in snapshot.prs if parked(pr, cfg))
+    held = sum(1 for pr in snapshot.prs if full_hold(pr, cfg))
+    return len(snapshot.prs) - waiting - held, waiting, held
 
 
 def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=True):
@@ -713,8 +734,10 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
     pr_issues = {pr.issue for pr in snapshot.prs}
     # Only the PRs devloop works on take the slots of max_open_prs; those waiting for a person
     # have their own limit, and once it is reached no new issue starts (#199), except a
-    # priority:high one (#274): it may be the fix the parked PRs wait for.
-    working, held = pr_counts(snapshot, cfg)
+    # priority:high one (#274): it may be the fix the parked PRs wait for. Those in full hold
+    # take neither limit (#1166); released, they count again, and while they fill
+    # max_open_prs, or go past it, no new work starts: the work already started ends.
+    working, held, _ = pr_counts(snapshot, cfg)
     slots = cfg.max_open_prs - working - reserved
     parked_full = held >= cfg.max_parked_prs
     free = 0 if parked_full else slots
@@ -1027,7 +1050,9 @@ def plan(snapshot, cfg, busy=frozenset(), reserved=0, merging=None, implement=Tr
     # turns of the PR. A turn already running ends and its outcome is recorded; the rest of the
     # plan of the PR (hold and release, closures, syncs, CI rounds, verdicts already recorded)
     # goes on, and once the hold is released the review or the fix starts from where it stood.
-    merge_held = {pr.number for pr in snapshot.prs if lb.merge_hold in pr.labels}
+    # A hold of ``/devloop hold-merge`` (#1165, ``MERGE_ONLY``) holds the merge only.
+    merge_held = {pr.number for pr in snapshot.prs
+                  if lb.merge_hold in pr.labels and pr.hold_scope != MERGE_ONLY}
     actions[first_pr_action:] = [a for a in actions[first_pr_action:]
                                  if not (a.kind in HELD_TURNS and a.number in merge_held)]
     # The conclave on a block (#141): one action per call still due, each taking a slot of
@@ -1194,6 +1219,9 @@ BASE_REPAIRED = 'the base branch moved past the commit where its failed tests fa
 # The reason of an implementation, or of a readiness check, that starts again once the
 # prerequisites the dispatcher added as "blocked by" are closed (#672).
 PREREQUISITES_CLOSED = 'the prerequisites added as "blocked by" are closed'
+# The reason of a readiness check that runs again after one that failed only for tools not
+# available (#1184), once its escalation no longer holds the issue.
+TOOLS_UNAVAILABLE = 'the previous readiness check failed only for tools not available'
 # The reason of a step that waited for the base branch and escalates ``host_tests`` (#497).
 BASE_GREEN = 'the CI of the base commit where its failed tests failed too passed'
 
@@ -1303,7 +1331,8 @@ def preflight_state(view):
     issue text keeps its hash. A failed check holds also only while no one who may admit the
     issue added ``agent:ready`` again after it (``relabeled``, the login, #270) and, when it is
     ``repository_bound``, while the base branch stays at the commit it ran on (``base``, the
-    current one, None when unknown: the outcome holds)."""
+    current one, None when unknown: the outcome holds). One of class ``tool_failure`` (#1184)
+    never holds: its escalation, not the outcome, keeps the issue stopped."""
     record = view['record']
     if view['recheck']:
         return 'run', f'{RECHECK_COMMAND} by a trusted user'
@@ -1319,6 +1348,11 @@ def preflight_state(view):
         return 'run', PREREQUISITES_CLOSED
     if repository_bound(record) and view.get('base') and view['base'] != record['base']:
         return 'run', BASE_ADVANCED
+    if not record['ready'] and record.get('class') == TOOL_FAILURE:
+        # Only tools not available (#1184): the outcome holds for no input, as a check whose
+        # agent failed records none. Its escalation holds the issue; once it is lifted (a
+        # resume, the label removed by hand), the check runs again on the current base.
+        return 'run', TOOLS_UNAVAILABLE
     return ('ready' if record['ready'] else 'not_ready'), ''
 
 

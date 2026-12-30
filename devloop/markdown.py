@@ -43,7 +43,8 @@ from .reviewerchoice import response as reviewer_choice_response
 from .reviewerchoice import valid as valid_reviewer_choice
 from .review import (LEGACY_VERDICT, current_verdict, findings_only, own_open_findings,
                      trust_policy)
-from .supervision import MAX_RETRIES, OUTCOMES, critical, describe, recorded_command
+from .supervision import (MAX_RETRIES, OUTCOMES, TOOL_FAILURE, critical, describe,
+                          recorded_command)
 
 UNKNOWN = 'non noto'
 UNKNOWN_VERSION = 'non nota'
@@ -278,6 +279,11 @@ TEXTS = Catalog(
             'branch, the check runs again by itself when the base branch advances. If the '
             'outcome is positive devloop removes the `agent:needs-operator` it had added and the '
             'issue goes back to the queue.'),
+        # #1184: a check whose gaps are all tools not available, escalated as a failed step.
+        'tool_resume': (
+            'Only tools, accesses or resources not available: a technical impediment, not a '
+            'decision. Once the tool is back, a retry of the step `preflight` runs the check '
+            'again (`/devloop retry`, as the escalation of the dispatcher says).'),
         'refused_intro': 'These commands do not count as a decision of the operator:',
         'refused_line': '- the comment of `{login}` of {at}: {reason}.',
         'unknown_time': 'an unknown time',
@@ -472,6 +478,11 @@ TEXTS = Catalog(
             'base, il controllo si ripete da solo quando il branch base avanza. Se l\'esito è '
             'positivo devloop rimuove `agent:needs-operator` che aveva messo e l\'issue torna in '
             'coda.'),
+        'tool_resume': (
+            'Solo strumenti, accessi o risorse non disponibili: un impedimento tecnico, non una '
+            'decisione. Quando lo strumento è di nuovo disponibile, un retry del passo '
+            '`preflight` ripete il controllo (`/devloop retry`, come dice l\'escalation del '
+            'dispatcher).'),
         'refused_intro': 'Questi comandi non valgono come decisione dell\'operatore:',
         'refused_line': '- il commento di `{login}` del {at}: {reason}.',
         'unknown_time': 'momento non noto',
@@ -930,9 +941,11 @@ def _valid_closed(c):
 
 def _valid_hold(h):
     """A hold or release command the dispatcher applied (#172), with its author and reason,
-    and in ``comment`` the id of the comment that carried it (the commands it spends)."""
+    and in ``comment`` the id of the comment that carried it (the commands it spends). The hold
+    of a ``/devloop hold-merge`` (#1165) has ``scope`` ``merge``: it holds only the merge."""
     return (h.get('event') in ('hold', 'release')
-            and all(isinstance(h.get(k), str) for k in ('by', 'reason')))
+            and all(isinstance(h.get(k), str) for k in ('by', 'reason'))
+            and ('scope' not in h or (h['event'] == 'hold' and h['scope'] == 'merge')))
 
 
 def _valid_supervision(s):
@@ -1557,6 +1570,7 @@ def render_preflight(record, head, note='', refused=(), language=ENGLISH):
         added = record.get('prerequisites')
         parts += ['', t('prerequisites_resume',
                         issues=', '.join(f'#{n}' for n in added)) if added
+                  else t('tool_resume') if record.get('class') == TOOL_FAILURE
                   else t('preflight_resume')]
     if record.get('references'):
         # #1068: what the check cites for the implementer, informative, never a gap.

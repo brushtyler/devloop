@@ -1,6 +1,7 @@
 """devloop: stalled agent turns in the tick log and in `status` (#100)."""
 
 import dataclasses
+import functools
 import json
 import os
 import shlex
@@ -15,6 +16,7 @@ from devloop.dispatcher import Dispatcher
 from devloop.planning import Action, Snapshot
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
+from helpers.processes import wait_gone
 from test_devloop import CFG, IMPL, FakeWS, implemented, ready
 
 HAS_PROC = Path('/proc/self/stat').exists()
@@ -225,6 +227,63 @@ class SlowWS(FakeWS):
         return path
 
 
+class ChildWatch(stall.StallWatch):
+    """A watch that checks a turn only while its child is busy (#1193): from the file ``busy``,
+    which the child writes as its busy loop starts, to the file ``done``, written as it ends.
+    The turn's check starts with the first of them, its times in ``checks``."""
+
+    def __init__(self, busy, done, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.busy, self.done, self.checks = busy, done, []
+
+    def turn(self, agent, workdir):
+        check = None
+
+        def gated(pid):
+            nonlocal check
+            if not self.busy.exists() or self.done.exists():
+                return
+            if check is None:
+                check = stall.StallWatch.turn(self, agent, workdir)
+            self.checks.append(self.clock())
+            check(pid)
+        return gated
+
+
+class EventWatch(stall.StallWatch):
+    """A watch that checks a turn once for each event the agent writes to ``transcript``, on
+    simulated time (#1206). The clock stays still between checks, and each check moves it to the
+    time of the newest write plus one check interval, so a pause of the scheduler between two
+    writes is no silence. After each check the watch writes the number of events it saw to
+    ``observed``, which the agent waits for before it writes the next one. CPU is never activity:
+    only the transcript keeps the turn active. ``checks`` holds the events seen and the clock of
+    each check."""
+
+    def __init__(self, transcript, observed, *args, **kwargs):
+        super().__init__(*args, clock=Clock(), cpu=lambda pid: {}, **kwargs)
+        self.transcript, self.observed, self.checks = transcript, observed, []
+
+    def turn(self, agent, workdir):
+        check = None
+
+        def synced(pid):
+            nonlocal check
+            try:
+                written = self.transcript.stat().st_mtime
+                events = len(self.transcript.read_text().splitlines())
+            except FileNotFoundError:
+                return
+            if events <= (self.checks[-1][0] if self.checks else 0):
+                return  # no new event since the previous check
+            self.clock.now = written + self.interval
+            if check is None:
+                check = stall.StallWatch.turn(self, agent, workdir)
+            self.checks.append((events, self.clock.now))
+            check(pid)
+            self.observed.write_text(str(events))
+        return synced
+
+
 @unittest.skipUnless(HAS_PROC, 'needs /proc')
 class StalledTickTests(unittest.TestCase):
     """A tick with a real agent process, a stand-in for the CLI."""
@@ -240,12 +299,13 @@ class StalledTickTests(unittest.TestCase):
         self.seen = self.root / 'seen.json'
         self.logs = []
 
-    def tick(self, script, action='warn'):
-        """One tick that implements issue #5 with ``script`` as the agent CLI."""
+    def tick(self, script, action='warn', watch=stall.StallWatch):
+        """One tick that implements issue #5 with ``script`` as the agent CLI, its turn checked
+        by a ``watch`` (``self.watch``)."""
         cfg = dataclasses.replace(CFG, agent_stall_action=action)
         current = activity.Activity(self.state)
-        watch = stall.StallWatch(0.5, cfg.agent_stall_action, log=self.logs.append,
-                                 activity=current, home=self.home, interval=0.1)
+        self.watch = watch = watch(0.5, cfg.agent_stall_action, log=self.logs.append,
+                                   activity=current, home=self.home, interval=0.1)
         runner = agents.AgentRunner(self.state / 'logs', 60, stall=watch,
                                     on_turn=lambda agent, path: current.turn(agent.key, path))
         self.gh = FakeGH()
@@ -279,19 +339,40 @@ class StalledTickTests(unittest.TestCase):
                                         'for '), line)
 
     def test_agent_writing_events_is_not_reported(self):
+        # The agent writes an event, then waits until a check has seen it (#1206): the checks
+        # follow the writes, on the clock of the writes, whatever the load of the runner.
         folder = follow.claude_dirs(self.home, self.root / 'worktrees' / 'issue-5')[0]
         folder.mkdir(parents=True)
-        transcript = shlex.quote(str(folder / 's.jsonl'))
-        self.tick(f'for i in $(seq 15); do echo "{{}}" >> {transcript}; sleep 0.1; done; '
-                  f'{self.finish()}')
+        transcript, observed = folder / 's.jsonl', self.root / 'observed'
+        t, o = shlex.quote(str(transcript)), shlex.quote(str(observed))
+        self.tick(f'for i in $(seq 10); do echo "{{}}" >> {t}; sleep 0.1; n=0; '
+                  f'until [ "$(cat {o} 2>/dev/null)" = "$i" ] || [ $n -ge 400 ]; do '
+                  f'sleep 0.05; n=$((n+1)); done; done; {self.finish()}',
+                  watch=functools.partial(EventWatch, transcript, observed))
         self.assertEqual([line for line in self.logs if 'stalled' in line], [], self.logs)
         self.assertNotIn('stalled', json.loads(self.seen.read_text()))
+        # One check for each event, spanning more than the stall limit: without the events,
+        # the last checks would find the turn silent.
+        checks = self.watch.checks
+        self.assertEqual([events for events, _ in checks], list(range(1, 11)))
+        self.assertGreater(checks[-1][1] - checks[0][1], self.watch.seconds)
 
     def test_agent_with_a_busy_child_is_not_reported(self):
-        busy = 'import time\nt = time.time()\nwhile time.time() - t < 1.5: pass'
-        self.tick(f'python3 -c {shlex.quote(busy)}; {self.finish()}')
+        # The child starts late, as under a loaded parallel runner (#1193): the silence before
+        # it would be a real stall, so the watch checks the turn only during the child's busy
+        # loop. The silent agent of the other tests keeps the proof of a real stall.
+        marks = self.root / 'busy', self.root / 'done'
+        busy = (f'import pathlib, time\nbusy, done = map(pathlib.Path, {tuple(map(str, marks))})\n'
+                'busy.touch()\nt = time.time()\nwhile time.time() - t < 1.5: pass\ndone.touch()')
+        self.tick(f'sleep 0.6; python3 -c {shlex.quote(busy)}; {self.finish()}',
+                  watch=functools.partial(ChildWatch, *marks))
         self.assertEqual([line for line in self.logs if 'stalled' in line], [], self.logs)
         self.assertEqual(self.gh.created[0]['head'], 'agent/issue-5')
+        # The checks spanned more than the stall limit with no transcript event: only the CPU
+        # of the child kept the turn active.
+        checks = self.watch.checks
+        self.assertGreaterEqual(len(checks), 2)
+        self.assertGreater(checks[-1] - checks[0], self.watch.seconds)
 
     def test_abort_stops_the_agent_and_escalates_with_a_comment(self):
         pid_file = self.root / 'pid'
@@ -304,16 +385,7 @@ class StalledTickTests(unittest.TestCase):
         self.assertEqual(number, 5)
         self.assertIn(f'{IMPL} in issue-5 stalled: no transcript event nor child process', body)
         self.assertIn('agent_stall_action = "abort"', body)
-        pid = int(pid_file.read_text())
-        for _ in range(50):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(pid, 9)
-            self.fail('the agent background child outlived the abort')
+        wait_gone(self, int(pid_file.read_text()), 'the agent background child outlived the abort')
         self.assertIsNone(activity.read(self.state))
 
 

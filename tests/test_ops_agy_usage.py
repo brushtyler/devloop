@@ -7,13 +7,19 @@ agy (``tests/fixtures/fake_agy_usage.py``, which draws its screen in the termina
 parser on synthetic screens built from the fields of ADR 0010, section 2: a valid reading, a
 screen not recognised, a group or a window missing, the time limit exceeded, the CLI absent, and
 a reading too old for devloop. devloop counts those readings only with ``[quota] agy_reader``,
-off by default. The comparison with the real screen is the step on the host of #1106.
+off by default. The comparison with the real screen is the trial on the host of #1106, in
+``ops/host/migrate.md`` (#1198): the simulated agy writes a cache in the directory of its CLI
+during ``/usage``, as a newer agy did, and with its ``HOME`` in a temporary space the
+operational home of the agent user stays admissible for the next turn, with the admission
+check unchanged.
 """
 import dataclasses
 import fcntl
 import importlib.util
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,13 +28,14 @@ import time
 import unittest
 from pathlib import Path
 
-from devloop import config, grade, quota, unavailability
+from devloop import agentuser, config, grade, quota, unavailability
 from devloop.config import RunPolicy
 from devloop.dispatcher import Dispatcher
 from devloop.quota import AGY_GROUPS, Alerts, Store, Thresholds, findings
 from helpers import devloop_project
 from helpers.ops import OPS, ROOT
 from test_devloop import CFG, FakeRunner, FakeWS
+from test_devloop_agent_user import LocalUser, cli_dirs
 from test_devloop_fallback_memory import Clock
 from test_devloop_grade_scale import lite, with_scale
 from test_devloop_ledger import LedgerGH
@@ -243,11 +250,18 @@ class ReaderCase(unittest.TestCase):
         self.state = self.tmp / 'state'
         self.state.mkdir()
         self.log = self.tmp / 'typed.log'
+        # The runtime state of the CLI, in a temporary space (#1198): what agy writes there.
+        self.runtime = self.tmp / 'runtime'
+        self.runtime.mkdir()
 
-    def agy(self, mode):
-        """A command that starts the simulated agy in ``mode``."""
+    def agy(self, mode, home=None):
+        """A command that starts the simulated agy in ``mode``, as the wrapper of the procedure
+        of ``ops/host/migrate.md`` (#1198) starts the real one: in ``home``, by default the
+        temporary one, which is also its ``HOME``."""
+        home = home or self.runtime
         path = self.tmp / f'agy-{mode}'
-        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {mode} "{self.log}"\n')
+        path.write_text(f'#!/bin/sh\ncd "{home}" || exit 1\nHOME="{home}" exec '
+                        f'"{sys.executable}" "{FAKE}" {mode} "{self.log}"\n')
         path.chmod(0o755)
         return str(path)
 
@@ -434,6 +448,124 @@ class ReaderTests(ReaderCase):
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertEqual(self.typed(), b'')
+
+
+MEDIA_CAS = '.gemini/antigravity-cli/media_cas'
+
+
+class HostTrialTests(ReaderCase):
+    """The trial of the reader on the host (#1106, #1198, ``ops/host/migrate.md``): the reading
+    in a temporary ``state_dir``, the runtime state of the CLI in a temporary space, never in
+    the operational home of the agent user, whose admission check before each turn
+    (``AgentUser.cli_state``) stays as it is; and the comparison with the expected screen."""
+
+    def setUp(self):
+        super().setUp()
+        # The operational home of the agent user, as setup-agent-user.sh leaves it, with its
+        # login: what the next turn is admitted on, read with the real probe of the turns.
+        self.home = self.tmp / 'agent-home'
+        cli_dirs(self.home)
+        (self.home / '.gemini/antigravity-cli/antigravity-oauth-token').write_text('x\n')
+        self.user = LocalUser(self.home)
+        self.assertEqual(self.user.cli_state(), [])
+
+    def listing(self, root):
+        return sorted(str(p.relative_to(root)) for p in root.rglob('*'))
+
+    def test_the_cache_agy_writes_during_usage_does_not_stop_the_next_turn(self):
+        before = self.listing(self.home)
+        for mode, code in (('valid', 0), ('used', 1), ('exit', 1)):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.runtime / '.gemini', ignore_errors=True)
+                (self.state / quota.FILE).unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                done, _, err = self.finish(self.run_reader(mode))
+                self.assertEqual(done, code, err)
+                self.assertEqual(self.typed(), b'/usage\r')
+                # The simulated agy wrote its cache during /usage, in the temporary space only.
+                self.assertTrue(any((self.runtime / MEDIA_CAS).iterdir()))
+                self.assertEqual(self.listing(self.home), before)
+                # The next turn is admitted, with the check of every turn, unchanged.
+                self.assertEqual(self.user.cli_state(), [])
+
+    def test_the_admission_check_still_refuses_the_cache_in_the_operational_home(self):
+        # The reading of 2026-12-21: agy with the operational home as its HOME. The reading
+        # succeeds, and the next turn is refused for the cache: no exception for it.
+        self.assertNotIn('media_cas', {name.rpartition('/')[2].rstrip('*')
+                                       for name, _ in agentuser.CLI_ALLOWED})
+        code, _, err = self.finish(self.run_reader(agy=self.agy('valid', home=self.home)))
+        self.assertEqual(code, 0, err)
+        (problem,) = self.user.cli_state()
+        self.assertIn(f"{self.home / '.gemini/antigravity-cli'} holds 'media_cas' (type 'd'), "
+                      'which is not in the list', problem)
+
+    def test_the_comparison_with_the_expected_screen(self):
+        # The expected screen of the reference, recognised: the two groups, with the
+        # percentages used (100 less the ones left) and the resets of the screen.
+        code, out, err = self.finish(self.run_reader('valid'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line.split(':')[0] for line in out.splitlines()], list(AGY_GROUPS))
+        groups = Store(self.state).groups()
+        self.assertEqual(sorted(groups), sorted(AGY_GROUPS))
+        for group, reading in groups.items():
+            read_at = unavailability.parse_iso(reading['read_at'])
+            expected = EXPECTED[group]['windows']
+            self.assertEqual(sorted(reading['windows']), sorted(expected), group)
+            for name, window in reading['windows'].items():
+                with self.subTest(group=group, window=name):
+                    self.assertEqual(window['used_percent'], expected[name]['used_percent'])
+                    self.assertEqual(unavailability.parse_iso(window['resets_at']) - read_at,
+                                     unavailability.parse_iso(expected[name]['resets_at'])
+                                     - NOW)
+        # A screen not recognised records nothing: no quota-state.json in the state_dir.
+        for mode in ('used', 'no-group', 'no-window'):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.state)
+                self.state.mkdir()
+                code, out, err = self.finish(self.run_reader(mode))
+                self.assertEqual((code, out), (1, ''), err)
+                self.assertIn('nessuna lettura registrata', err)
+                self.assertEqual(list(self.state.iterdir()), [])
+                self.assertEqual(self.user.cli_state(), [])
+
+
+class ProcedureTests(unittest.TestCase):
+    """The section of ``ops/host/migrate.md`` for the trial of the reader (#1198): commands and
+    expected outcomes for each step, the reading and the runtime state of the CLI in
+    temporary spaces, the restore, and last the switch of ``agy_reader``, the operator's."""
+
+    HEADING = '## Il collaudo del lettore della quota di agy (#1106, #1198)'
+
+    def section(self):
+        text = (OPS / 'host/migrate.md').read_text(encoding='utf-8')
+        self.assertIn(f'\n{self.HEADING}\n', text)
+        return text.split(f'\n{self.HEADING}\n', 1)[1].split('\n## ', 1)[0]
+
+    def test_the_section_has_commands_and_outcomes_for_each_step(self):
+        section = self.section()
+        steps = re.findall(r'^(\d+)\. \*\*(.+?)\*\*', section, re.M)
+        self.assertEqual([int(n) for n, _ in steps], list(range(1, len(steps) + 1)))
+        body = re.split(r'^\d+\. \*\*', section, flags=re.M)[1:]
+        for (number, title), text in zip(steps, body):
+            with self.subTest(step=title):
+                self.assertRegex(text, r'`[^`]+`|```bash', 'a command')
+                self.assertRegex(text, r'[Dd]eve|deve dare|esce con|stampa|Esito',
+                                 'an expected outcome')
+        # The last step is the switch of agy_reader, which stays the operator's.
+        self.assertIn('agy_reader', steps[-1][1])
+        self.assertIn("dell'operatore", body[-1])
+
+    def test_the_reading_and_the_runtime_state_are_temporary(self):
+        section = self.section()
+        self.assertIn('--state-dir <tmp>/state', section)
+        self.assertIn('HOME=<home-tmp>', section)
+        self.assertIn('quota-state.json', section)
+        for code in ('0', '1', '2'):
+            self.assertIn(f'esce con {code}', section)
+        self.assertIn('**il ripristino', section)
+        self.assertIn('check-host.sh --params <parametri> --no-apps --read-only', section)
+        # The trial never records in the state_dir of devloop.
+        self.assertNotIn('--state-dir <STATE_DIR>', section)
 
 
 def agy_reading(at=NOW, seven=None, five=None):

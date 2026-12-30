@@ -604,6 +604,52 @@ class WaitTests(Case):
         self.assertNotIn('setup line', detail)
         self.assertNotIn('Post job cleanup.', detail)
 
+    def test_the_workspace_of_a_remote_runner_becomes_github_workspace(self):
+        # #1199: a traceback of a runner on another host than the dispatcher's, whose paths
+        # the redactor of the dispatcher does not know; the workspace of a self-hosted runner
+        # too, under its own directory, of a job in a container and of a Windows runner, and a
+        # path after a colour code.
+        hosted, own = '/home/runner/work/r/r', '/srv/ci/actions-runner/_work/r/r'
+        container, windows = '/__w/r/r', 'D:\\a\\r\\r'
+        lines = ('Traceback (most recent call last):',
+                 f'  File "{hosted}/tests/test_x.py", line 7, in test_total',
+                 f'  File "{own}/devloop/x.py", line 3, in total',
+                 f'  File "\x1b[31m{hosted}/tests/test_c.py\x1b[0m", line 5, in test_colour',
+                 f'  File "{container}/tests/test_k.py", line 9, in test_container',
+                 f'  File "{windows}\\tests\\test_w.py", line 4, in test_windows',
+                 'AssertionError: 3 != 4', ERROR)
+        d = self.make()
+        d.identities.redactor = Redactor(paths=[('STATE_DIR', '/home/devloop/state')])
+        self.gh.details = [check(1)]
+        self.gh.logs = {(RUN, 1): '\n'.join(
+            f'Unit Tests (Python 3.12)\tRun tests\t2026-12-11T10:00:0{i}.1234567Z {text}'
+            for i, text in enumerate(lines))}
+        self.assertEqual(self.tick(d), [('ci_failed', 100)])
+        (review,) = self.reviews()
+        body = self.last_body()
+        detail = review['blocking_findings'][0]['detail']
+        # In the visible body and in the decoded marker: the paths relative to the repository
+        # stay, after the name of the parameter.
+        for text in (body, detail):
+            with self.subTest(text=text[:40]):
+                self.assertIn('File "$GITHUB_WORKSPACE/tests/test_x.py", line 7', text)
+                self.assertIn('File "$GITHUB_WORKSPACE/devloop/x.py", line 3', text)
+                self.assertIn('File "$GITHUB_WORKSPACE/tests/test_c.py", line 5', text)
+                self.assertIn('File "$GITHUB_WORKSPACE/tests/test_k.py", line 9', text)
+                self.assertIn('File "$GITHUB_WORKSPACE\\tests\\test_w.py", line 4', text)
+                for workspace in (hosted, own, container, windows, '/home/runner', '/__w/',
+                                  'D:\\a\\'):
+                    self.assertNotIn(workspace, text)
+                self.assertIn(ERROR, text)
+        # The verdict and the identifiers of the review and of the CI as before.
+        self.assertEqual((review['source'], review['round'], review['verdict']),
+                         ('ci', 1, 'request_changes'))
+        self.assertEqual(review['head_sha'], SHA1)
+        self.assertEqual(review['blocking_findings'][0]['key'], '1/ci/R1-1')
+        self.assertIn('**1/ci/R1-1**', body)
+        self.assertIn('Job `Unit Tests (Python 3.12)`', body)
+        self.assertEqual(self.gh.labels[100], {'agent:changes'})
+
 
 class JournalTests(unittest.TestCase):
     def test_one_wait_per_repository_pr_head_run_and_attempt_that_survives_a_restart(self):

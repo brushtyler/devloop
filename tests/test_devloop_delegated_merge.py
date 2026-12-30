@@ -462,10 +462,30 @@ class RefusalTests(Case):
         self.assert_refused(d, 'non risulta coperta da una decisione dell\'operatore')
 
     def test_a_hold_after_the_command_cancels_it(self):
+        # A hold of the merge only (#1165) cancels it too.
+        for command in ('/devloop hold aspetto', '/devloop hold-merge confronto visivo'):
+            with self.subTest(command=command):
+                d = self.make()
+                self.merge()
+                self.command(command, login='brushtyler')
+                self.assert_refused(d, 'un `/devloop hold` o `/devloop hold-merge` scritto dopo '
+                                       'il comando lo ha annullato')
+
+    def test_a_hold_of_the_merge_only_applied_earlier_refuses_it(self):
+        """#1165: a ``/devloop hold-merge`` applied while the PR was in ``auto``, whose fixes
+        then made its merge the operator's, keeps ``agent:merge-hold``, which refuses the
+        command as the hold of #877 does."""
         d = self.make()
+        self.gh.labels[100].add('agent:merge-hold')
+        self.gh.say('brushtyler', markdown.publishable(
+            markdown.dispatcher_header() + '\n## Merge trattenuto, il lavoro prosegue', 'hold',
+            {'event': 'hold', 'by': 'brushtyler', 'reason': 'confronto visivo', 'scope': 'merge',
+             'head': SHA1, 'comment': 1}))
+        (pr,) = [p for p in d.snapshot().prs if p.number == 100]
+        self.assertEqual(pr.hold_scope, 'merge')
         self.merge()
-        self.command('/devloop hold aspetto', login='brushtyler')
-        self.assert_refused(d, 'un `/devloop hold` scritto dopo il comando lo ha annullato')
+        self.assert_refused(d, 'le label della PR non sono più quelle di un merge '
+                               'dell\'operatore: `agent:merge-hold`')
 
     def test_a_merge_hold_added_just_before_the_merge_call_refuses_it(self):
         """The labels of the PR are read again just before the merge call (#519): an

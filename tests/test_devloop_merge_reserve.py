@@ -4,6 +4,7 @@ import dataclasses
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from devloop import dispatch_preflight, markdown, mergereserve, receipt, redact, review, schema
@@ -872,6 +873,266 @@ class DelegatedMergeReserveTests(DelegatedMergeCase):
             "non è verificabile se una fonte autorizzata riserva il merge di questa PR "
             "all'operatore",
         )
+
+
+CONDITION = 'mantenere il blocco fino a un nuovo collaudo visivo'
+HOLD_LABEL = 'agent:merge-hold'
+
+
+class ConditionalHoldTests(unittest.TestCase):
+    """#1185, the case of Sicurgest #365: the operator asks to keep the merge held until a new
+    visual test, a review records that condition as an explicit operator merge reservation,
+    and the supervisor releases the native hold on the exact commit once the test, the review
+    and the CI pass. A conditional hold follows the native ``hold-merge`` and ``release`` path;
+    an explicit reservation stays binding, also after the release and on a new head."""
+
+    def make(self, gh):
+        self.gh, self.ws, self.logs = gh, FakeWS(), []
+        return Dispatcher(AUTO, gh, self.ws, FakeRunner(), log=self.logs.append,
+                          identities=Identities(gh), ledger=Ledger(gh))
+
+    def hold_until_the_test(self, d):
+        """The operator holds the merge, and only the merge, until a new test."""
+        self.gh.say('brushtyler', f'/devloop hold-merge {CONDITION}')
+        self.assertEqual([a.kind for a in d.tick()], ['hold'])
+        self.assertIn(HOLD_LABEL, self.gh.labels[100])
+        self.assertEqual(d.tick(), [])
+        self.assertEqual(self.gh.merged, [])
+
+    def new_head(self, d, **review_extra):
+        """A fix moves the held PR to SHA2, approved again (round 2) with ``review_extra`` and
+        promoted while still held; the operator attests the test on it."""
+        self.gh.head = SHA2
+        self.ws._head = SHA2
+        self.gh.labels[100] = {'agent:review', HOLD_LABEL}
+        self.gh.say('brushtyler', markdown.render_review(
+            _bound_review(raw_review(verdict='approve', **review_extra), round_no=2, head=SHA2),
+            header(REV_NAME)))
+        p = d.snapshot().prs[0]
+        d._promote(p, review.current_round(p.reviews))
+        self.assertEqual(self.gh.labels[100], {READY, HOLD_LABEL})
+        self.assertNotIn('merge', [a.kind for a in d.tick()])
+        self.assertEqual(self.gh.merged, [])
+        self.gh.say('brushtyler', f'Collaudo visivo superato su `{SHA2[:12]}`.')
+
+    def release(self, d):
+        """The supervisor releases the hold on the current head: the notice of the release."""
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop release collaudo superato')
+        self.assertEqual([a.kind for a in d.tick()], ['hold'])
+        self.assertNotIn(HOLD_LABEL, self.gh.labels[100])
+        record = records(self.gh, 'hold')[-1]
+        self.assertEqual((record['event'], record['head']), ('release', SHA2))
+        return ' '.join(self.gh.comments[-1][1].split())
+
+    def test_the_condition_of_a_test_is_no_reservation_of_the_deterministic_sources(self):
+        """The text of the condition becomes a reservation only in a review record: neither the
+        issue text nor an operator ``/devloop approve`` that asks for the hold reserves the
+        merge. A text that keeps the merge itself with the operator stays a reservation, also
+        with a condition: in an ambiguous case the reservation is kept."""
+        for text in (CONDITION, f'Mantenere il blocco al merge fino al collaudo: {CONDITION}.',
+                     'Keep the merge held until a new visual test passes.'):
+            with self.subTest(text=text):
+                self.assertEqual(mergereserve.explicit_reservation(text), '')
+                self.assertEqual(mergereserve.issue_reservations(7, 'Issue 7', text), [])
+                self.assertEqual(mergereserve.approve_reservations(
+                    [{'author': {'login': 'brushtyler'}, 'body': f'/devloop approve {text}'}]), [])
+        for text in ("Il merge resta all'operatore fino al nuovo collaudo.",
+                     "Merge riservato all'operatore, dopo il collaudo."):
+            with self.subTest(text=text):
+                self.assertTrue(mergereserve.explicit_reservation(text))
+
+    def test_a_conditional_hold_is_released_on_the_exact_new_head_and_merged(self):
+        d = self.make(ReserveGH(issue_body=f'Do the thing. {CONDITION}.'))
+        self.hold_until_the_test(d)
+        self.new_head(d)
+        notice = self.release(d)
+        self.assertIn('ha rilasciato il merge: collaudo superato', notice)
+        self.assertNotIn('Riserva esplicita di merge', notice)
+        self.assertEqual([a.kind for a in d.tick()], ['merge'])
+        self.assertEqual(self.gh.merged, [(100, SHA2)])
+
+    def test_a_reservation_recorded_by_a_review_stays_after_the_release(self):
+        """The incident: round 2 recorded the condition as a reservation. The release lifts the
+        hold and says that the reservation stays; the merge stays with the operator, also after
+        a later plain approval of a new head (the current decision path)."""
+        d = self.make(ReserveGH())
+        self.hold_until_the_test(d)
+        self.new_head(d, merge_reserved=True,
+                      merge_reserved_reason=f"L'operatore chiede di {CONDITION}")
+        notice = self.release(d)
+        self.assertIn('Il rilascio toglie soltanto il blocco (`agent:merge-hold`)', notice)
+        self.assertIn('**Riserva esplicita di merge all\'operatore**', notice)
+        self.assertIn(f"review (`{REV}, round 2`): L'operatore chiede di {CONDITION}", notice)
+        self.assertNotIn('merge', [a.kind for a in d.tick()])
+        self.assertEqual(self.gh.merged, [])
+        self.assertIn('agent:needs-operator', self.gh.labels[100])
+        # A later round on a new head approves without a reservation: the recorded one stays.
+        self.gh.head = 'f' * 40
+        self.ws._head = 'f' * 40
+        self.gh.labels[100] = {'agent:review'}
+        self.gh.say('brushtyler', markdown.render_review(
+            _bound_review(raw_review(verdict='approve'), round_no=3, head='f' * 40),
+            header(REV_NAME)))
+        p = d.snapshot().prs[0]
+        d._promote(p, review.current_round(p.reviews))
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.assertEqual(self.gh.merged, [])
+
+    def test_an_explicit_reservation_and_a_conditional_hold_coexist(self):
+        d = self.make(ReserveGH(issue_body="Il merge di questa PR è riservato all'operatore."))
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.hold_until_the_test(d)
+        self.gh.labels[100].discard('agent:needs-operator')
+        self.new_head(d)
+        notice = self.release(d)
+        self.assertIn('Il rilascio toglie soltanto il blocco', notice)
+        self.assertIn("testo dell'issue (`issue #7`)", notice)
+        self.assertNotIn('merge', [a.kind for a in d.tick()])
+        self.assertEqual(self.gh.merged, [])
+        self.assertIn('agent:needs-operator', self.gh.labels[100])
+
+    def test_the_release_lists_a_reservation_kept_only_by_the_current_receipt(self):
+        """The receipt of the promotion on the head binds the reservation of the issue: once the
+        issue text no longer says it, the release still lists the one the receipt keeps, as the
+        merge does (``_merge_reservations`` with the thread)."""
+        d = self.make(ReserveGH(issue_body="Il merge di questa PR è riservato all'operatore."))
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.hold_until_the_test(d)
+        self.gh.labels[100].discard('agent:needs-operator')
+        self.new_head(d)
+        receipt = [r for _, r in self.gh.pr_receipts()
+                   if r.get('state') == 'current' and r.get('head') == SHA2]
+        self.assertTrue(receipt and receipt[-1].get('merge_reservations'))
+        self.gh._issue_body = 'Do the thing.'
+        notice = self.release(d)
+        self.assertIn('Il rilascio toglie soltanto il blocco', notice)
+        self.assertIn("**Riserva esplicita di merge all'operatore**", notice)
+        self.assertIn("testo dell'issue (`issue #7`)", notice)
+        self.assertNotIn('merge', [a.kind for a in d.tick()])
+        self.assertEqual(self.gh.merged, [])
+
+    def test_an_unreadable_thread_at_the_release_is_said(self):
+        """When the thread with the receipts cannot be read, the release still lifts the hold
+        and says that the reservation cannot be verified, as for the other sources."""
+        d = self.make(ReserveGH())
+        self.hold_until_the_test(d)
+        self.new_head(d)
+        self.gh.say(SUPERVISOR_LOGIN, header() + '/devloop release collaudo superato')
+        pr = d.snapshot().prs[0]
+        self.assertEqual(pr.hold['event'], 'release')
+        with mock.patch.object(self.gh, 'pr_comments',
+                               side_effect=GitHubError('comments unavailable')):
+            d._do_hold(pr)
+        self.assertNotIn(HOLD_LABEL, self.gh.labels[100])
+        notice = ' '.join(self.gh.comments[-1][1].split())
+        self.assertIn("Riserva esplicita di merge all'operatore non verificabile", notice)
+
+    def test_an_unverifiable_reservation_at_the_release_is_said(self):
+        d = self.make(ReserveGH())
+        self.hold_until_the_test(d)
+        self.new_head(d)
+        self.gh._complete = False
+        notice = self.release(d)
+        self.assertIn('Il rilascio toglie soltanto il blocco', notice)
+        self.assertIn("Riserva esplicita di merge all'operatore non verificabile", notice)
+        self.assertEqual(d.tick(), [])
+        self.assertEqual(self.gh.merged, [])
+
+    def test_the_lines_of_a_reservation_say_that_a_release_does_not_lift_it(self):
+        entry = [{'source': 'review', 'ref': 'r, round 3', 'reason': CONDITION}]
+        self.assertIn('`/devloop release`', mergereserve.format_lines(entry)[0])
+        self.assertIn('`/devloop release`', mergereserve.format_lines(entry, 'it')[0])
+
+    def test_the_prompts_tell_a_conditional_hold_from_a_reservation(self):
+        prompts = Path(__file__).resolve().parent.parent / 'devloop' / 'prompts'
+        for name in ('review.md', 'preflight.md'):
+            with self.subTest(prompt=name):
+                text = ' '.join((prompts / name).read_text(encoding='utf-8').split())
+                self.assertIn('A hold is not a merge reservation', text)
+                self.assertIn('`/devloop hold-merge`', text)
+                self.assertIn('When it is unclear whether a source asks for a hold or reserves '
+                              'the merge to the operator, set `merge_reserved: true`', text)
+        review_text = ' '.join((prompts / 'review.md').read_text(encoding='utf-8').split())
+        self.assertIn('A `merge_reserved: true` of an earlier round stays in force', review_text)
+
+
+# Historical data of #1191: the title of #1185, the operator's approval on it and the two lines
+# of the dispatcher's operator merge notice on PR #1189 that attributed a reservation to them.
+TITLE_1185 = ('Distinguere il blocco al merge per un collaudo dalla riserva di merge '
+              'dell’operatore')
+APPROVE_1185 = {
+    'author': {'login': 'brushtyler'},
+    'created_at': '2026-12-29T22:49:38Z',
+    'updated_at': '2026-12-29T22:49:38Z',
+    'body': (
+        '/devloop approve\n\n'
+        "Approvo l'ammissione di #1185. Una riserva esplicita di merge all'operatore resta "
+        'vincolante. Il blocco condizionato al collaudo segue il rilascio del supervisore sul '
+        'commit esatto, con collaudo, review e CI validi. Nei casi ambigui si conserva la '
+        'riserva. Restano applicabili le identità e i gate esistenti. Le riserve già registrate '
+        'seguono il percorso di decisione attuale.'
+    ),
+}
+NOTICE_1189 = (
+    "  - `/devloop approve` dell'operatore (`brushtyler, 2026-12-29T22:49:38Z`): Una riserva "
+    "esplicita di merge all'operatore resta vincolante",
+    "  - testo dell'issue (`issue #1185`): Distinguere il blocco al merge per un collaudo dalla "
+    'riserva di merge dell’operatore',
+)
+
+
+class RuleCitationReproTests(unittest.TestCase):
+    """#1191, the case of PR #1189: the dispatcher attributed an explicit operator merge
+    reservation to the title of #1185 and to the operator's approval on it, two texts that name
+    the reservation as a rule rather than apply one to the work. These tests reproduce today's
+    reading offline, and tell its textual origin from the review record, which reserves nothing.
+    They describe the current behaviour: changing it needs the operator's decision."""
+
+    def test_the_title_and_the_approval_of_1185_are_read_as_reservations(self):
+        (from_title,) = mergereserve.issue_reservations(1185, TITLE_1185, '')
+        self.assertEqual(from_title, {'source': 'issue', 'ref': 'issue #1185',
+                                      'reason': TITLE_1185})
+        (from_approve,) = mergereserve.approve_reservations([APPROVE_1185])
+        self.assertEqual(from_approve, {
+            'source': 'approve', 'ref': 'brushtyler, 2026-12-29T22:49:38Z',
+            'reason': "Una riserva esplicita di merge all'operatore resta vincolante"})
+        # The rest of the approval, the hold and the ambiguity rule, reserves nothing.
+        self.assertEqual(mergereserve.explicit_reservation(
+            'Il blocco condizionato al collaudo segue il rilascio del supervisore sul commit '
+            'esatto, con collaudo, review e CI validi. Nei casi ambigui si conserva la riserva.'),
+            '')
+        # No review record reserves the merge: the reservation comes only from the two texts.
+        plain = norm(raw_review(verdict='approve'), bound=False)
+        self.assertNotIn('merge_reserved', plain)
+        self.assertEqual(mergereserve.review_reservations([plain]), [])
+        found = mergereserve.collect(issue_number=1185, issue_title=TITLE_1185, issue_body='',
+                                     decisions=[APPROVE_1185], reviews=[plain])
+        self.assertEqual(found, [from_approve, from_title])
+        self.assertNotIn('review', {item['source'] for item in found})
+
+    def test_the_notice_of_1189_is_reproduced_without_a_reservation_in_the_review(self):
+        gh = ReserveGH(issue_title=TITLE_1185, issue_body='', issue_comments=[APPROVE_1185],
+                       working_at='2026-12-29T23:00:00Z')
+        ledger = Ledger(gh)
+        d = Dispatcher(AUTO, gh, FakeWS(), FakeRunner(), log=lambda _: None,
+                       identities=Identities(gh), ledger=ledger)
+        pr = d.snapshot().prs[0]
+        self.assertTrue(pr.reviews)
+        self.assertEqual(review.merge_reserved_parts(pr.reviews), [])
+
+        self.assertEqual([a.kind for a in d.tick()], ['operator_merge'])
+        self.assertEqual(gh.merged, [])
+        self.assertIn('agent:needs-operator', gh.labels[100])
+        (notice,) = [b for _, b in gh.comments if NOTICE_1189[0] in b]
+        lines = notice.splitlines()
+        start = lines.index(NOTICE_1189[0])
+        # The PR of the fakes closes issue #7: the line names it in place of #1185.
+        self.assertEqual(tuple(lines[start:start + 2]),
+                         (NOTICE_1189[0], NOTICE_1189[1].replace('#1185', '#7')))
+        self.assertNotIn('review (`', notice)
+        (event,) = [e for e in ledger_collect(gh.pr_comments(100), lambda _: True)['events']
+                    if e.get('event') == 'merge_reserved']
+        self.assertEqual(event['sources'], ['approve', 'issue'])
 
 
 if __name__ == '__main__':

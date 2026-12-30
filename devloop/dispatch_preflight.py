@@ -27,7 +27,7 @@ from .planning import (RECHECK_COMMAND, label_names, operator_blocked, preflight
                        prerequisite_gaps, prerequisite_list, prerequisite_number,
                        repository_bound)
 from .supervision import (ACCEPT_DEFAULTS, DECIDE, ESCALATE, PREFLIGHT_DEFAULT, PREREQUISITE,
-                          RETRY, describe, preflight_class)
+                          RETRY, TOOL_FAILURE, describe, preflight_class)
 from .workspace import WorkspaceError
 
 # The classes of a failed readiness check (``preflight_class``): a block of one of them, with no
@@ -580,6 +580,11 @@ class PreflightMixin:
             note = note or t('note_no_prerequisite_block', why=why)
         elif prerequisites:
             cls = PREREQUISITE
+        if cls == TOOL_FAILURE and not (present and not owned):
+            # #1184: only tools not available, a technical impediment: the escalation of a
+            # failed step of the check, apart from its evidence.
+            return self._publish_preflight_tool(number, record, head, note, refused, author,
+                                                labels, present, digest)
         # The escalation is routed again from the class of each new outcome (#928): the check's
         # own block, set by an earlier check of a critical class, passes to the supervisor when
         # the new outcome would have gone there as a new escalation. A block someone else set
@@ -617,6 +622,33 @@ class PreflightMixin:
         if record['blocked'] and not owned:
             self.gh.edit_labels(number, add=[lb.needs_operator])
         self.log(f'  not ready: {len(record["gaps"])} gap(s)')
+
+    def _publish_preflight_tool(self, number, record, head, note, refused, author, labels,
+                                present, digest):
+        """Record a failed readiness check whose gaps are all ``tool_unavailable`` (#1184,
+        ``preflight_class`` ``tool_failure``) and escalate it as a failed step of the check is
+        (``_escalate_failure``): the record keeps the gaps, the evidence, and sets no block of
+        its own; the escalation that follows names the technical impediment, with the step
+        ``preflight`` and the key of its input, so that the supervisor's ``/devloop retry``, a
+        trusted user's and the unblocks of the app of the control plane run the check again,
+        within the caps of the retries and of the unblocks. The issue keeps ``agent:ready``
+        (and ``agent:working`` while its implementation waits for the base): only that issue
+        stops. ``present``: the operator label is there and the check owns it; routed to the
+        supervisor, it goes. An outcome reused (``_do_preflight_block``) has the base of its own
+        record; without one the escalation goes to the operator, with no retry."""
+        lb, language = self.cfg.labels, self.cfg.language
+        record['class'] = TOOL_FAILURE
+        base = record.get('base')
+        key = self._issue_key('preflight', base, digest) if base else None
+        supervised, why = self._supervised(number, TOOL_FAILURE, 'preflight', key=key)
+        author.comment(number, render_preflight(record, head, note, refused, language=language))
+        gaps = '\n'.join('- ' + ' '.join(g['description'].split()) for g in record['gaps'])
+        reason = SUPERVISION_TEXTS.texts(language)('preflight_tool', gaps=gaps)
+        self._escalate(number, reason, cls=TOOL_FAILURE, supervised=supervised, why=why,
+                       retry=None if supervised else self._retry_payload('preflight', key=key),
+                       remove=sorted(labels & lb.operator()) if present and supervised else [])
+        self.log(f'  not ready: {len(record["gaps"])} tool(s) not available, to the '
+                 + ('supervisor' if supervised else 'operator'))
 
     def _do_preflight(self, number):
         """Run the readiness check on a checkout of the base branch, with the context the

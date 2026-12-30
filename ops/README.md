@@ -379,6 +379,9 @@ che non si scrive senza rischio (un link, un JSON non valido, un blocco a metà)
 script dice. La copia del runbook si aggiorna rieseguendo il setup del ruolo, come le altre copie
 di root ([host/migrate.md](host/migrate.md#le-istruzioni-persistenti-dei-ruoli-949)). Cosa fa il
 ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a compaction*.
+Le restrizioni dei permessi dopo una compattazione si provano senza toccare la sessione del
+ruolo, in una sessione di prova separata con file sintetici, una casella e un battito di prova,
+preparata da `host/compact-trial.sh` ([host/migrate.md](host/migrate.md#il-collaudo-isolato-dei-ruoli-dopo-la-compattazione-1197)).
 
 ### Il cambio
 
@@ -1638,9 +1641,15 @@ altro ruolo lo gestisce, e il watchdog manda un avviso all'operatore e lascia un
 **Le sveglie consegnate** (#1003). Un battito con il periodo di ore non basta: un supervisore
 fermo dopo una sveglia, per esempio su una domanda interattiva della CLI, resterebbe «ok» fino a
 due periodi. `role-wait.sh` registra ogni sveglia consegnata, cioè ogni sua uscita con 0 con le
-righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora>", 664), e lo toglie
-al suo avvio successivo, con o senza `--rest`, prima del battito: il ruolo ha risposto rilanciando
-la sveglia. Un'uscita con un errore o per un segnale non è una sveglia consegnata. Fuori dal
+righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora> avvio=<avvio>",
+664, con l'avvio di `start-role.sh` della sua sessione dal #1171), e lo toglie al suo avvio
+successivo, con o senza `--rest`, prima del battito: il ruolo ha risposto rilanciando la sveglia.
+La sveglia consegnata e la consegna fallita (`<ruolo>.delivery-failed`, "<ora> <motivo>
+avvio=<avvio>") contano solo se sono dell'avvio dell'ultimo battito o riposo
+(`<ruolo>.session`, #1171): quelle di una sessione precedente, o, per un registro senza l'avvio,
+più vecchie dell'ultimo battito o riposo, non aprono un episodio sulla sessione nuova, e il
+watchdog lo dice nel journal (`è di un avvio precedente del ruolo: non conta`). Su un host già
+attivo: [host/migrate.md](host/migrate.md#le-sveglie-della-sessione-precedente-e-lavviso-unico-al-passaggio-alla-casella-1171). Un'uscita con un errore o per un segnale non è una sveglia consegnata. Fuori dal
 riposo, qualunque sia il periodo, il watchdog vede **in anomalia**, e lo segnala come un ruolo
 fermo, il supervisore con una sveglia consegnata senza risposta da più di **900** secondi, anche
 con il battito già più vecchio di due periodi (l'avviso non cambia e non si ripete); e, con il

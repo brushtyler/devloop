@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .agentuser import BASH, SHARED_DIR, TMP, SharedDir, with_git_config
-from .localtests import command_output_tail, failed_cases, prepared_output
+from .localtests import command_output_tail, failed_cases, failed_suites, prepared_output
 from .testcost import SAMPLE_SECONDS, Meter
 from .turnunit import split_outcome
 
@@ -481,6 +481,8 @@ class Workspace:
         # The identities of the failed tests of the latest run in each worktree (#459,
         # ``failed_cases``), read from its whole output.
         self._failed = {}
+        # The failed Jest suites of the latest run in each worktree (#1201, ``failed_suites``).
+        self._suites = {}
         # The fingerprint with which each worktree was last prepared (#696, ``prepare_stamp``),
         # forgotten when the worktree is created again or removed.
         self._prepared = {}
@@ -1920,10 +1922,13 @@ class Workspace:
         self._git('commit', '-F', '-', cwd=path, stdin=message, env=_identity_env(author))
         return self.head(path)
 
-    def push(self, path, branch, *, replace=False, auth=None, commit=None):
+    def push(self, path, branch, *, replace=False, auth=None, commit=None, lease=None):
         """Push ``commit``, by default HEAD; ``replace`` overwrites a stale devloop branch left
         by an earlier attempt. The dispatcher passes the commit its checks verified (advisory
         GHSA-3xpr-v9h8-27jh), so that what it pushes is that commit whatever HEAD is.
+        ``lease``: the commit the branch must still be at on the remote, '' for a branch that
+        must not exist (``--force-with-lease``, #1160), read before with :meth:`remote_head`: a
+        branch that moved meanwhile is not overwritten, and the push fails.
 
         With ``auth`` (``{url, token}``) the push goes over HTTPS with that token only, and the
         token travels in the environment of this one command, never in a config file or on the
@@ -1933,19 +1938,45 @@ class Workspace:
 
         A push that fails for a transient error of the remote (``transient_push``, #645) raises
         ``TransientPushError``; any other failure a ``WorkspaceError``."""
-        env, unset, remote = None, (), 'origin'
-        if auth:
-            remote = auth['url']
-            self._refuse_rewrites(path, remote)
-            env, unset = app_auth_env(remote, auth['token']), APP_AUTH_UNSET
+        remote, env, unset = self._push_remote(path, auth)
+        force = ([f'--force-with-lease=refs/heads/{branch}:{lease}'] if lease is not None
+                 else ['--force'] if replace else [])
         try:
-            self._git('push', *(['--force'] if replace else []), remote,
-                      f'{commit or "HEAD"}:refs/heads/{branch}', cwd=path, env=env,
-                      unset=unset)
+            self._git('push', *force, remote, f'{commit or "HEAD"}:refs/heads/{branch}',
+                      cwd=path, env=env, unset=unset)
         except WorkspaceError as exc:
             if transient_push(exc):
                 raise TransientPushError(str(exc)) from exc
             raise
+
+    def remote_head(self, path, branch, *, auth=None):
+        """The commit of ``branch`` on the remote of the pushes, read from worktree ``path``
+        with the credentials of a push (``auth``, :meth:`push`), '' when the remote has no such
+        branch (#1160). A transient error of the remote raises ``TransientPushError``, any other
+        failure a ``WorkspaceError``."""
+        remote, env, unset = self._push_remote(path, auth)
+        ref = f'refs/heads/{branch}'
+        try:
+            out = self._git('ls-remote', remote, ref, cwd=path, env=env, unset=unset)
+        except WorkspaceError as exc:
+            if transient_push(exc):
+                raise TransientPushError(str(exc)) from exc
+            raise
+        for line in out.splitlines():
+            sha, _, name = line.partition('\t')
+            if name.strip() == ref:
+                return sha.strip()
+        return ''
+
+    def _push_remote(self, path, auth):
+        """``(remote, env, unset)`` of a git command that talks to the remote of the pushes:
+        ``origin``, or with ``auth`` its URL with that token only, after the refusal of the URL
+        rewrites that match it."""
+        if not auth:
+            return 'origin', None, ()
+        remote = auth['url']
+        self._refuse_rewrites(path, remote)
+        return remote, app_auth_env(remote, auth['token']), APP_AUTH_UNSET
 
     def _refuse_rewrites(self, path, url, action='push'):
         """A ``url.<base>.insteadOf`` or ``pushInsteadOf`` rule matching ``url`` could send the
@@ -1962,14 +1993,18 @@ class Workspace:
         dispatcher's user (#500, ``AgentUser.git_env``). The identities of the failed tests,
         read from the whole output, are kept for ``failed_cases`` (#459). Python writes no
         bytecode (``NO_BYTECODE``, #660). The tail is ``command_output_tail``: each line cut, and
-        at most its lines and characters, the failures first (#1122)."""
+        at most its lines and characters, the failures first (#1122). The failed Jest suites,
+        read from the whole output too, are kept for ``failed_suites`` (#1201)."""
         self._failed[str(path)] = None
+        self._suites[str(path)] = None
         done = self._run_command(path, command, timeout)
         if done is None:
             return False, f'Test command timed out after {timeout}s'
         output = (done.stdout + '\n' + done.stderr).strip()
         tail = command_output_tail(output)
         self._failed[str(path)] = [] if done.returncode == 0 else failed_cases(output)
+        if done.returncode != 0:
+            self._suites[str(path)] = failed_suites(output, path)
         return done.returncode == 0, tail
 
     def prepare_stamp(self, path, command, inputs):
@@ -2098,6 +2133,7 @@ class Workspace:
                 measures = self._measures.get(str(path))
                 if measures is not None:
                     measures['unit_oom'] = True
+                    measures['unit_oom_limit'] = outcome.limit  # which limit (#1174)
             code =done.returncode or (1 if outcome is not None and outcome.oom else 0)
             done = subprocess.CompletedProcess(done.args, code, done.stdout, stderr)
         return done
@@ -2112,6 +2148,12 @@ class Workspace:
         (#459, ``localtests.failed_cases``): ``[]`` when it passed, None when they cannot be
         told (a timeout, an output without them, no run)."""
         return self._failed.get(str(path))
+
+    def failed_suites(self, path):
+        """The failed Jest suites of the latest ``run_tests`` in ``path`` (#1201,
+        ``localtests.failed_suites``), relative to the repository, so that those of the base
+        copy and of the branch compare; None when it passed, timed out, had none, or no run."""
+        return self._suites.get(str(path))
 
     def merge_base_copy(self, path):
         """``(name, copy, commit)``: a disposable worktree detached at ``commit``, the merge base

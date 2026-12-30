@@ -359,7 +359,27 @@ esac''')
         if (self.tmux_dir / f'{session}.meta').exists():
             (self.tmux_dir / f'{session}.pane').write_text('› \n? for shortcuts\n')
 
-    def run_wait(self, proj, *args, role_session=None, start_id=None, tmux_pane=None):
+    # The longest confirmation window of role-wait.sh (DELIVER_CONFIRM_TIMEOUT): the tests that
+    # count the retries of Enter use it, not a short --delivery-timeout (#1176).
+    RETRY_WINDOW = '10'
+
+    def fast_retry_ops(self):
+        """A copy of ops/ whose role-wait.sh retries Enter on a stuck draft after every poll, not
+        every DELIVER_RETRY_POLLS polls (#1176): with the production interval a retry takes about
+        2s of real time, and a loaded host fits none in a short window. Only the interval changes:
+        the number of retries, the window and the classification are those of the script."""
+        copy = self.tmp / 'ops-fast-retry'
+        if not copy.exists():
+            (copy / 'host').mkdir(parents=True)
+            shutil.copy(OPS / 'lib.sh', copy / 'lib.sh')
+            text = (OPS / 'host/role-wait.sh').read_text()
+            self.assertIn('\nDELIVER_RETRY_POLLS=5\n', text)
+            self.assertIn(f'\nDELIVER_CONFIRM_TIMEOUT={self.RETRY_WINDOW}\n', text)
+            (copy / 'host/role-wait.sh').write_text(
+                text.replace('\nDELIVER_RETRY_POLLS=5\n', '\nDELIVER_RETRY_POLLS=1\n'))
+        return copy
+
+    def run_wait(self, proj, *args, role_session=None, start_id=None, tmux_pane=None, ops=OPS):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                    OPS_TEST_CALLS=str(self.calls), HOME=str(self.role_home), LC_ALL='C.UTF-8')
         env.pop('DEVLOOP_ROLE_SESSION', None)
@@ -372,7 +392,7 @@ esac''')
         if tmux_pane is not None:
             env['TMUX_PANE'] = tmux_pane
         return subprocess.run(
-            [BASH, str(OPS / 'host/role-wait.sh'), '--role', 'supervisor',
+            [BASH, str(ops / 'host/role-wait.sh'), '--role', 'supervisor',
              '--params', str(proj['params']), *args],
             capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60,
         )
@@ -677,6 +697,45 @@ esac''')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         wd = self.run_watchdog(proj)
         self.assertIn('il supervisore non è più fermo né in anomalia', wd.stdout)
+
+    def test_a_failure_recorded_by_the_closed_session_is_not_of_the_new_start(self):
+        # #1171: the detached waiter of the session of before records its failure with its start
+        # ("avvio=<avvio>"), and after the restart, also newer than the new heartbeat, the
+        # watchdog does not take it for the new session. With the start of the session of
+        # before still current, the same record stays told.
+        old_start, new_start = '4242-1766300000-17', '5151-1767000000-23'
+        for current in (old_start, new_start):
+            with self.subTest(current=current):
+                proj = self.make_project(f'p{current[:4]}')
+                session = proj['session']
+                beats = proj['coord'] / 'heartbeat'
+                failed_marker = beats / 'supervisor.delivery-failed'
+                done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                                     role_session=session, start_id=old_start)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.close_session(session)
+                proj['stream'].append(['issue #88 labels +agent:needs-supervisor'])
+                self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
+                           'delivery failure recorded on closed session')
+                at, why, start = failed_marker.read_text().split()
+                self.assertEqual((why, start), ('sessione-chiusa', f'avvio={old_start}'))
+                # The session of the start "current" beat before the failure was recorded.
+                (beats / 'supervisor').write_text(f'{int(at) - 5} 3600\n')
+                (beats / 'supervisor.session').write_text(
+                    f'{int(at) - 5} {session} {current}\n')
+                wd = self.run_watchdog(proj)
+                self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+                op_msgs = [p for p in (proj['coord'] / 'to-operator').iterdir()
+                           if p.is_file() and not p.name.startswith('.')]
+                if current == old_start:
+                    self.assertIn("avviso all'operatore:", wd.stdout)
+                    self.assertEqual(len(op_msgs), 1)
+                else:
+                    self.assertIn(f'({failed_marker}) è di un avvio precedente del ruolo: non '
+                                  'conta', wd.stdout)
+                    self.assertIn('supervisore ok', wd.stdout)
+                    self.assertNotIn("avviso all'operatore", wd.stdout)
+                    self.assertEqual(op_msgs, [])
 
     def test_busy_session_waits_for_idle_and_never_sends_enter_into_approval_dialog(self):
         proj = self.make_project('alpha')
@@ -985,16 +1044,18 @@ esac''')
         delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
         cursor_path = proj['mine'] / 'events.cursor'
 
-        # Case A: Stuck in draft permanently (exact Sicurgest 03:38-03:40 UTC failure).
+        # Case A: Stuck in draft permanently (exact Sicurgest 03:38-03:40 UTC failure). The
+        # retries are counted: fast retry interval and the longest window (#1176).
         self.set_behavior(session, 'draft_stuck')
         before_cursor = cursor_path.read_text()
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '3',
-                             role_session=session, start_id='start-1121-a')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-1121-a',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append(['issue #1121 labels +agent:ready'])
         self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
-                   'stuck draft recorded delivery-failed')
+                   'stuck draft recorded delivery-failed', seconds=60)
         self.assertIn('bozza-non-inviata', failed_marker.read_text())
         self.assertFalse(delivery_ok.exists())
         self.assertFalse(delivered.exists())
@@ -1025,8 +1086,9 @@ esac''')
         self.set_behavior(session, 'retry_once')
         self.clear_keys(session)
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '6',
-                             role_session=session, start_id='start-1121-a')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-1121-a',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append(['PR #1121 CI pass @abcdef1'])
         self.wait_delivered(proj, 'retry_once delivered after 2nd Enter')
@@ -1196,18 +1258,20 @@ esac''')
         cursor_path = proj['mine'] / 'events.cursor'
 
         # Stuck draft whose title contains "Working (12s)" -> must send Enter retries, fail with
-        # bozza-non-inviata, restore cursor, and NEVER write delivery-ok.
+        # bozza-non-inviata, restore cursor, and NEVER write delivery-ok. The retries are counted:
+        # fast retry interval and the longest window (#1176).
         self.set_behavior(session, 'draft_stuck')
         before_cursor = cursor_path.read_text()
         done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
-                             '--delivery-timeout', '3',
-                             role_session=session, start_id='start-r2-1')
+                             '--delivery-timeout', self.RETRY_WINDOW,
+                             role_session=session, start_id='start-r2-1',
+                             ops=self.fast_retry_ops())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         proj['stream'].append([
             'new issue #123 [agent:ready] Correggere Working (12s) nel pannello',
         ])
         self.until(lambda: failed_marker.exists() and self.waiter_stopped(proj),
-                   'draft with Working ( in title failed as bozza-non-inviata')
+                   'draft with Working ( in title failed as bozza-non-inviata', seconds=60)
         keys = self.sent_keys(session)
         self.assertEqual(sum(1 for k in keys if k.startswith('LITERAL:')), 1, keys)
         self.assertGreaterEqual(sum(1 for k in keys if k == 'KEY:Enter'), 2, keys)
@@ -1637,6 +1701,7 @@ display-message)
     esac
     exit 2 ;;
 capture-pane)
+    echo x >> "$OPS_TEST_CALLS.captures"
     cat "$OPS_TEST_CALLS.pane" 2>/dev/null || true
     exit 0 ;;
 new-session)
@@ -1672,13 +1737,27 @@ waitf=$box/heartbeat/supervisor.wait
 pane=$OPS_TEST_CALLS.pane
 now=$(date +%s)
 write_beat() {
-    local ts=${1:-$(date +%s)} tmp
+    local ts=${1:-$(date +%s)} start_id=${2-${DEVLOOP_ROLE_START_ID:-}} tmp
     tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
     printf '%s 3600\\n' "$ts" > "$tmp"
     mv -f "$tmp" "$beat"
     tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
-    printf '%s %s %s\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" "${DEVLOOP_ROLE_START_ID:-}" > "$tmp"
+    printf '%s %s %s\\n' "$ts" "${DEVLOOP_ROLE_SESSION:-}" "$start_id" > "$tmp"
     mv -f "$tmp" "$beat.session"
+}
+# handle_probe: a correlated tmux delivery of the probe, its archive and a re-arm with a fresh beat.
+handle_probe() {
+    await_probe || exit 1
+    name=$(basename "$msg")
+    tmp=$(mktemp "$box/heartbeat/.tmp-XXXXXX")
+    printf '%s tmux probe=%s\\n' "$(date +%s)" "$name" > "$tmp"
+    mv -f "$tmp" "$box/heartbeat/supervisor.delivery-ok"
+    printf '%s\\n' "$(date +%s)" > "$box/heartbeat/supervisor.delivered"
+    mv "$msg" "$box/to-supervisor/done/$name"
+    sleep 0.2
+    rm -f "$box/heartbeat/supervisor.delivered"
+    write_beat '' "${1-${DEVLOOP_ROLE_START_ID:-}}"
+    probe_handled
 }
 # await_probe: sets msg to the first probe of the inbox (up to 25s), after OPS_TEST_PROBE_DELAY.
 await_probe() {
@@ -1797,6 +1876,86 @@ case "$OPS_TEST_SCENARIO" in
         probe_handled
         exit 1
         ;;
+    no_beat)
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        sleep 15
+        ;;
+    stdout_unattributed)
+        # The field case of #1170: the new session arms its wait as stdout ("wait") without
+        # --start-id, so its beat has the session but '-' as the start identifier.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now" -
+        printf '%s wait\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    stdout_attributed)
+        # A stdout wait with the right start identifier: the role starts, but Codex gets no wake.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now"
+        printf '%s wait\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    stdout_foreign_start)
+        # A leftover helper of a previous start: fresh beat and stdout wait of the session, but an
+        # explicit start identifier that is not this start's.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now" previous-start-999
+        printf '%s wait\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    stdout_during_initial_turn)
+        # A tmux wait with the right start identifier while the initial turn is busy; once
+        # start-role.sh reads the busy pane (its wait for the end of the initial turn), the wait
+        # turns into stdout with a fresh beat of this start.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf 'Working (15s • Esc to interrupt)\\n' > "$pane"
+        write_beat "$now"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 250); do
+            [ -s "$OPS_TEST_CALLS.captures" ] && break
+            sleep 0.1
+        done
+        sleep 1.1
+        write_beat
+        printf '%s wait\\n' "$(date +%s)" > "$waitf"
+        sleep 15
+        ;;
+    stdout_then_rearm)
+        # The accidental stdout wait, then the re-arm that start-role.sh prints at once in its log
+        # (OPS_TEST_STDERR): the simulator reads it there, ends the stdout wait and runs it, then
+        # answers the probe like full_delivery.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now" -
+        printf '%s wait\\n' "$now" > "$waitf"
+        rearm=''
+        for _ in $(seq 1 250); do
+            rearm=$(grep -o 'lanciare [^(]*' "$OPS_TEST_STDERR" 2>/dev/null | head -n 1)
+            [ -n "$rearm" ] && break
+            sleep 0.1
+        done
+        printf '%s\\n' "$rearm" > "$PWD/rearm-seen"
+        case $rearm in *'--deliver tmux --start-id '*) ;; *) exit 1 ;; esac
+        rearm_id=$(printf '%s' "$rearm" | sed -n 's/.*--start-id \\([A-Za-z0-9._-]*\\).*/\\1/p')
+        [ -n "$rearm_id" ] || exit 1
+        rm -f "$waitf"
+        exec 9>&-
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        write_beat '' "$rearm_id"
+        printf '%s tmux\\n' "$(date +%s)" > "$waitf"
+        handle_probe "$rearm_id"
+        sleep 10
+        exit 0
+        ;;
     full_delivery)
         exec 9>>"$lock"
         flock -n 9 || exit 1
@@ -1844,11 +2003,13 @@ esac
         """Runs start-role.sh with the simulated Codex of ``scenario``. ``answers_probe``: the
         scenario answers the probe, and start-role.sh's probe loop waits for that answer
         (OPS_TEST_PROBE_SYNC); without it the case checks a real timeout. ``probe_delay``: seconds
-        the simulator waits after finding the probe."""
+        the simulator waits after finding the probe. The stderr of start-role.sh, its local log,
+        goes to a file the simulator can read while it runs (OPS_TEST_STDERR, #1170)."""
         self._cleanup_children()
-        for suffix in ('sessions', 'pane', 'probe-handled'):
+        for suffix in ('sessions', 'pane', 'probe-handled', 'captures', 'devloop-supervisor.env'):
             Path(f'{self.calls}.{suffix}').unlink(missing_ok=True)
-        (self.clone / 'probe-early').unlink(missing_ok=True)
+        for name in ('probe-early', 'rearm-seen'):
+            (self.clone / name).unlink(missing_ok=True)
         for p in (self.box / 'heartbeat').iterdir():
             p.unlink()
         for sub in ('to-supervisor', 'to-supervisor/done'):
@@ -1860,10 +2021,118 @@ esac
                    OPS_ARCH='aarch64', LC_ALL='C.UTF-8', OPS_TEST_BOX=str(self.box),
                    OPS_TEST_SCENARIO=scenario, OPS_TEST_PROBE_DELAY=str(probe_delay),
                    OPS_TEST_PROBE_SYNC='1' if answers_probe else '')
-        return subprocess.run(
-            [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
-             str(self.params_file), *extra, 'supervisor'],
-            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+        stderr_file = self.tmp / 'start-role.stderr'
+        env['OPS_TEST_STDERR'] = str(stderr_file)
+        with stderr_file.open('w') as err:
+            done = subprocess.run(
+                [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
+                 str(self.params_file), *extra, 'supervisor'],
+                stdout=subprocess.PIPE, stderr=err, text=True, env=env,
+                stdin=subprocess.DEVNULL, timeout=30)
+        done.stderr = stderr_file.read_text()
+        return done
+
+    def start_id(self):
+        """The start identifier start-role.sh put in the tmux environment of the session."""
+        for line in Path(f'{self.calls}.devloop-supervisor.env').read_text().splitlines():
+            if line.startswith('DEVLOOP_ROLE_START_ID='):
+                return line.split('=', 1)[1]
+        self.fail('DEVLOOP_ROLE_START_ID not set in the tmux environment of the session')
+
+    def test_start_role_reports_stdout_wait_without_start_id_at_once(self):
+        """#1170: a new beat of the awaited session, but armed as a stdout wait without the start
+        identifier, is reported at once in the local log with the exact re-arm, and the verdict
+        at the limit names it, distinct from a supervisor that wrote no beat."""
+        done = self.run_start('stdout_unattributed', '--startup-timeout', '3', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        start_id = self.start_id()
+        warning = ('ATTENZIONE: il supervisor ha scritto un battito nuovo della sessione '
+                   'devloop-supervisor')
+        self.assertIn(warning, done.stderr)
+        self.assertIn("identificativo dell'avvio mancante ('-')", done.stderr)
+        self.assertIn('attesa in modalità stdout invece che tmux', done.stderr)
+        rearm = (f'role-wait.sh --role supervisor --deliver tmux --start-id {start_id} '
+                 "(ops/host/migrate.md, «L'attesa stdout del supervisore Codex all'avvio (#1170)»)")
+        self.assertIn(rearm, done.stderr)
+        # The warning comes before the verdict at the limit, reported once.
+        headline = done.stderr.index('start-role.sh: il supervisor non ha scritto un primo battito '
+                                     'attribuibile alla nuova sessione devloop-supervisor')
+        self.assertLess(done.stderr.index(warning), headline)
+        self.assertEqual(done.stderr.count(warning), 1)
+        self.assertIn('ha scritto un battito nuovo della sessione, ma la sua attesa è armata male',
+                      done.stderr[headline:])
+        self.assertIn(rearm, done.stderr[headline:])
+        self.assertNotIn('non ha scritto il primo battito', done.stderr)
+        self.assertNotIn('rilevato solo un battito senza identificativo', done.stderr)
+
+        # A supervisor that wrote no beat keeps its own verdict, without the misarmed wait.
+        done = self.run_start('no_beat', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('il supervisor non ha scritto il primo battito', done.stderr)
+        self.assertNotIn('armata male', done.stdout + done.stderr)
+        self.assertNotIn('Riarmo:', done.stdout + done.stderr)
+
+    def test_start_role_reports_codex_stdout_wait_with_start_id(self):
+        """#1170: a Codex stdout wait with the right start identifier starts the role, but it is
+        still reported at once; the verification of the delivery keeps requiring tmux."""
+        done = self.run_start('stdout_attributed', '--startup-timeout', '3')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('attesa in modalità stdout invece che tmux', done.stderr)
+        self.assertNotIn("identificativo dell'avvio mancante", done.stderr)
+        self.assertIn(f'--deliver tmux --start-id {self.start_id()} ', done.stderr)
+
+        done = self.run_start('stdout_attributed', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('Attesa armata male: attesa in modalità stdout invece che tmux', done.stderr)
+
+    def test_start_role_stdout_wait_of_previous_start_is_not_misarmed(self):
+        """#1170: a fresh beat and stdout wait of the session, but with the explicit start
+        identifier of a previous start, is a leftover helper: no misarmed wait nor re-arm of the
+        new session, and the verdict of the unattributable beat stays."""
+        done = self.run_start('stdout_foreign_start', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('rilevato solo un battito senza identificativo della nuova sessione o di un '
+                      'avvio precedente', done.stderr)
+        self.assertNotIn('armata male', done.stdout + done.stderr)
+        self.assertNotIn('Riarmo:', done.stdout + done.stderr)
+
+    def test_start_role_reports_stdout_wait_during_initial_turn(self):
+        """#1170: a wait that turns into stdout while --verify-delivery waits for the end of the
+        initial turn is reported at once, before the verdict at the limit."""
+        done = self.run_start('stdout_during_initial_turn', '--startup-timeout', '5',
+                              '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        warning = ('ATTENZIONE: il supervisor ha scritto un battito nuovo della sessione '
+                   'devloop-supervisor')
+        self.assertEqual(done.stderr.count(warning), 1, done.stderr)
+        headline = done.stderr.index('start-role.sh: sessione devloop-supervisor aperta e attesa '
+                                     'viva, ma il turno iniziale è ancora occupato')
+        self.assertLess(done.stderr.index(warning), headline)
+        self.assertIn('attesa in modalità stdout invece che tmux', done.stderr[:headline])
+        self.assertNotIn("identificativo dell'avvio mancante", done.stderr)
+
+    def test_start_role_accidental_stdout_wait_then_rearm_completes_verification(self):
+        """#1170: the simulated Codex session arms a stdout wait by accident, then runs the re-arm
+        start-role.sh printed at once in its log: tmux wait with the real start identifier,
+        delivery of the probe, its archive and the re-arm, and the verification passes."""
+        done = self.run_start('stdout_then_rearm', '--startup-timeout', '12', '--verify-delivery',
+                              answers_probe=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
+                      'consegna riuscita.', done.stdout)
+        start_id = self.start_id()
+        self.assertIn(f'--deliver tmux --start-id {start_id}',
+                      (self.clone / 'rearm-seen').read_text())
+        self.assertIn('la sua attesa è armata male', done.stderr)
+        _, sess, marker_id = (self.box / 'heartbeat/supervisor.session').read_text().split()
+        self.assertEqual((sess, marker_id), ('devloop-supervisor', start_id))
+        archived = [p.name for p in (self.box / 'to-supervisor/done').iterdir()]
+        self.assertEqual(len(archived), 1, archived)
+        self.assertIn('-startup-probe-', archived[0])
 
     def test_start_role_codex_prompt_and_verify_delivery_verdicts(self):
         """The cases where the simulated Codex answers the probe (#1138: synchronised with
@@ -2018,7 +2287,7 @@ env -i PATH="{self.bin}:/usr/local/bin:/usr/bin:/bin" HOME={shlex.quote(str(role
     LC_ALL=C.UTF-8 bash -c "$wake_cmd --coalesce 0" >/dev/null 2>&1 || exit 92
 keys_file={shlex.quote(str(tmux_dir))}/devloop-supervisor.keys
 deliv_file={shlex.quote(str(self.box / 'heartbeat/supervisor.delivered'))}
-for _ in $(seq 1 120); do
+for _ in $(seq 1 400); do
     if [ -f "$keys_file" ] && grep -q '^KEY:Enter$' "$keys_file" && [ -f "$deliv_file" ]; then
         msg=$(find {shlex.quote(str(self.box / 'to-supervisor'))} -maxdepth 1 -type f ! -name '.*' | head -n 1)
         if [ -n "$msg" ]; then
@@ -2044,10 +2313,12 @@ exit 95
             env = dict(os.environ, PATH=f'{self.bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
                        OPS_TEST_CALLS=str(self.calls), OPS_OS_RELEASE=str(self.release),
                        OPS_ARCH='aarch64', LC_ALL='C.UTF-8', HOME=str(role_home))
+            # A wide --startup-timeout: on a loaded host (the suite with 4 jobs) the delivery and
+            # the re-arm of the fake Codex can take more than 12s; the outcome checked is the same.
             done = subprocess.run(
                 [BASH, str(self.checkout / 'ops/host/start-role.sh'), '--params',
-                 str(params_sup), '--startup-timeout', '12', '--verify-delivery', 'supervisor'],
-                capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+                 str(params_sup), '--startup-timeout', '40', '--verify-delivery', 'supervisor'],
+                capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn('Sessione avviata: sessione devloop-supervisor aperta, attesa viva, '
                           'consegna riuscita.', done.stdout)
@@ -2270,6 +2541,31 @@ class CodexWakeDocsTests(unittest.TestCase):
         for phrase in ('--start-id <id>', 'bozza-non-inviata', 'turno-non-avviato', 'paste-burst'):
             with self.subTest(runbook_phrase=phrase):
                 self.assertIn(phrase, runbook)
+
+    def test_migration_guide_covers_issue_1170_stdout_wait_and_exact_rearm(self):
+        """#1170: the section start-role.sh names in its re-arm exists, gives the exact re-arm
+        for the local log, keeps the tmux collaudo of #1121, and has no value of the host."""
+        title = "L'attesa stdout del supervisore Codex all'avvio (#1170)"
+        script = (ROOT / 'ops/host/start-role.sh').read_text()
+        self.assertIn(f'(ops/host/migrate.md, «{title}»)', script)
+        step = ROOT_STEPS.section(f'## {title}')
+        commands = ROOT_STEPS.commands(step, inline=False)
+        self.assertIn('sudo bash <checkout>/ops/host/start-role.sh --params <parametri> '
+                      '--verify-delivery supervisor', commands)
+        flat = ' '.join(step.split())
+        for phrase in (
+            'bash <SUPERVISOR_OPS_DIR>/host/role-wait.sh --role supervisor --deliver tmux '
+            '--start-id <ID>',
+            "identificativo dell'avvio mancante ('-')",
+            'attesa in modalità stdout invece che tmux',
+            'non ha scritto il primo battito', 'heartbeat/supervisor.lock',
+            'tmux probe=<nome-sonda>', '**Rollback**',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+        for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, step)
 
 
 # Do not let unittest re-run the imported classes from the split modules.

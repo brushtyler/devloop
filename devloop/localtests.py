@@ -4,7 +4,10 @@
 
 - ``full``: the whole ``test_cmd``, as before #169;
 - ``changed``: only the test modules pertinent to the branch's diff (``select_modules``), each
-  with ``python3 -m unittest discover -s tests -p '<module>'``; none when the set is empty;
+  with ``python3 -m unittest discover -s tests -p '<module>'``, or more than one together in
+  parallel with ``scripts/run-tests.py`` when the project has it and the runner declares that it
+  accepts module names (``parallel_runner``, ``module_command``, #1182);
+  none when the set is empty;
 - ``none``: no local test.
 
 The CI stays the gate before review: with ``changed`` or ``none`` a review needs the CI passed,
@@ -23,6 +26,9 @@ finding and the same summary (#873).
 reproduce on the base commit of the branch is the base's, not the implementer's. Both read what
 unittest prints, so the check runs only with the ``python-unittest-modules`` selection.
 ``case_commands`` run those failed tests alone, before the failure is the host's (#598).
+``failed_suites`` reads the failed Jest suites from the same whole output (#1201), relative to
+the repository, and ``suites_fields`` keeps them in the ``verification`` of the tree tested,
+with how complete the list is.
 
 A verification already green is not run again (#863, ``reusable``): the dispatcher records with
 each local run the fingerprint of what decides its outcome besides the tree
@@ -30,6 +36,15 @@ each local run the fingerprint of what decides its outcome besides the tree
 of the record is published redacted) and the version of devloop that ran it, and a later run on
 the same issue or PR, with the same tree, command, fingerprint and version, reuses a clean
 ``pass``.
+
+The CPU of the host (#1200): the commands of the local verifications of one dispatcher share its
+CPUs with each other and with the other projects of the host. ``runner_command`` gives the
+command of the parallel runner its workers (``-j``), the CPUs the dispatcher may run on less the
+load measured at its start, at least 1 (``free_jobs``); any other command, whose processes devloop
+does not govern (such as Jest), runs only in the dispatcher's ``Slot``, one at a time, in the
+order of the requests. A wait has a limit of its own; at its end the verification stays pending,
+neither passed nor failed, and the same action examines it again, in its place in the queue: the
+load is only a measure, never a condition of the start. No state is shared between projects.
 
 The project declares both (ADR 0006, R5, ``Tests``): the selection is a strategy of the
 installation, with a name, and the project's name rules as its parameters (``SELECTIONS``); the
@@ -41,11 +56,17 @@ and ``ci_rerun_unrelated`` is off (``config.parse_config``).
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shlex
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+from .generated import capped
 from .github import FAILED_CONCLUSIONS
 
 MODES = ('full', 'changed', 'none')
@@ -58,6 +79,11 @@ SELECTIONS = (UNITTEST_MODULES,)
 # ``scripts/run-tests.py`` prints (``failed_modules``, ``suite_summary``).
 RUN_TESTS_LOG = 'run-tests'
 CI_LOG_FORMATS = (RUN_TESTS_LOG,)
+# The runner that prints the ``run-tests`` format, relative to the root of the worktree, and the
+# line by which it declares that it also runs a list of test modules in parallel
+# (``parallel_runner``, ``module_command``, #1182): the format of its logs does not tell it.
+RUN_TESTS_RUNNER = 'scripts/run-tests.py'
+RUN_TESTS_MODULES = 'ACCEPTS_MODULES = True'
 
 
 @dataclass(frozen=True)
@@ -281,6 +307,12 @@ def failed_step_lines(log, max_lines=FAILED_STEP_LINES, max_chars=FAILED_STEP_CH
     ``FAILURES_GAP`` when lines are left out between them and the rest, then the last lines of
     the log within what is left, where the failure lines they reach count only once."""
     return _selected_lines(step_log_lines(log), max_lines, max_chars)
+
+
+def without_colour_codes(text):
+    """``text`` without the colour codes of a terminal, as ``step_log_lines`` removes them:
+    before the redaction of a CI log (#1199), where a code just before a path would hide it."""
+    return _ANSI.sub('', text) if isinstance(text, str) else text
 
 
 def step_log_lines(log):
@@ -686,6 +718,123 @@ def failed_cases(output):
     return sorted(set(cases))
 
 
+# The failed Jest suites of a local run (#1201): the path of each ``FAIL <path>`` line (the one
+# #930 recognises, ``_JEST_FILE``), spaces included, after an optional project name and before
+# the optional details of Jest's reporter (``getResultHeader``: ``(<time> s)``, ``(<n> MB heap
+# size)`` with ``--logHeapUsage``, or both, comma separated), and the failed suites of Jest's
+# final ``Test Suites:`` line. In colour Jest prints the project name in reverse video, as the
+# label ``FAIL``: ``_suite_path`` leaves it out by that.
+_JEST_DETAIL = r'\d+(?:\.\d+)?\s*(?:[nμm]?s|MB heap size)'
+_JEST_DETAILS = re.compile(rf'\s+(?:\({_JEST_DETAIL}(?:,\s*{_JEST_DETAIL})*\)|{_JEST_DETAIL})$')
+_JEST_LABEL = re.compile(r'^\s*FAIL\s+')
+_ANSI_SPLIT = re.compile(f'({_ANSI.pattern})')
+_JEST_SUITES = re.compile(r'^\s*Test Suites:(.*)$')
+_JEST_SUITES_FAILED = re.compile(r'(\d+) failed')
+# Whether the list of a record holds every failed suite (``suites_fields``).
+SUITES_COMPLETE = 'complete'
+SUITES_INCOMPLETE = 'incomplete'
+SUITES_UNVERIFIABLE = 'unverifiable'
+SUITES_COMPLETENESS = (SUITES_COMPLETE, SUITES_INCOMPLETE, SUITES_UNVERIFIABLE)
+
+
+def failed_suites(output, root=None):
+    """The failed Jest suites of ``output``, the whole output of a failed local run (#1201), as
+    ``{'suites': [...], 'reported': N}``: the paths of its ``FAIL <path>`` lines
+    (``_suite_path``), colour codes, project name and details of the reporter left out, each once in the order of its first line (Jest names a failed suite again in its
+    summary), relative to the repository when they start with ``root``, the worktree that ran
+    them (as given or resolved), or with ``./``; ``reported`` the failed suites of Jest's last
+    ``Test Suites:`` line, None without one (Jest stopped before its end). None when the output has
+    neither a failed suite nor a count of them: not a Jest run, or one with no failed suite."""
+    roots = []
+    if root is not None:
+        roots = list(dict.fromkeys(str(p).rstrip('/') + '/'
+                                   for p in (root, Path(root).resolve())))
+    suites, reported = {}, None
+    for raw in (output or '').splitlines():
+        line = _ANSI.sub('', raw).rstrip()
+        if match := _JEST_SUITES.match(line):
+            counted = _JEST_SUITES_FAILED.search(match.group(1))
+            reported = int(counted.group(1)) if counted else 0
+            continue
+        if _JEST_FILE.match(line) and (name := _suite_path(raw, roots, root)):
+            suites.setdefault(name, None)
+    if not suites and not reported:
+        return None
+    return {'suites': list(suites), 'reported': reported}
+
+
+def _without_project(raw):
+    """``raw``, a ``FAIL`` line of Jest in colour, without colour codes and without the text in
+    reverse video other than the label ``FAIL``: the project name (``printDisplayName``)."""
+    kept, segment, inverse = [], [], False
+    for piece in _ANSI_SPLIT.split(raw):
+        if not _ANSI.fullmatch(piece):
+            (segment if inverse else kept).append(piece)
+            continue
+        if not piece.endswith('m'):
+            continue
+        for code in piece[2:-1].split(';'):
+            if code == '7':
+                inverse = True
+            elif code in ('', '0', '27') and inverse:
+                inverse = False
+                if ''.join(segment).strip() == 'FAIL':
+                    kept += segment
+                segment = []
+    if ''.join(segment).strip() == 'FAIL':
+        kept += segment
+    return ''.join(kept)
+
+
+def _suite_path(raw, roots, root):
+    """The path of the suite of ``raw``, a ``FAIL`` line of Jest (``failed_suites``), spaces
+    included, without the details of the reporter, relative to the repository when it starts
+    with one of ``roots`` or with ``./``; '' when it names none. The project name, when Jest
+    prints one before the path, is left out: in colour by its reverse video
+    (``_without_project``); without colour the path is the longest end of the line that is a
+    file of ``root``, else the end from the first word that holds a ``/``, else the last word."""
+    coloured = bool(_ANSI.search(raw))
+    text = _without_project(raw) if coloured else raw
+    rest = _JEST_LABEL.sub('', _JEST_DETAILS.sub('', text.rstrip())).strip()
+    for prefix in roots:
+        at = rest.find(prefix)
+        if at == 0 or (at > 0 and rest[at - 1] == ' '):
+            return rest[at + len(prefix):]
+    if not coloured and rest:
+        words = rest.split(' ')
+        ends = [' '.join(words[i:]) for i in range(len(words)) if words[i]]
+        # ``os.path.isfile`` and not ``Path.is_file``: a candidate it cannot stat, one too long
+        # with the project name before the path for one, is no file, where ``Path.is_file`` of
+        # Python 3.11 and 3.12 raises ``ENAMETOOLONG`` up to ``Workspace.run_tests``.
+        rest = (next((end for end in ends if root is not None and not end.startswith('/')
+                      and os.path.isfile(os.path.join(root, end))), None)
+                or next((end for end in ends if '/' in end.split(' ', 1)[0]), ends[-1]))
+    return rest[2:] if rest.startswith('./') else rest
+
+
+def suites_fields(found):
+    """The fields of a ``verification`` for ``found``, the failed suites of ``failed_suites``
+    (#1201): ``failed_suites``, those ``generated.capped`` keeps, ``failed_suites_omitted``, how
+    many it left out, when any, ``failed_suites_reported``, Jest's count, when there is one, and
+    ``failed_suites_completeness``: ``SUITES_COMPLETE`` only when nothing is left out and the
+    suites are as many as Jest's count, ``SUITES_UNVERIFIABLE`` without a count and with nothing
+    left out, ``SUITES_INCOMPLETE`` otherwise. ``{}`` without ``found``."""
+    if not found:
+        return {}
+    suites, reported = list(found.get('suites') or []), found.get('reported')
+    kept = capped(suites)
+    fields = {'failed_suites': kept}
+    if len(kept) < len(suites):
+        fields['failed_suites_omitted'] = len(suites) - len(kept)
+    if reported is not None:
+        fields['failed_suites_reported'] = reported
+    fields['failed_suites_completeness'] = (
+        SUITES_INCOMPLETE if len(kept) < len(suites)
+        else SUITES_UNVERIFIABLE if reported is None
+        else SUITES_COMPLETE if reported == len(suites) else SUITES_INCOMPLETE)
+    return fields
+
+
 def case_modules(cases):
     """The test modules (``test_x.py``) of the failed tests ``cases`` (``failed_cases``), sorted,
     or None when one of them belongs to no module of ``tests/``: its id does not start with
@@ -745,11 +894,136 @@ def select_modules(changed, modules, tests):
     return sorted(chosen)
 
 
-def module_command(modules):
-    """One shell command running ``modules`` one at a time, stopping at the first that fails, so
+def parallel_runner(path, tests):
+    """Whether ``module_command`` may run the modules of the worktree ``path`` with
+    ``RUN_TESTS_RUNNER`` (#1182): the project declares the ``run-tests`` format of its CI logs
+    (``tests``, ``Tests``), what that runner prints, and the worktree has a runner with the line
+    ``RUN_TESTS_MODULES``, its declaration that it accepts module names. A project without
+    either, or with a runner that does not declare it (such as the one before #1182, which
+    refuses the names), keeps the serial command."""
+    if tests.ci_log_format != RUN_TESTS_LOG:
+        return False
+    try:
+        source = (Path(path) / RUN_TESTS_RUNNER).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    return any(line.strip() == RUN_TESTS_MODULES for line in source.splitlines())
+
+
+def module_command(modules, parallel=False):
+    """One shell command running ``modules``. With ``parallel`` (``parallel_runner``) and more
+    than one module, ``RUN_TESTS_RUNNER`` runs them all in parallel processes, as the whole
+    suite (#1182), and ends its output with each failed module under a ``FAILED MODULE`` line.
+    Otherwise, as a single module always, one at a time, stopping at the first that fails, so
     that its output ends the tail the implementer gets back."""
+    if parallel and len(modules) > 1:
+        return f'python3 {RUN_TESTS_RUNNER} ' + ' '.join(shlex.quote(m) for m in modules)
     return ' && '.join(f'python3 -m unittest discover -s tests -p {shlex.quote(m)}'
                        for m in modules)
+
+
+def free_jobs(cpus, load_per_cpu):
+    """The workers of the parallel runner (#1200): the CPUs the dispatcher may run on (``cpus``,
+    ``testcost.cpus``) less the one-minute load measured right before the start
+    (``load_per_cpu``, ``testcost.load_per_cpu``, per CPU), rounded down, never more than
+    ``cpus`` nor less than 1. Without ``cpus``, 1; without the load, ``cpus``."""
+    if not cpus:
+        return 1
+    busy = load_per_cpu * cpus if isinstance(load_per_cpu, (int, float)) else 0
+    return max(1, min(cpus, int(cpus - busy)))
+
+
+def runner_command(command, jobs):
+    """``command`` with ``-j jobs`` when it is the parallel runner alone (#1200):
+    ``python3 scripts/run-tests.py``, as ``test_cmd`` or ``module_command`` give it, followed
+    only by names of test modules. None for any other command (an option of its own, a shell
+    operator, another program): devloop does not govern its processes, and it runs in the
+    ``Slot``. Whether the worktree has a runner that accepts the names is ``parallel_runner``'s."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if words[:2] != ['python3', RUN_TESTS_RUNNER] or not all(
+            word.endswith('.py') and _MODULE.fullmatch(word[:-len('.py')])
+            for word in words[2:]):
+        return None
+    return ' '.join(['python3', RUN_TESTS_RUNNER, '-j', str(int(jobs)),
+                     *(shlex.quote(word) for word in words[2:])])
+
+
+@dataclass(frozen=True)
+class Waited:
+    """How long a request waited for the ``Slot`` (#1200): ``seconds``, and ``expired``, how
+    many of its waits reached their limit, each leaving the verification pending until the
+    next one, in the same action."""
+    seconds: float = 0.0
+    expired: int = 0
+
+
+class Slot:
+    """The one local verification at a time of a dispatcher (#1200) for the commands whose
+    processes devloop does not govern (``runner_command`` None): its threads, those of the
+    parallel actions, take it in the order they ask for it (``request``, a place at the end of
+    the queue), and the release of the holder gives it to the first one waiting, whatever the
+    load of the host. ``wait`` is one wait of a request, of at most ``limit`` seconds from its
+    start, an absolute end that no wake-up moves, or until its ``cancel`` is set: at its end the
+    caller examines the request again, and the request keeps its place for the next wait until
+    it holds the slot or ``leave`` takes it out of the queue, so that it still gets the slot
+    under a persistent load."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._ready = threading.Condition()
+        self._queue = deque()
+        self._held = False
+
+    def request(self):
+        """A place at the end of the queue: the ticket of ``wait`` and ``leave``."""
+        ticket = object()
+        with self._ready:
+            self._queue.append(ticket)
+        return ticket
+
+    def wait(self, ticket, limit, cancel=None, poll=1.0):
+        """One wait of ``ticket`` for the slot: True once it holds it, which ``release`` gives
+        back; False at the end of ``limit`` seconds, or as soon as ``cancel`` (a
+        ``threading.Event``, looked at every ``poll`` seconds and right before the slot is
+        given, even when a release made it free before the wake-up) is set, the ticket still in
+        its place."""
+        with self._ready:
+            if ticket not in self._queue:
+                raise ValueError('the request is not in the queue of the slot')
+            until = self._clock() + limit
+            while True:
+                if cancel is not None and cancel.is_set():
+                    return False
+                if not self._held and self._queue[0] is ticket:
+                    break
+                left = until - self._clock()
+                if left <= 0:
+                    return False
+                self._ready.wait(left if cancel is None else min(left, poll))
+            self._queue.popleft()
+            self._held = True
+            return True
+
+    def leave(self, ticket):
+        """Take ``ticket`` out of the queue, its wait cancelled or ended by an error: the next
+        request goes on. Nothing for a ticket no longer queued."""
+        with self._ready:
+            if ticket in self._queue:
+                self._queue.remove(ticket)
+                self._ready.notify_all()
+
+    def release(self):
+        with self._ready:
+            self._held = False
+            self._ready.notify_all()
+
+    def busy(self):
+        """Whether a request holds the slot or waits for it now."""
+        with self._ready:
+            return self._held or bool(self._queue)
 
 
 def case_commands(cases):

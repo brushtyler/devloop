@@ -26,7 +26,7 @@ OPS = ROOT / 'ops'
 SCRIPTS = ('host/setup-devloop.sh', 'host/setup-supervisor.sh', 'host/setup-agent-user.sh',
            'host/setup-project.sh', 'host/apply-params.sh',
            'host/check-host.sh', 'host/clean-agent-tmp.sh', 'host/playwright-browsers.sh',
-           'host/start-role.sh',
+           'host/start-role.sh', 'host/compact-trial.sh',
            'host/role-wait.sh', 'host/role-watchdog.sh',
            'host/role-sentinel.sh', 'host/mailbox.sh', 'github/create-apps.sh')
 BASH = shutil.which('bash')

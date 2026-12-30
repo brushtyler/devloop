@@ -38,8 +38,24 @@ def review():
             'checks_performed': ['read diff']}
 
 
-def marker(result='success', closed='yes', unit='devloop-turn-_default-0123456789ab.service'):
-    return f'{MARKER} unit={unit} result={result} closed={closed} memory_max=50%'
+def marker(result='success', closed='yes', unit='devloop-turn-_default-0123456789ab.service',
+           oom_limit=None):
+    """The last line of the helper; ``oom_limit``, the field of an OOM kill (#1174), left out by
+    default, as a helper before it."""
+    limit = f' oom_limit={oom_limit}' if oom_limit is not None else ''
+    return f'{MARKER} unit={unit} result={result} closed={closed} memory_max=50%{limit}'
+
+
+# The kernel's lines of an OOM kill (#1174), as ``journalctl -k -o cat`` gives them: the cgroup
+# whose limit made the OOM killer act (``oom_memcg``, none for the whole host) and the victim's.
+SLICE = '/devloop.slice/devloop-turns.slice'
+
+
+def kernel_oom(task_unit, memcg=None, task='node', pid=4242):
+    memcg = f',oom_memcg={memcg}' if memcg is not None else ''
+    constraint = 'CONSTRAINT_MEMCG' if memcg else 'CONSTRAINT_NONE'
+    return (f'oom-kill:constraint={constraint},nodemask=(null),cpuset=/,mems_allowed=0{memcg},'
+            f'task_memcg={task_unit},task={task},pid={pid},uid=1001')
 
 
 def cli_listing():
@@ -85,13 +101,37 @@ class FakeHost:
 
 class OutcomeTests(unittest.TestCase):
     def test_the_last_line_of_the_helper_is_taken_out_of_the_output(self):
-        stderr = 'warning\n' + marker('oom-kill') + '\n'
+        stderr = 'warning\n' + marker('oom-kill', oom_limit='turn') + '\n'
         rest, outcome = turnunit.split_outcome(stderr)
         self.assertEqual(rest, 'warning\n')
         self.assertTrue(outcome.oom)
         self.assertTrue(outcome.closed)
         self.assertEqual(outcome.memory_text(),
                          'stopped: over the memory limit of the turn (TURN_MEMORY_MAX=50%)')
+
+    def test_the_reason_of_an_oom_kill_names_the_limit_the_helper_established(self):
+        """#1174: the limit of the turn, the one the turns of the host share, or none
+        established, which the reason says; a helper before #1174 establishes none."""
+        reasons = {
+            'turn': 'stopped: over the memory limit of the turn (TURN_MEMORY_MAX=50%)',
+            'turns': 'over the memory limit shared by the turns of the host (TURNS_MEMORY_MAX), '
+                     'not over the one of the turn (TURN_MEMORY_MAX=50%)',
+            'unknown': 'is not established',
+            None: 'is not established',
+            'bogus': 'is not established',
+        }
+        for limit, reason in reasons.items():
+            with self.subTest(limit=limit):
+                _, outcome = turnunit.split_outcome(marker('oom-kill', oom_limit=limit) + '\n')
+                self.assertTrue(outcome.oom)
+                self.assertEqual(outcome.limit, limit if limit in ('turn', 'turns')
+                                 else 'unknown')
+                self.assertIn(reason, outcome.memory_text())
+                if limit != 'turn':
+                    self.assertNotIn('over the memory limit of the turn',
+                                     outcome.memory_text())
+                # No detail of the host: the unit is not in the reason.
+                self.assertNotIn('devloop-turn-', outcome.memory_text())
 
     def test_an_output_without_the_line_has_no_outcome(self):
         self.assertEqual(turnunit.split_outcome('plain\n'), ('plain\n', None))
@@ -241,8 +281,29 @@ class RunnerTests(unittest.TestCase):
         self.assertIsInstance(error, agents.AgentError)
         self.assertNotIsInstance(error, agents.ModelUnavailable)  # no fallback model (D4)
         self.assertTrue(error.timed_out)  # its work kept as for a timeout (#374)
-        self.assertIn('over the memory limit of the turn (TURN_MEMORY_MAX=50%)', str(error))
-        self.assertIn('over the memory limit', error.log.read_text())
+        self.assertIn('is not established', str(error))  # a helper before #1174
+        self.assertIn('stopped by the OOM killer', error.log.read_text())
+
+    def test_a_turn_stopped_by_the_shared_limit_does_not_blame_the_limit_of_the_turn(self):
+        """#1174: the kernel stopped the turn for the limit the turns of the host share
+        (``oom_limit=turns``): the reason names that limit, not ``TURN_MEMORY_MAX`` as the
+        cause; with the limit of the turn, the reason of before; the work is kept the same."""
+        cases = {'turns': 'over the memory limit shared by the turns of the host',
+                 'turn': 'stopped: over the memory limit of the turn (TURN_MEMORY_MAX=50%)',
+                 'unknown': 'is not established'}
+        for limit, reason in cases.items():
+            with self.subTest(limit=limit):
+                runner, _ = self.runner(FakeHost(), self.claude(
+                    stderr=marker('oom-kill', oom_limit=limit), returncode=1))
+                with self.assertRaises(agents.TurnMemoryExceeded) as caught:
+                    runner.run(CFG.agent('claude'), 'write', 'p', 'implement', self.worktree,
+                               'i-1')
+                error = caught.exception
+                self.assertIn(reason, str(error))
+                if limit != 'turn':
+                    self.assertNotIn('over the memory limit of the turn', str(error))
+                self.assertTrue(error.timed_out)  # its work kept as for a timeout (#374)
+                self.assertNotIn('devloop-turn-', str(error))  # no detail of the host
 
     def test_a_turn_not_proven_closed_keeps_its_worktree_as_it_is(self):
         runner, seals = self.runner(FakeHost(closed=False), self.claude(stderr=marker()))
@@ -299,24 +360,46 @@ class TestCommandTests(unittest.TestCase):
         ws = self.workspace(FakeHost(), stderr=marker('oom-kill'), returncode=0)
         passed, tail = ws.run_tests(self.worktree, 'make test', 5)
         self.assertFalse(passed)
+        self.assertIn('stopped by the OOM killer', tail)
+        ws = self.workspace(FakeHost(), stderr=marker('oom-kill', oom_limit='turn'),
+                            returncode=0)
+        passed, tail = ws.run_tests(self.worktree, 'make test', 5)
+        self.assertFalse(passed)
         self.assertIn('stopped: over the memory limit of the turn', tail)
 
     def test_only_an_oom_kill_of_the_unit_alerts_oom(self):
         """#847: an OOM kill elsewhere on the host, while the command runs in its unit, stays a
         count of the host in the measures and alerts nothing; one that stopped the unit of the
-        command alerts ``oom``."""
+        command alerts ``oom``, with the limit the helper established (#1174): the one of the
+        turn, the one the turns of the host share (two victims in two units, the count of the
+        host 2), or none."""
         from devloop import testcost
-        for result, unit_oom in (('success', False), ('oom-kill', True)):
-            with self.subTest(result=result), mock.patch.object(
+        cases = (('success', None, False, None),  # a kill extraneous to the command
+                 ('oom-kill', 'turn', True, 'turn'),
+                 ('oom-kill', 'turns', True, 'turns'),
+                 ('oom-kill', 'unknown', True, None),
+                 ('oom-kill', None, True, None))  # a helper before #1174
+        for result, limit, unit_oom, alerted in cases:
+            with self.subTest(result=result, limit=limit), mock.patch.object(
                     testcost, 'oom_kills', side_effect=[3, 5]):
-                ws = self.workspace(FakeHost(), stderr=marker(result), returncode=0)
-                ws.run_tests(self.worktree, 'make test', 5)
+                ws = self.workspace(FakeHost(), stderr=marker(result, oom_limit=limit),
+                                    returncode=0)
+                passed, tail = ws.run_tests(self.worktree, 'make test', 5)
+                self.assertEqual(passed, not unit_oom)
                 measures = ws.measures(self.worktree)
                 self.assertEqual(measures['oom_kills'], 2)  # the host's, as context
                 self.assertIs(measures['unit_oom'], unit_oom)
+                self.assertEqual(measures['unit_oom_limit'],
+                                 (limit if limit in ('turn', 'turns') else 'unknown')
+                                 if unit_oom else None)
                 found = testcost.exceeded(measures, [], testcost.Thresholds(), 100)
-                self.assertEqual(found.get('oom'),
-                                 {'count': 2, 'source': 'unit'} if unit_oom else None)
+                expected = {'count': 2, 'source': 'unit'} if unit_oom else None
+                if alerted:
+                    expected['limit'] = alerted
+                self.assertEqual(found.get('oom'), expected)
+                if limit == 'turns':
+                    self.assertIn('shared by the turns of the host', tail)
+                    self.assertNotIn('over the memory limit of the turn', tail)
 
     def test_a_test_command_not_proven_closed_raises(self):
         ws = self.workspace(FakeHost(closed=False), stderr=marker())
@@ -663,6 +746,79 @@ class HelperScriptTests(unittest.TestCase):
         # A listing that succeeds, empty, goes on to the /tmp of the turns.
         done = sweep(0)
         self.assertNotIn('list-units', done.stderr)
+
+    def start(self, turn_id, result, kernel_log):
+        """``start`` of the helper with fakes of systemd as functions of the shell, which come
+        before its PATH: the unit ends with ``result``; ``journalctl -k`` gives
+        ``kernel_log``. Not root: the check of the owner of turn-tmp is faked too."""
+        log = self.tmp / f'kernel-{turn_id}.log'
+        log.write_text(''.join(f'{line}\n' for line in kernel_log))
+        calls = self.tmp / f'journalctl-{turn_id}.args'
+        calls.unlink(missing_ok=True)
+        script = (
+            'systemd-run() { return 0; }; '
+            'systemctl() { case "$1 $2 $3" in "show -P ActiveState") echo inactive ;; '
+            '"show -P Result") echo "$FAKE_RESULT" ;; esac; return 0; }; '
+            'journalctl() { echo "$*" >> "$FAKE_CALLS"; cat "$FAKE_LOG"; }; '
+            'stat() { echo "0 700"; }; chown() { return 0; }; sleep() { return 0; }; '
+            'source "$0" start "$1" "$2" -- /usr/bin/bash -c true')
+        env = dict(os.environ, FAKE_RESULT=result, FAKE_LOG=str(log), FAKE_CALLS=str(calls))
+        done = subprocess.run([BASH, '-c', script, str(self.helper), turn_id,
+                               str(self.worktree)], capture_output=True, text=True,
+                              timeout=60, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        _, outcome = turnunit.split_outcome(done.stderr)
+        self.assertIsNotNone(outcome, done.stderr)
+        return outcome, done, (calls.read_text() if calls.exists() else '')
+
+    def test_the_limit_of_an_oom_kill_comes_from_the_log_of_the_kernel(self):
+        """#1174: the helper names the limit that made the OOM killer act on the unit, from the
+        ``oom_memcg`` of the kernel's line whose ``task_memcg`` is the unit; only the word goes
+        to devloop, the line stays in the journal of the host."""
+        a, b = '0123456789ab', 'ba9876543210'
+        unit_a = f'{SLICE}/devloop-turn-widget-{a}.service'
+        unit_b = f'{SLICE}/devloop-turn-widget-{b}.service'
+        other = f'{SLICE}/devloop-turn-other-{a}.service'  # another project, the same id
+        cases = {
+            # The limit of the turn: its own cgroup.
+            'turn': ('oom-kill', [kernel_oom(unit_a, unit_a)], a, 'turn'),
+            # Two victims in two units, children of the shared limit, in the same second.
+            'shared, first victim': ('oom-kill', [kernel_oom(unit_a, SLICE, pid=1),
+                                                  kernel_oom(unit_b, SLICE, pid=2)], a, 'turns'),
+            'shared, second victim': ('oom-kill', [kernel_oom(unit_a, SLICE, pid=1),
+                                                   kernel_oom(unit_b, SLICE, pid=2)], b,
+                                      'turns'),
+            # A kill extraneous to the unit: another unit, another slice, the whole host.
+            'another unit': ('oom-kill', [kernel_oom(other, other),
+                                          kernel_oom(unit_b, unit_b)], a, 'unknown'),
+            # A kill of the shared limit, but of another turn only: the result of the unit is
+            # oom-kill, yet no line of the kernel attributes the limit to it.
+            'shared, another turn only': ('oom-kill', [kernel_oom(unit_b, SLICE),
+                                                       kernel_oom(other, SLICE)], a, 'unknown'),
+            # A line of another unit comes first: the limit is that of the line of the unit.
+            'turn, after another victim': ('oom-kill', [kernel_oom(unit_b, SLICE, pid=1),
+                                                        kernel_oom(unit_a, unit_a, pid=2)], a,
+                                           'turn'),
+            'the whole host': ('oom-kill', [kernel_oom(unit_a)], a, 'unknown'),
+            'another limit': ('oom-kill', [kernel_oom(unit_a, '/devloop.slice')], a, 'unknown'),
+            'no line': ('oom-kill', [], a, 'unknown'),
+        }
+        for name, (result, kernel_log, turn_id, limit) in cases.items():
+            with self.subTest(name):
+                outcome, done, calls = self.start(turn_id, result, kernel_log)
+                self.assertTrue(outcome.oom)
+                self.assertTrue(outcome.closed)
+                self.assertEqual(outcome.oom_limit, limit)
+                self.assertNotIn('task_memcg', done.stderr)  # the line stays on the host
+                self.assertIn('-k', calls.split())
+                self.assertRegex(calls, r'--since=@[0-9]+')
+        # Without an OOM kill of the unit no field, and no read of the log, even with a kill of
+        # another process of the host during the turn.
+        outcome, done, calls = self.start(a, 'success', [kernel_oom('/user.slice', '/')])
+        self.assertFalse(outcome.oom)
+        self.assertEqual(outcome.oom_limit, '')
+        self.assertNotIn('oom_limit', done.stderr)
+        self.assertEqual(calls, '')
 
     def test_a_link_to_a_worktree_is_resolved_before_the_check(self):
         link = self.state / 'worktrees' / 'link'

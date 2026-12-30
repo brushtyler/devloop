@@ -17,7 +17,8 @@
 # battiti.
 #
 # Registra anche le sveglie consegnate (#1003): a ogni uscita con 0, cioè con le righe che il
-# ruolo deve leggere, scrive COORDINATION_DIR/heartbeat/<ruolo>.delivered, "<ora>", 664; a ogni
+# ruolo deve leggere, scrive COORDINATION_DIR/heartbeat/<ruolo>.delivered, "<ora> avvio=<avvio>"
+# (l'avvio di start-role.sh, #1171; "-" se non è noto), 664; a ogni
 # avvio, con o senza --rest e prima del battito, lo toglie: il ruolo ha risposto rilanciando la
 # sveglia. Il watchdog dei ruoli segnala una sveglia consegnata senza risposta da più di 900
 # secondi, qualunque sia il periodo: la sessione si è fermata dopo averla ricevuta (per esempio su
@@ -411,8 +412,16 @@ answered() {
     fi
     [ ! -e "$DELIVERY_FAILED" ] || rm -f "$DELIVERY_FAILED" 2>/dev/null || true
 }
+# delivery_start: il campo dell'avvio delle consegne (#1171), "avvio=<avvio>", con l'avvio di
+# resolve_role_identity ("-" se non è noto): il watchdog non attribuisce alla sessione nuova la
+# consegna della sessione di prima (ops_delivery_current di lib.sh).
+delivery_start() {
+    local start_id=${ROLE_START_ID:--}
+    [[ $start_id =~ ^[A-Za-z0-9._-]+$ ]] || start_id=-
+    printf 'avvio=%s' "$start_id"
+}
 delivered() {
-    write_heartbeat_file "$DELIVERED" "$(date +%s)" && return 0
+    write_heartbeat_file "$DELIVERED" "$(date +%s) $(delivery_start)" && return 0
     printf 'role-wait: non registro la sveglia consegnata %s: il watchdog dei ruoli non vedrà un %s che non risponde (setup-supervisor.sh)\n' \
         "$DELIVERED" "$ROLE_NAME" >&2
 }
@@ -446,7 +455,7 @@ record_delivery_ok() {
 }
 record_delivery_failed() {
     local why=$1
-    write_heartbeat_file "$DELIVERY_FAILED" "$(date +%s) $why" 2>/dev/null || true
+    write_heartbeat_file "$DELIVERY_FAILED" "$(date +%s) $why $(delivery_start)" 2>/dev/null || true
 }
 signal_ready() {
     [ "$DETACHED" = 1 ] && [ "$READY_SENT" = 0 ] || return 0

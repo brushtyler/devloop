@@ -58,7 +58,7 @@ from .grade import describe_record as describe_grade
 from .i18n import ENGLISH, Catalog
 from .journal import (FAILED, LEGACY, MAX_BYTES, NOT_DISPATCHED, RETURNED, JournalError,
                       TurnJournal)
-from .localtests import command_print
+from .localtests import SUITES_COMPLETENESS, SUITES_INCOMPLETE, command_print, suites_fields
 from .markdown import dispatcher_header, publishable, read_marker
 from .ports import Tracker
 
@@ -75,7 +75,7 @@ FIX = 'fix'  # the ``register`` of the sections of a fix register, as reads expa
 # The measures of a ``verification`` (#761, ``testcost.Meter``), in the order they are shown.
 MEASURES = ('peak_memory_pct', 'coverage', 'samples', 'load_before', 'load_max', 'load_after',
             'mem_available_before_pct', 'mem_available_after_pct', 'timeout', 'signal',
-            'child_signal', 'shell_signal', 'oom_kills')
+            'child_signal', 'shell_signal', 'oom_kills', 'wait_ms', 'wait_expired')
 _COMMENT_URL = re.compile(r'#issuecomment-(\d+)$')
 
 
@@ -499,7 +499,7 @@ class Ledger:
     def verification(self, number, *, kind, attempt, command, passed, duration_ms, tree_before,
                      tree_after, register=None, retried=None, changed_by_tests=None,
                      measures=None, environment=None, devloop=None, cost_warnings=None,
-                     reused=None):
+                     reused=None, failed_suites=None):
         """A test the dispatcher ran; with ``register``, a section of that fix register.
         ``retried``: the failed tests of the attempt that the command ran again alone (#598),
         unstable when it passed. ``changed_by_tests``: the files whose content the command
@@ -515,7 +515,11 @@ class Ledger:
         published redacted (``redact.TEXT_FIELDS``); ``cost_warnings``, the kinds of ``[test_cost]`` the run exceeded, when there
         are any; ``reused``, for a verification not run again because an earlier ``pass`` on the
         same tree holds, the reference to that run (its comment, its section, its step, attempt
-        and time)."""
+        and time).
+
+        #1201: ``failed_suites``, the failed Jest suites of a failed run
+        (``localtests.failed_suites``), recorded as ``localtests.suites_fields`` keeps them,
+        with how many it left out and whether the list is complete."""
         record = {
             'type': 'verification', 'kind': kind, 'attempt': attempt, 'command': command,
             'outcome': 'pass' if passed else 'fail', 'duration_ms': duration_ms,
@@ -541,6 +545,7 @@ class Ledger:
             record['changed_by_tests'] = kept
             if len(kept) < len(changed_by_tests):
                 record['changed_by_tests_omitted'] = len(changed_by_tests) - len(kept)
+        record.update(suites_fields(failed_suites))
         if register is None:
             return self._post(number, record)
         return self._section(number, record, None, register)
@@ -668,6 +673,13 @@ TEXTS = Catalog(
         'changed_by_tests': ('**Files changed by the test**: their content after the test is '
                              'not the one before, and ends up in the commit that follows:'),
         'changed_by_tests_omitted': '… and {count} more',
+        'failed_suites': '**Failed Jest suites** (#1201), read from the whole output:',
+        'failed_suites_complete': ('The list is complete: as many suites as the final count of '
+                                   'Jest, {reported}.'),
+        'failed_suites_incomplete': ('The list is **incomplete**: the final count of Jest is '
+                                     '{reported}.'),
+        'failed_suites_unverifiable': ('Whether the list is complete cannot be told: the output '
+                                       'has no final count of Jest.'),
         'reused': ('**Reused verification** (#863): the command was not run again. An earlier '
                    'run on this same issue or PR, with the same tree before and after, the same '
                    'command, the same fingerprint of the environment and the same version of '
@@ -696,6 +708,8 @@ TEXTS = Catalog(
         'child_signal': 'Signal that terminated another process of the tests (established)',
         'shell_signal': 'Signal of a command of the shell (hint)',
         'oom_kills': 'OOM kills on the host during the run (of the tests or not)',
+        'wait_ms': 'Wait for the CPU before the start (ms, not in the duration)',
+        'wait_expired': 'Waits for the CPU that reached their limit',
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
@@ -777,6 +791,13 @@ TEXTS = Catalog(
         'changed_by_tests': ('**File modificati dal test**: il loro contenuto dopo il test non è '
                              'quello di prima, e finisce nel commit che segue:'),
         'changed_by_tests_omitted': '… e altri {count}',
+        'failed_suites': '**Suite Jest fallite** (#1201), lette dall\'output completo:',
+        'failed_suites_complete': ('L\'elenco è completo: tante suite quante il conteggio finale '
+                                   'di Jest, {reported}.'),
+        'failed_suites_incomplete': ('L\'elenco è **incompleto**: il conteggio finale di Jest è '
+                                     '{reported}.'),
+        'failed_suites_unverifiable': ('Non si può stabilire se l\'elenco è completo: l\'output '
+                                       'non ha il conteggio finale di Jest.'),
         'reused': ('**Verifica riusata** (#863): il comando non è stato rieseguito. '
                    'Un\'esecuzione precedente su questa stessa issue o PR, con lo stesso albero '
                    'prima e dopo, lo stesso comando, la stessa impronta dell\'ambiente e la '
@@ -807,6 +828,8 @@ TEXTS = Catalog(
         'shell_signal': 'Segnale di un comando della shell (indizio)',
         'oom_kills': 'Processi terminati dall\'OOM killer sull\'host durante l\'esecuzione (dei '
                      'test o no)',
+        'wait_ms': 'Attesa della CPU prima dell\'avvio (ms, esclusa dalla durata)',
+        'wait_expired': 'Attese della CPU giunte al loro limite',
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',
@@ -960,6 +983,17 @@ def _render_verification(t, r, title=None):
         if isinstance(r.get('changed_by_tests_omitted'), int):
             files += '\n- ' + t('changed_by_tests_omitted', count=r['changed_by_tests_omitted'])
         parts += ['', t('changed_by_tests') + files]
+    if isinstance(r.get('failed_suites'), list):
+        # #1201: the failed Jest suites, read from the whole output, not only from its tail.
+        suites = ''.join(f'\n- `{str(s).replace("`", "")}`' for s in r['failed_suites'])
+        if isinstance(r.get('failed_suites_omitted'), int):
+            suites += '\n- ' + t('changed_by_tests_omitted', count=r['failed_suites_omitted'])
+        completeness = r.get('failed_suites_completeness')
+        if completeness not in SUITES_COMPLETENESS:
+            completeness = SUITES_INCOMPLETE
+        parts += ['', t('failed_suites') + suites, '',
+                  t(f'failed_suites_{completeness}',
+                    reported=_value(t, r.get('failed_suites_reported')))]
     if isinstance(r.get('measures'), dict):
         # #761: a value that could not be measured reads "not reported", never 0.
         parts += ['', t('measures'), '',

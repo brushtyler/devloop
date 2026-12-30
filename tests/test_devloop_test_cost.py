@@ -283,6 +283,12 @@ class MeterTests(unittest.TestCase):
         units = [dict(QUIET, unit_oom=False), dict(QUIET, unit_oom=True)]
         self.assertIs(testcost.merge(units)['unit_oom'], True)
         self.assertIs(testcost.merge(units[:1] * 2)['unit_oom'], False)
+        # Its limit (#1174): of the first command the OOM killer stopped.
+        self.assertIsNone(merged['unit_oom_limit'])
+        limits = [dict(QUIET, unit_oom=False, unit_oom_limit=None),
+                  dict(QUIET, unit_oom=True, unit_oom_limit='turns'),
+                  dict(QUIET, unit_oom=True, unit_oom_limit='turn')]
+        self.assertEqual(testcost.merge(limits)['unit_oom_limit'], 'turns')
 
 
 class WorkspaceMeasureTests(unittest.TestCase):
@@ -548,6 +554,13 @@ class ThresholdTests(unittest.TestCase):
                                   Thresholds(), 100)['oom'], {'count': 3, 'source': 'unit'})
         self.assertEqual(exceeded(self.run_of(oom_kills=None, unit_oom=True), history,
                                   Thresholds(), 100)['oom'], {'count': 1, 'source': 'unit'})
+        # The limit the helper established (#1174); none when it is not established.
+        for limit, detail in (('turn', {'limit': 'turn'}), ('turns', {'limit': 'turns'}),
+                              ('unknown', {}), (None, {})):
+            with self.subTest(limit=limit):
+                found = exceeded(self.run_of(oom_kills=2, unit_oom=True, unit_oom_limit=limit),
+                                 history, Thresholds(), 100)
+                self.assertEqual(found['oom'], {'count': 2, 'source': 'unit', **detail})
         self.assertEqual(set(testcost.KINDS), set(cases))
         # Just below each threshold: nothing.
         self.assertEqual(exceeded(self.run_of(80_000), [], Thresholds(), 100), {})
@@ -811,12 +824,33 @@ class DispatcherAlertTests(unittest.TestCase):
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         (body,) = self.alerts()
         self.assertIn("ha fermato l'unità del comando (`Result=oom-kill`)", body)
+        self.assertIn('non è accertato', body)  # no limit established
         self.assertNotIn('non dice di chi', body)
         self.state.joinpath(testcost.FILE).unlink()
         d = self.make([dict(QUIET, oom_kills=2)])
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         self.assertIn('ha terminato 2 processi', self.alerts()[0])
         self.assertIn('non dice di chi', self.alerts()[0])
+
+    def test_the_oom_alert_of_the_unit_names_the_limit(self):
+        """#1174: the alert ``oom`` of the unit says which limit made the OOM killer act, the
+        one of the turn or the one the turns of the host share, or that it is not
+        established; the count of the host stays as context."""
+        cases = {'turn': ('oltre il limite di memoria del turno', 'TURNS_MEMORY_MAX'),
+                 'turns': ("comune ai turni dell'host (`TURNS_MEMORY_MAX`), non quello del turno",
+                           'oltre il limite di memoria del turno'),
+                 'unknown': ('non è accertato', 'oltre il limite di memoria del turno')}
+        for limit, (said, unsaid) in cases.items():
+            with self.subTest(limit=limit):
+                path = self.state.joinpath(testcost.FILE)
+                if path.exists():
+                    path.unlink()
+                d = self.make([dict(QUIET, oom_kills=2, unit_oom=True, unit_oom_limit=limit)])
+                d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+                body = self.alerts()[-1]
+                self.assertIn(said, body)
+                self.assertNotIn(unsaid, body)
+                self.assertNotIn('devloop-turn-', body)  # no detail of the host
 
     def test_a_pending_oom_alert_of_the_unit_is_rendered_by_the_code_before_it(self):
         """#847, a revert: an alert ``oom`` of the unit still pending in the history, as when
@@ -980,7 +1014,9 @@ class DispatcherAlertTests(unittest.TestCase):
         d = self.make(None, ws=ws, led=True)
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         (record,) = self.gh.records(7, 'verification')
-        self.assertEqual(record['measures'], {k: measured[k] for k in ledger.MEASURES})
+        # The wait for the CPU joins the measures of the command (#1200): none here.
+        self.assertEqual(record['measures'], {k: dict(measured, wait_ms=0, wait_expired=0)[k]
+                                              for k in ledger.MEASURES})
         body = self.gh.thread[7][-1]['body']
         self.assertIn('42.5', body)
         self.assertIn('Load per CPU prima', body)
