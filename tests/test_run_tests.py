@@ -11,6 +11,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from helpers.processes import PR_SET_CHILD_SUBREAPER
+
 SCRIPT = Path(__file__).resolve().parent.parent / 'scripts' / 'run-tests.py'
 
 # Before 3.12 the discover of `python3 -m unittest` keeps the top-level directory of a discover
@@ -381,6 +383,109 @@ def two_classes(name, fail=False):
                 record('{name}.B')
                 {outcome}
     ''')
+
+
+# Start the command of argv[1:] as a child subreaper: it adopts the orphans of its descendants,
+# as scripts/run-tests.py does when it is the PID 1 of the turn unit (#1213).
+SUBREAPER = '\n'.join([
+    'import ctypes, os, sys',
+    f'assert ctypes.CDLL(None, use_errno=True).prctl({PR_SET_CHILD_SUBREAPER}, 1, 0, 0, 0) == 0',
+    'os.execv(sys.executable, [sys.executable] + sys.argv[1:])',
+])
+# Tests that leave orphans to the runner, their parent: ended ones, and one still running after
+# a cancellation. ``processes`` is tests/helpers/processes.py, copied into the project.
+ORPHANS = '''
+    import os, subprocess, threading, time, unittest
+    from devloop.workspace import Cancelled, run_in_group
+    from processes import running, wait_gone
+
+    COUNT = 20
+
+    def stat(pid):
+        """(state, parent) of pid, None when it has no entry."""
+        try:
+            with open(f'/proc/{pid}/stat') as fh:
+                fields = fh.read().rpartition(')')[2].split()
+            return fields[0], int(fields[1])
+        except (OSError, IndexError, ValueError):
+            return None
+
+    class T(unittest.TestCase):
+        def adopted(self, pids, runner, seconds):
+            """The pids still listed as children of the runner after ``seconds``, at most."""
+            deadline = time.monotonic() + seconds
+            while True:
+                left = [(p, s) for p in pids if (s := stat(p)) and s[1] == runner]
+                if not left or time.monotonic() >= deadline:
+                    return left
+                time.sleep(0.1)
+
+        def test_ended_orphans_are_reaped_while_the_suite_runs(self):
+            runner = os.getppid()
+            read, write = os.pipe()
+            pids = [int(subprocess.run(['sh', '-c', f'cat <&{read} >/dev/null & echo $!'],
+                                       pass_fds=(read,), stdout=subprocess.PIPE, text=True,
+                                       check=True).stdout)
+                    for _ in range(COUNT)]
+            os.close(read)
+            # Alive, each is an orphan of the runner: its shell has ended and been reaped.
+            self.assertEqual([stat(p)[1] for p in pids], [runner] * COUNT)
+            self.assertTrue(all(running(p) for p in pids))
+            os.close(write)  # they end
+            self.assertEqual(self.adopted(pids, runner, 10), [], 'zombies left to the runner')
+
+        def test_an_orphan_still_running_after_a_cancellation_stays_an_error(self):
+            runner = os.getppid()
+            out = os.path.join(os.path.dirname(__file__), 'pid')
+            event = threading.Event()
+            threading.Timer(0.5, event.set).start()
+            with self.assertRaises(Cancelled):
+                run_in_group(['sh', '-c', f'setsid sleep 60 >/dev/null 2>&1 & echo $! > {out}; '
+                                          'exec sleep 60'], timeout=60, cancel=event)
+            with open(out) as fh:
+                pid = int(fh.read())
+            time.sleep(2)  # the reaper passes: a process still running is left alone
+            self.assertTrue(running(pid))
+            self.assertEqual(stat(pid)[1], runner)
+            with self.assertRaisesRegex(self.failureException, f'process {pid} outlived'):
+                wait_gone(self, pid, seconds=1)
+            # The failure killed it: ended, the runner reaps it.
+            self.assertEqual(self.adopted([pid], runner, 10), [])
+'''
+# A worker that writes all its results and then exits with 7: the runner must still see the 7.
+EXIT_STATUS = '''
+    import atexit, os, unittest
+
+    class T(unittest.TestCase):
+        def test_ok(self):
+            atexit.register(os._exit, 7)
+'''
+
+
+class RunTestsReaperTests(ProjectMixin, unittest.TestCase):
+    """#1213: as the PID 1 of the turn unit, the runner adopts the orphans of the tests, and
+    reaps those that have ended while the suite runs, never its workers."""
+
+    def test_the_runner_reaps_the_orphans_it_adopts_and_keeps_the_status_of_its_workers(self):
+        root = self.project({'tests/test_orphans.py': ORPHANS,
+                             'tests/test_status.py': EXIT_STATUS})
+        shutil.copy(Path(__file__).resolve().parent / 'helpers' / 'processes.py',
+                    root / 'tests' / 'processes.py')
+        env = dict(os.environ, PYTHONPATH=str(SCRIPT.parent.parent))
+        done = subprocess.run([sys.executable, '-c', SUBREAPER, 'scripts/run-tests.py', '-j', '2'],
+                              cwd=root, capture_output=True, text=True, timeout=120, env=env)
+        self.assertNotIn('FAILED MODULE', done.stdout)
+        self.assertIn('ok   test_orphans (2 tests', done.stdout)
+        self.assertIn('ok   test_status (1 tests', done.stdout)
+        # The worker of test_status wrote its results, then exited with 7: still a problem.
+        self.assertRegex(done.stdout, r'worker \d exited with 7 before finishing -')
+        self.assertIn('FAILED (modules=0, worker problems=1)', done.stdout)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        # The 20 orphans that ended and the one killed after the cancellation, at least.
+        reaped = re.search(r'^Reaped (\d+) processes adopted by the runner', done.stdout, re.M)
+        self.assertIsNotNone(reaped, done.stdout)
+        self.assertGreaterEqual(int(reaped.group(1)), 21, done.stdout)
+        self.assertLess(done.stdout.index('\nReaped'), done.stdout.index('\nSlowest:'))
 
 
 class RunTestsDistributionTests(ProjectMixin, unittest.TestCase):

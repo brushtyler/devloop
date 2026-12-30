@@ -72,9 +72,22 @@ A test that checks that a timeout, an abort or a cancellation stopped a process,
 process group, uses `wait_gone` and `wait_group_gone` of `tests/helpers/processes.py`, not
 `os.kill(pid, 0)`. Signal 0 still finds a zombie, a process that has ended but is not reaped
 yet. In the turn unit of the local tests, the PID 1 of the namespace is `scripts/run-tests.py`,
-and it does not reap the orphans, so the zombie stays until the runner ends (#1186). The helpers
-count a zombie as ended, and fail on a process that is still running.
-`tests/test_test_processes.py` reproduces that PID 1 with a child subreaper, without a unit.
+which adopts the orphans of the tests and reaps the ended ones only once a second, so the zombie
+can stay for that time (#1186). The helpers count a zombie as ended, and fail on a process that
+is still running. `tests/test_test_processes.py` reproduces that PID 1 with a child subreaper,
+without a unit.
+
+The runner reaps those orphans while the suite runs (#1213): without it, a long suite in the
+turn unit kept every ended orphan as a zombie until its end, more than a thousand in a sync.
+Once a second it looks at its first ended child without reaping it (`waitid` with `WNOWAIT`)
+and reaps it only when it is not one of its workers, whose exit status stays with the thread that
+waits for it; a worker is started and recorded under the same lock, so one that ends at once is
+never taken for an orphan. A process still running is left alone, and a check of
+`tests/helpers/processes.py` still fails on it. The summary gives the count apart from the tests,
+before the `Slowest:` line (`Reaped N processes adopted by the runner, not its workers`), and
+their CPU time joins the time of the reaped children of the runner (`cutime` and `cstime` of its
+`/proc/<pid>/stat`), as for any reaped child. `tests/test_run_tests.py` runs the runner as a child subreaper on tests
+that leave ended orphans, and one still running after a cancellation.
 
 ### The tests of `ops/`
 
