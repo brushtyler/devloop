@@ -1,4 +1,11 @@
-"""The checkpoints of the paginated REST reads of the GitHub API (#1161, part 2a of #1159).
+"""The checkpoints of the paginated reads of the GitHub API: REST (#1161, part 2a of #1159) and
+GraphQL (#1218, part 2b).
+
+For a GraphQL read (``github.GitHub._graphql_pages``) the output of a page is the JSON of its
+answer, the address of the next page the variables of its pagination as JSON (``$after`` or
+``$before``, with the ``$first`` of a list), and the query the arguments of the `gh api graphql`
+of the first page with what else tells the read from another (the most nodes of a list); the
+rest is as for REST, below.
 
 A client with the wait on the limit of the GitHub API (``apilimit``) reads a paginated REST
 endpoint (a `gh api --paginate`) one page at a time, following the ``Link: <…>; rel="next"`` of
