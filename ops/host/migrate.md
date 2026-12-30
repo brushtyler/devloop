@@ -6538,6 +6538,74 @@ servizio, con l'autorizzazione dell'operatore per la fermata:
 `agy_reader` dalla tabella `[quota]`, in una manutenzione: devloop torna a non usare le letture
 di agy.
 
+## Il candidato collaudato prima della riammissione (#1211)
+
+Con #1211 il runbook del supervisore ha la sezione *Before a readmission with a tested candidate
+(#1211)*: prima di riammettere un lavoro dopo il collaudo di un candidato locale, il supervisore
+verifica che decisione, commit o albero esatto e perimetro di adattamento siano nel contesto
+fidato che il dispatcher ammette al primo turno; con un candidato superato o che richiede
+modifiche fuori perimetro la decisione si aggiorna e il collaudo si ripete prima della
+riammissione; dopo il primo turno confronta il candidato pubblicato. La regola è solo del
+runbook: il codice di devloop, le identità, i permessi, i percorsi protetti, la review e la CI non
+cambiano.
+
+La sessione rilegge la copia stabile del runbook, `SUPERVISOR_OPS_DIR/roles/supervisor.md` ([Le
+istruzioni persistenti dei ruoli (#949)](#le-istruzioni-persistenti-dei-ruoli-949)), che il pin
+non aggiorna: serve `setup-supervisor.sh` dal checkout nuovo, che la riscrive. Nessuna chiave
+nuova dell'overlay né del file del progetto, nessun parametro, sudoers, ACL, unità o copia di root
+nuovi. Senza il passo la copia resta quella di prima, e la sessione non conosce la regola.
+devloop mergia la PR di #1211 come le altre, ma non fa il pin automatico di quel commit
+né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1211), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il candidato collaudato
+   prima della riammissione (#1211)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: l'azione nuova è la riscrittura di
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`; le righe `systemctl enable --now` del watchdog e
+   della sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non spiega vuol dire
+   che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica della copia installata**: uguale a quella del checkout, con la sezione nuova una
+   volta, e nessun `ERRORE` di `check-host.sh`:
+
+   ```bash
+   cmp <checkout>/docs/devloop/roles/supervisor.md <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   grep -c '^## Before a readmission with a tested candidate (#1211)$' <SUPERVISOR_OPS_DIR>/roles/supervisor.md
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   ```
+
+   `cmp` deve uscire con 0 e il `grep -c` dare `1`;
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`).
+
+Nessuna prova nella sessione del supervisore: una riammissione con un candidato collaudato non si
+provoca a comando. La sessione legge la regola nuova quando rilegge la copia stabile (dopo una
+compattazione, o al suo prossimo avvio); la prima occorrenza reale fa da verifica, e il
+supervisore la annota nel diario. L'agent dell'host non riavvia la sessione del ruolo e non scrive
+nella sessione.
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette la copia di prima, e il pin della versione di prima.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
