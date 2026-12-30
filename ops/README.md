@@ -379,6 +379,9 @@ che non si scrive senza rischio (un link, un JSON non valido, un blocco a metà)
 script dice. La copia del runbook si aggiorna rieseguendo il setup del ruolo, come le altre copie
 di root ([host/migrate.md](host/migrate.md#le-istruzioni-persistenti-dei-ruoli-949)). Cosa fa il
 ruolo dopo una compattazione lo dice il suo runbook, nella sezione *After a compaction*.
+Le restrizioni dei permessi dopo una compattazione si provano senza toccare la sessione del
+ruolo, in una sessione di prova separata con file sintetici, una casella e un battito di prova,
+preparata da `host/compact-trial.sh` ([host/migrate.md](host/migrate.md#il-collaudo-isolato-dei-ruoli-dopo-la-compattazione-1197)).
 
 ### Il cambio
 

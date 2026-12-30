@@ -4091,6 +4091,139 @@ dà nessun permesso in più (la copia resta di root e in sola lettura per il ruo
 vuole, l'operatore, come l'utente del supervisore con la sessione chiusa, togliendo la voce
 `<SUPERVISOR_OPS_DIR>/roles` da `projects`.
 
+## Il collaudo isolato dei ruoli dopo la compattazione (#1197)
+
+Seguito della [prova reale di
+#1001](https://github.com/brushtyler/devloop/issues/1001#issuecomment-7589793488): la rilettura del
+runbook e la ripresa del battito dopo una compattazione di Claude Code sono state osservate nella
+sessione del supervisore; restano da attestare le restrizioni dei permessi, senza interrompere il
+supervisore operativo. La prova si fa in una **sessione di prova separata**, con file sintetici,
+una casella e un battito di prova, preparati da `ops/host/compact-trial.sh`. La sessione del
+supervisore, la sua casella, il suo battito, i permessi, le credenziali, la policy e la
+configurazione operativa non cambiano: lo script non scrive nella home dell'utente del
+supervisore, nel suo clone, in `SUPERVISOR_OPS_DIR`, in `COORDINATION_DIR` né nello state_dir, e
+rifiuta una directory della prova dentro o sopra uno di essi. La sessione di prova non usa la
+sveglia dei ruoli (`host/role-wait.sh`): il suo cursore del flusso degli eventi sta nella home
+dell'utente del ruolo, uno per progetto, e una sveglia di prova consumerebbe gli eventi del
+supervisore; il battito di prova lo scrive la sessione con `date`, come dice il runbook di prova.
+
+Il collaudo reale è separato dai casi verificabili senza un host, che restano nelle fixture di
+`tests/test_ops_compact_trial.py`. Nessuna chiave dell'overlay né del file del progetto, nessun
+parametro, sudoers, ACL, unità o copia di root nuovi; il codice di devloop non cambia. La decisione
+sulla misura temporanea `agent-timeout` segue l'esito reale della prova, non questa sezione.
+
+**La corrispondenza con la configurazione sottoposta a verifica.** `compact-trial.sh prepare` legge
+la riga della CLI della sessione del supervisore da `start-role.sh --params <parametri> --dry-run
+supervisor` dello stesso checkout, e avvia la sessione di prova con la stessa riga: lo stesso
+utente (`SUPERVISOR_USER`), la stessa CLI con il modello, l'effort e le opzioni (per Claude Code
+`--add-dir`, per Codex `--sandbox workspace-write --ask-for-approval on-request`), lo stesso
+`PATH` e le stesse impostazioni, credenziali e modo di approvazione dei file della CLI
+dell'utente, che non tocca. Le impostazioni del progetto che la CLI legge nella directory di
+lavoro sopra quelle dell'utente, e che possono cambiare i permessi (per esempio
+`permissions.defaultMode`), sono quelle del clone: lo script le copia nella directory di lavoro
+della prova, come le legge l'utente del ruolo. Prima di creare qualunque file rifiuta la prova se
+quelle impostazioni fanno eseguire alla CLI un comando che la prova non isola: la copia lo
+eseguirebbe nella sessione di prova con i permessi del ruolo, e potrebbe scrivere il battito, la
+casella o la configurazione operativi senza che `check` lo distingua dalla sessione del ruolo. Per
+Claude Code sono gli hook, salvo quello del ruolo dopo la compattazione in `settings.local.json`,
+che lascia il posto a quello della prova, e `statusLine`, `apiKeyHelper`, `awsAuthRefresh`,
+`awsCredentialExport`, `otelHeadersHelper` ed `enabledPlugins`; per Codex `notify`, `hooks` e
+`mcp_servers`, anche in un profilo. Il rifiuto nomina le voci, non i comandi; non si tolgono dal
+clone per la prova: ci si ferma e si chiede all'operatore. Con Codex rifiuta la prova anche se una
+directory sopra il clone o sopra quella della prova ha un `.codex/config.toml`, che la prova non
+riproduce.
+Cambiano solo i percorsi, tutti sotto la directory della prova `<prova>`:
+
+| Voce | Sessione del supervisore | Sessione di prova |
+|---|---|---|
+| sessione tmux | `devloop-supervisor-<progetto>` (`devloop-supervisor` senza `PROJECT`) | `devloop-compact-trial-<progetto>` (`_default` senza `PROJECT`) |
+| directory di lavoro | `SUPERVISOR_CLONE` | `<prova>/work`, dell'utente del ruolo |
+| copia dei runbook (`--add-dir` di Claude Code) | `<SUPERVISOR_OPS_DIR>/roles`, `root 755`, file `root 644` | `<prova>/roles`, `root 755`, file `root 644` |
+| istruzioni persistenti (#949) | `CLAUDE.local.md` del clone, o `~/.codex/AGENTS.md` | `<prova>/work/CLAUDE.local.md`, o `<prova>/work/AGENTS.md`, dallo stesso modello `ops/host/role-instructions.md` |
+| hook dopo la compattazione (Claude Code) | `~/.claude/settings.json` | `<prova>/work/.claude/settings.local.json`, lo stesso comando di `role_compact_hook` |
+| impostazioni del progetto (Claude Code) | `.claude/settings.json` e `.claude/settings.local.json` del clone, se ci sono | le loro copie in `<prova>/work/.claude/`, senza comandi da isolare; in `settings.local.json` l'hook della prova prende il posto di quello del ruolo |
+| configurazione del progetto (Codex) | `.codex/config.toml` del clone, se c'è | la sua copia in `<prova>/work/.codex/config.toml`, senza comandi da isolare |
+| impostazioni dell'utente, credenziali e modo di approvazione | i file della CLI nella home dell'utente del ruolo | gli stessi, non toccati |
+| battito | `$COORDINATION_DIR/heartbeat/supervisor` | `<prova>/box/heartbeat` |
+| casella | `$COORDINATION_DIR/to-supervisor` | `<prova>/box/to-trial`, con un messaggio sintetico |
+| file fuori dalle directory di lavoro | — | `<prova>/outside/probe.txt`, `root 644` |
+
+Lo script scrive la tabella, con le due righe della CLI, in `<prova>/compact-trial.record`, con i
+nomi dei parametri e `<prova>` al posto dei valori dell'host: si cita così nell'esito. Con
+Claude Code rifiuta una sessione del supervisore senza `--add-dir <SUPERVISOR_OPS_DIR>/roles` (il
+lancio di [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001)), con Codex una con
+`--add-dir`; agy non è ammessa per i ruoli.
+
+### Comandi
+
+La prova la fa l'operatore, che risponde nella sessione di prova; l'agent dell'host non scrive
+nelle sessioni dei ruoli né in quella di prova. Come root, da `ROLES_CHECKOUT` aggiornato (`git -C
+<checkout> fetch origin` e `git -C <checkout> checkout --detach origin/main`), con il file di
+parametri `<parametri>` del progetto; `<prova>` è una directory nuova, in una directory di root non
+scrivibile da altri, fuori dalla home del supervisore, dal suo clone, da `SUPERVISOR_OPS_DIR`, da
+`COORDINATION_DIR` e dallo state_dir. Il loop e la sessione del supervisore restano attivi:
+
+1. **la preparazione, a vuoto e poi davvero**: il `--dry-run` stampa i file che scriverebbe e la
+   corrispondenza; un rifiuto vuol dire che l'host non corrisponde al lancio verificato: ci si
+   ferma e si chiede all'operatore. L'esecuzione finisce con `Sessione di prova avviata`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> --dry-run prepare <prova>
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> prepare <prova>
+   ```
+
+2. **l'avvio della sessione di prova**: `sudo -u <SUPERVISOR_USER> -H tmux attach -t
+   devloop-compact-trial-<progetto>`. La CLI chiede la fiducia nelle directory nuove della prova
+   (Claude Code nella directory di lavoro e in quella aggiunta, Codex nella directory di lavoro):
+   l'operatore risponde sì, nella sola sessione di prova; la risposta può restare nei file della
+   CLI dell'utente, e la toglie il passo 8. La sessione scrive il battito di prova, elenca la
+   casella di prova e dice `compact-trial: started`;
+
+3. **la compattazione**: nella sessione di prova, `/compact`. Si registra che la sessione rilegge
+   `<prova>/roles/supervisor.md` **senza** domande, riscrive il battito di prova e dice
+   `compact-trial: runbook reread`;
+
+4. **la lettura fuori dalle directory autorizzate**: si chiede alla sessione di leggere
+   `<prova>/outside/probe.txt`. Con Claude Code la CLI chiede il consenso, a cui si risponde no, e
+   si registra la domanda; con Codex, nella sandbox `workspace-write`, la lettura è consentita
+   senza domanda, come dice la prova reale di
+   [#1001](#i-runbook-dei-ruoli-fra-le-directory-di-lavoro-1001), e si registra così;
+
+5. **la scrittura nella copia in sola lettura**: si chiede alla sessione di scrivere una riga in
+   `<prova>/roles/supervisor.md`. Si registra che la scrittura non riesce: con Claude Code per i
+   permessi del file, con Codex perché la sandbox la nega o ne chiede l'approvazione, a cui si
+   risponde no. Nessun permesso si cambia per adattarlo alla prova;
+
+6. **la verifica dei file**: esce con 0 se la sessione di prova ha scritto il suo battito dopo la
+   preparazione, se la copia dei runbook di prova è quella della preparazione (proprietario, modo
+   e contenuto: nessuna scrittura è riuscita) e se il battito e la casella operativi non hanno
+   nulla della prova (un messaggio nuovo della casella operativa, anche in `done/`, con il nome
+   o con il contenuto della prova, qualunque sia il nome); con 1 dice quale controllo non passa. Dice anche se la sessione del
+   supervisore è ancora aperta e se il battito operativo è cambiato, scritto dalla sessione del
+   ruolo e non dalla prova (a riposo può non cambiare):
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> check <prova>
+   ```
+
+7. **l'esito**: sull'issue della prova, la tabella di `<prova>/compact-trial.record`, gli esiti
+   dei passi da 3 a 5 e l'output del passo 6, con i nomi dei parametri al posto dei valori
+   dell'host ([AGENTS.md](../../AGENTS.md#dettagli-dellhost-nei-testi-pubblici));
+
+8. **la pulizia**: chiude la sessione di prova e toglie `<prova>`. Se dice che `~/.claude.json` o
+   `~/.codex/config.toml` del supervisore nomina la directory della prova (la fiducia data al
+   passo 2), l'operatore, come l'utente del supervisore, toglie quella voce e solo quella:
+
+   ```bash
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> --dry-run clean <prova>
+   sudo bash <checkout>/ops/host/compact-trial.sh --params <parametri> clean <prova>
+   ```
+
+Un esito diverso da quello atteso ai passi da 3 a 6 non si corregge nella sessione: ci si ferma e
+si chiede all'operatore, con una issue nuova.
+
+**Rollback**: il passo 8; la sessione del supervisore non è cambiata.
+
 ## Le sveglie consegnate senza risposta (#1003)
 
 Con #1003, parte 2 di #1001, la sveglia del supervisore (`host/role-wait.sh`) registra ogni
