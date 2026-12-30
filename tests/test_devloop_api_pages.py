@@ -223,6 +223,22 @@ class ResumeTests(PagesCase):
         self.assertFalse(orphan.exists())
         self.assertEqual(self.files(), [])
 
+    def test_a_stale_checkpoint_that_cannot_be_removed_is_logged_and_the_others_go(self):
+        self.pager.fail[2] = (1, SECONDARY)
+        with self.assertRaises(GitHubRateLimited):
+            self.client(self.pager, key='other-app').pr_comments(7)
+        [orphan] = self.files()
+        # A directory with the name of a checkpoint: unreadable, and unlink refuses it.
+        stuck = self.tmp / apipages.DIR / '0.json'
+        stuck.mkdir()
+        self.wall.t += apipages.MAX_AGE + 1
+        self.assertEqual([c['id'] for c in self.client(self.pager).pr_comments(7)],
+                         [1, 2, 3, 4])
+        self.assertFalse(orphan.exists())
+        self.assertTrue(stuck.exists())
+        self.assertTrue(any('the checkpoint of the paginated read could not be recorded' in line
+                            for line in self.logged))
+
     def test_a_checkpoint_that_cannot_be_written_is_logged_and_the_read_goes_on(self):
         (self.tmp / apipages.DIR).write_text('a file where the directory should be')
         gh = self.client(self.pager)

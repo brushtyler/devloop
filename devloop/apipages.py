@@ -70,13 +70,15 @@ class Pages:
 
     def prune(self):
         """Remove the checkpoints older than ``MAX_AGE`` and those that cannot be read, of any
-        identity of the project."""
+        identity of the project. A file that cannot be removed does not stop the others: the
+        first such error is raised once every file has been tried, for the caller to log."""
         folder = Checkpoint(self, '', ()).path.parent
         try:
             files = sorted(folder.glob('*.json'))
         except OSError:
             return
         now = self.now()
+        failure = None
         for path in files:
             try:
                 raw = json.loads(path.read_text(encoding='utf-8'))
@@ -86,8 +88,10 @@ class Pages:
             if updated is None or now - updated > MAX_AGE:
                 try:
                     path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    failure = failure or exc
+        if failure is not None:
+            raise failure
 
 
 class Checkpoint(LockedState):
