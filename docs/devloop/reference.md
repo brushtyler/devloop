@@ -4040,7 +4040,44 @@ delivered, a line lost rather than repeated) and of the [stream of the
 events](#the-stream-of-the-events) keep their own guarantees, and a checkpoint never moves the
 cursor of `devloop watch` nor stands for it ([guide](guide.md#waking-the-supervising-agent)).
 A read that the next tick or round asks with another query (another `since`) is another logical
-read, from its first page (#1219).
+read, from its first page.
+
+**In the rounds of `devloop watch` and in the ticks (#1219).** A round or a tick stopped in the
+middle of a paginated read asks the same reads again at the next attempt, so the stopped one
+resumes from its checkpoint:
+
+- **The rounds of `devloop watch`** and of the reader of `devloop run` read the comments since
+  the `since` of their state, which only a complete round moves: the next round, of the same
+  process or of a new one with the same state file, asks the same read. A baseline (the first
+  round, without a state) stopped so keeps its `since` for the next attempt, of the same
+  process or of a new one with the same state file, while younger than the two hours of a
+  checkpoint: in `<state file>.baseline`, next to the state file, written before its reads and
+  removed once the baseline is saved. A round confirms only complete: the lines of a round stopped are reported by the
+  first complete round after it, each once, and none before it.
+- **The ticks of the dispatcher** read the conversation of each PR and issue with the same
+  query each time, and the updates since the previous complete read (the choices of the agents,
+  the reminders of the escalations) with a `since` that only that read moves: a tick stopped
+  decides nothing on the read stopped, and the next one, or the first after a restart with the same
+  `state_dir`, starts from the page that was missing. For the updates of the choices the
+  `since` of the read is kept in `<state_dir>/agent-choice-resume.json`, with the time of the
+  tick that started it, written before its first page and removed once the read completes, so
+  that a process that ends in the middle of the pages, for a limit or for any other reason (a
+  stop, a crash), leaves it too: the first tick of a new process asks it besides the
+  reads at the start of the process (those of every open issue, as before), for at most the two
+  hours of a checkpoint. The commands of a thread are applied in
+  its order, as without an interruption: a `/devloop hold` read before the limit is applied
+  once after it, with the id of its comment in the record, unless a later command of the same
+  thread (a `/devloop release`) comes after it.
+- **The labels before the merge** are still read again just before the merge call, with a read
+  that has no pages and no checkpoint (#519, [guide](guide.md#holding-a-merge)): the pages of
+  a resumed read never stand for it.
+
+To tell a resumed read in `run.log` (stderr for `devloop watch`): the line `resumed from page
+<N>` of the read, after the line of the limit that stopped it (`refused by the <kind> limit of
+the GitHub API`) and, for `devloop watch`, `round stopped by the <kind> limit`. A checkpoint
+left by a read no tick or round asks again (a read stopped more than two hours before the next
+attempt, a baseline started again with another state file) is never resumed, and goes as a stale one,
+after two hours.
 
 ### Clone and fetch of the managed repository
 

@@ -4399,7 +4399,12 @@ the limit (an operator's command included) is reported by the first round after 
 of a permission (`permission`, a 403 that names no limit) is a failed round as before. A round
 stopped in the middle of the pages of a paginated read keeps them in a
 [checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (#1161, REST; #1218, GraphQL):
-the next round, with the same cursor, reads only the pages that were missing.
+the next round, with the same cursor, reads only the pages that were missing, also when it is
+the round of a new process of `devloop watch` (#1219). A baseline stopped so keeps the time of its
+comments for the next attempt, of the same process or of a new one (in `<state file>.baseline`,
+next to the state file, until the baseline completes), so it resumes too. The checkpoint is about
+the read: the cursor, and so what stdout and `--exec` deliver, moves only with a complete round,
+as before, and each line of the round stopped comes once, with the first complete round.
 
 The watcher reads with the same identity as the ticks' reads (#197): the dispatcher's app,
 when `[apps]` configures one, with its installation token in `GH_TOKEN`, so it works without
@@ -4485,7 +4490,14 @@ from another failure in `run.log`: a line `refused by the <kind> limit of the Gi
 call of <identity> until the end of the wait, opened: …` opens the episode, once, with its end
 and whether GitHub declared it; `extended` when the first call after the wait was refused again;
 `lengthened` when a call sent before the wait was refused with a later end declared by GitHub;
-`calls resumed after …` ends it. A refusal of a permission is a failed tick as before.
+`calls resumed after …` ends it. A refusal of a permission is a failed tick as before. A tick
+stopped in the middle of a paginated read (the conversation of a PR, say) decides nothing on it;
+the next tick, or the first after a restart, asks the same read (for the updates of the choices
+of the agents, the `since` kept in `state_dir/agent-choice-resume.json` from before the first
+page until the read completes, also when the process ends in the middle of it), which resumes from its
+[checkpoint](reference.md#the-checkpoints-of-the-paginated-reads) (`resumed from page <N>` in
+the log, #1219), and applies the commands of the thread in their order, a `/devloop hold` read
+before the limit included, each once.
 
 **Lock.** The loop holds the dispatcher lock (`state_dir/dispatcher.lock`) for as long as it
 runs, waits included: a manual `devloop tick` (or `cleanup`) exits with `another dispatcher is
