@@ -1662,6 +1662,7 @@ display-message)
     esac
     exit 2 ;;
 capture-pane)
+    echo x >> "$OPS_TEST_CALLS.captures"
     cat "$OPS_TEST_CALLS.pane" 2>/dev/null || true
     exit 0 ;;
 new-session)
@@ -1859,6 +1860,34 @@ case "$OPS_TEST_SCENARIO" in
         printf '%s wait\\n' "$now" > "$waitf"
         sleep 15
         ;;
+    stdout_foreign_start)
+        # A leftover helper of a previous start: fresh beat and stdout wait of the session, but an
+        # explicit start identifier that is not this start's.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf '› \\n? for shortcuts\\n' > "$pane"
+        write_beat "$now" previous-start-999
+        printf '%s wait\\n' "$now" > "$waitf"
+        sleep 15
+        ;;
+    stdout_during_initial_turn)
+        # A tmux wait with the right start identifier while the initial turn is busy; once
+        # start-role.sh reads the busy pane (its wait for the end of the initial turn), the wait
+        # turns into stdout with a fresh beat of this start.
+        exec 9>>"$lock"
+        flock -n 9 || exit 1
+        printf 'Working (15s • Esc to interrupt)\\n' > "$pane"
+        write_beat "$now"
+        printf '%s tmux\\n' "$now" > "$waitf"
+        for _ in $(seq 1 250); do
+            [ -s "$OPS_TEST_CALLS.captures" ] && break
+            sleep 0.1
+        done
+        sleep 1.1
+        write_beat
+        printf '%s wait\\n' "$(date +%s)" > "$waitf"
+        sleep 15
+        ;;
     stdout_then_rearm)
         # The accidental stdout wait, then the re-arm that start-role.sh prints at once in its log
         # (OPS_TEST_STDERR): the simulator reads it there, ends the stdout wait and runs it, then
@@ -1938,7 +1967,7 @@ esac
         the simulator waits after finding the probe. The stderr of start-role.sh, its local log,
         goes to a file the simulator can read while it runs (OPS_TEST_STDERR, #1170)."""
         self._cleanup_children()
-        for suffix in ('sessions', 'pane', 'probe-handled', 'devloop-supervisor.env'):
+        for suffix in ('sessions', 'pane', 'probe-handled', 'captures', 'devloop-supervisor.env'):
             Path(f'{self.calls}.{suffix}').unlink(missing_ok=True)
         for name in ('probe-early', 'rearm-seen'):
             (self.clone / name).unlink(missing_ok=True)
@@ -2018,6 +2047,34 @@ esac
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
         self.assertIn('Attesa armata male: attesa in modalità stdout invece che tmux', done.stderr)
+
+    def test_start_role_stdout_wait_of_previous_start_is_not_misarmed(self):
+        """#1170: a fresh beat and stdout wait of the session, but with the explicit start
+        identifier of a previous start, is a leftover helper: no misarmed wait nor re-arm of the
+        new session, and the verdict of the unattributable beat stays."""
+        done = self.run_start('stdout_foreign_start', '--startup-timeout', '2', '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        self.assertIn('rilevato solo un battito senza identificativo della nuova sessione o di un '
+                      'avvio precedente', done.stderr)
+        self.assertNotIn('armata male', done.stdout + done.stderr)
+        self.assertNotIn('Riarmo:', done.stdout + done.stderr)
+
+    def test_start_role_reports_stdout_wait_during_initial_turn(self):
+        """#1170: a wait that turns into stdout while --verify-delivery waits for the end of the
+        initial turn is reported at once, before the verdict at the limit."""
+        done = self.run_start('stdout_during_initial_turn', '--startup-timeout', '5',
+                              '--verify-delivery')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Sessione avviata', done.stdout + done.stderr)
+        warning = ('ATTENZIONE: il supervisor ha scritto un battito nuovo della sessione '
+                   'devloop-supervisor')
+        self.assertEqual(done.stderr.count(warning), 1, done.stderr)
+        headline = done.stderr.index('start-role.sh: sessione devloop-supervisor aperta e attesa '
+                                     'viva, ma il turno iniziale è ancora occupato')
+        self.assertLess(done.stderr.index(warning), headline)
+        self.assertIn('attesa in modalità stdout invece che tmux', done.stderr[:headline])
+        self.assertNotIn("identificativo dell'avvio mancante", done.stderr)
 
     def test_start_role_accidental_stdout_wait_then_rearm_completes_verification(self):
         """#1170: the simulated Codex session arms a stdout wait by accident, then runs the re-arm

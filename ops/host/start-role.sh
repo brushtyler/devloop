@@ -745,6 +745,9 @@ wait_misarmed() {
     line=$(ops_beat_session "$ROLE") || return 1
     read -r m_at m_sess m_start <<<"$line"
     [ "$m_at" -ge "$STARTED" ] && [ "$m_sess" = "$SESSION" ] || return 1
+    # L'identificativo esplicito di un altro avvio è di un helper residuo, non della sessione
+    # nuova: resta la diagnosi del battito non attribuibile.
+    [ "$m_start" = "$START_ID" ] || [ "$m_start" = - ] || return 1
     [ "$m_start" != - ] || why="identificativo dell'avvio mancante ('-')"
     if [ "$CLI" = codex ]; then
         id=$(signal_id "$BEAT_FILE.wait")
@@ -911,6 +914,7 @@ verify_post_turn_delivery() {
         if d_fail=$(ops_delivery_failed "$ROLE") && [ "${d_fail%% *}" -ge "$STARTED" ]; then
             startup_failed "sessione $SESSION aperta e attesa avviata, ma la consegna della sveglia non è riuscita (${d_fail#* })."
         fi
+        report_misarmed
         if ! busy=$(ops_pane_busy_reason "$SESSION" "${AS_ROLE[@]}"); then
             if ops_lock_held "$BEAT_FILE.lock" || ops_lock_held "$REST_FILE.lock"; then
                 break
