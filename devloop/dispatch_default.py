@@ -32,6 +32,7 @@ from .choice import IMPLEMENTER, REVIEWERS, runtime_set
 from .github import GitHubError
 from .journal import JournalError
 from .markdown import carries_record, render_agent_default
+from .tickreads import reads_fresh
 
 
 def _is_id(value):
@@ -105,11 +106,13 @@ class DefaultMixin:
         found = [e for e in events if e.get('comment') == comment and e.get('change') in changes]
         return found[-1] if found else None
 
+    @reads_fresh
     def _agent_defaults(self):
         """Apply the rule of lapse to the runtime defaults, then answer the ``/devloop agent``
         commands of ``[report] issue`` not answered yet (see the module). A read that fails
         leaves the commands to the next tick, and so does a lapse whose comment cannot be
-        published yet."""
+        published yet. The thread is read again here, never from the reads of the tick
+        (``tickreads.reads_fresh``)."""
         cfg, issue = self.cfg, self.cfg.report.issue
         if not issue:
             return

@@ -4079,6 +4079,46 @@ left by a read no tick or round asks again (a read stopped more than two hours b
 attempt, a baseline started again with another state file) is never resumed, and goes as a stale one,
 after two hours.
 
+### The reads reused within a tick
+
+A tick reads GitHub to plan, from the transition of the labels to the snapshot, the choices of
+the agents and the reminders of the operator's waits; within those reads the same list or
+thread was read more than once (the issues with `agent:ready` by the choices and by the
+snapshot, the thread of a PR by the snapshot and by the choice of its reviewers, the labels of
+the repository). Since #1162 (part 3 of #1159, `devloop/tickreads.py`) those reads reuse, within
+one tick, the first read with the same arguments:
+
+- **What is reused.** The open PRs, the numbers of the open issues, the issues with a label, the
+  labels of the repository, and, of an issue or a PR, its comments, its native reviews and its
+  label events. Each later read gets a copy of what the first one gave; a read that failed is
+  not kept.
+- **Invalidation.** Any write of the tick through the dispatcher's client, or the ledger's when
+  it is the same (a comment, an edit, a label, a "blocked by", any call that is not a read of
+  the ports), drops everything kept, before it is sent and again after it, whatever its outcome:
+  the next read asks GitHub. So does a write of an action running in another thread
+  ([continuous mode](guide.md#continuous-mode)) through the same client; a read crossed by one
+  is not kept.
+- **What is always read again.** Every other read (an issue and its history, the state and the
+  head of a PR, the checks, the "blocked by", the events of a label) goes to GitHub each time.
+  The reads end before the tick runs or starts an action: the actions read GitHub themselves,
+  so the reads again before a merge, a promotion or a start, and those of the checks of trust
+  and authorization of the actions (the history of the issue at the start, the reviews and the
+  labels before the merge, #519), never come from the reads of the tick. The actions running in
+  other threads read GitHub themselves while a tick reads.
+- **The commands applied within the tick.** Where the tick checks who wrote a command and
+  applies it, the choice of the implementer and of the reviewers of an issue, that of the
+  reviewers and of the implementer of a PR, and the runtime defaults on `[report] issue`
+  (`tickreads.reads_fresh`), the thread, its comments included, is read from GitHub again: a
+  command deleted or edited after the reads that planned is never applied or recorded from
+  them. That read takes the place of the one kept, for the reads after it.
+- **Scope.** The reads are kept in memory, for the reads of one tick of one project, with the
+  client and the credentials already configured for it: nothing is shared between projects,
+  identities or ticks, nor written to the `state_dir`. `devloop status` reads as before.
+
+The calls saved are counted in the tests on a simulated tick (`tests/test_devloop_tick_reads.py`):
+none of those reads reaches GitHub twice while no write changes it, besides the reads again
+where a command is applied, which reach GitHub as they did without the reuse.
+
 ### Clone and fetch of the managed repository
 
 The managed repository may be private (#716). Every fetch of the dispatcher (the base branch
