@@ -1206,6 +1206,37 @@ The mode and the modules run (`local_tests`: `{mode, modules}`, only `{mode}` wi
 information only, to the markers of implement and fix: they are not part of the policy receipt
 and no approval depends on them.
 
+#### The CPU of the host
+
+The local verifications of the parallel actions of a dispatcher share the CPUs of the host with
+each other and with the other projects (#1200). Every local test command the dispatcher runs
+(the local tests after a writing turn, the full suite before a review, the retry alone of failed
+tests, the modules run on the base commit; not `[prepare] cmd`) first takes its share:
+
+- **The parallel runner** (`python3 scripts/run-tests.py` alone, as `test_cmd` or with module
+  names, in a worktree whose runner has `ACCEPTS_MODULES = True` and a project with
+  `ci_log_format = "run-tests"`) runs with `-j N`: the CPUs the dispatcher may run on (its
+  affinity) less the one-minute load measured right before the start, rounded down, never more
+  than those CPUs nor less than 1. It waits for nothing. The ledger, the history and the
+  [reuse](#reused-verifications) keep the command as given, without `-j`. Without `-j` the runner
+  itself uses the CPUs its own process may run on.
+- **Any other command**, whose processes devloop does not govern (Jest, a serial `unittest`, a
+  runner with options or with a shell operator), runs only when it holds the one slot of the
+  dispatcher: one at a time, in the order of the requests, whatever the load. The release of the
+  slot, at the end of its command or at an error, gives it to the first request waiting.
+
+The load is only a measure, never a condition of the start: under a persistent load the runner
+starts with 1 worker, and the slot passes on at each release. The time limit of the command,
+`test_timeout_seconds`, and its duration start with its process, after the wait. Each wait has
+`test_timeout_seconds` as its own limit: at its end the verification stays **pending**, reason
+capacity, in a line of the log (`local tests still pending after N s, reason capacity`): no
+pass, no fail, no `verification` record nor run of the history, no attempt of
+`implement_test_retries` spent, and the request keeps its place in the queue for the next wait.
+A wait that ends with an error leaves the queue, and the next request goes on. The wait, the
+waits that reached their limit and the workers join the [measures](#cost-of-the-local-tests) of
+the command. The slot is of one dispatcher, a project: no state is shared between the projects of
+a host.
+
 #### Reused verifications
 
 A verification already green is not run again (#863). Before running the local tests of a step
@@ -1347,7 +1378,9 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 |---|---|
 | Duration | Of the run, as before |
 | Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
-| Load | The one-minute load average divided by the CPUs available, before, after and the highest sampled during the run |
+| Load | The one-minute load average divided by the CPUs available, before (right before the start, after any wait for the CPU), after and the highest sampled during the run |
+| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner |
+| Workers | The `-j` given to the parallel runner, none for another command: in the history only, not in the `verification` record |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
 | Signal | Established, of the shell: the shell of the command was terminated by a signal. Established, of another process of the tests: a process of the command's tree, such as a worker of the runner, was terminated by a signal, even when the runner collects it at once and then ends with a plain failure. At each sample the dispatcher opens a pidfd of each process of the tree it finds (at most 256 at a time) and, once the process is gone, reads its exit status through it, which the kernel keeps for whoever holds the pidfd, of the [agent user](#agent-user) too (`PIDFD_INFO_EXIT`, from Linux 6.15). With an older kernel it reads the exit status the kernel shows while the process waits, a zombie, for its parent to collect it: only for a process of the same user as devloop, since the kernel shows another user's as 0. Either way, a process shorter than a sample may not be seen, and after a timeout only the processes seen terminated before it count: the ones still running are killed by the dispatcher itself, and give only the timeout. A hint only: the shell exited with `128 + N`, as it does when one of its commands was terminated by signal `N` |

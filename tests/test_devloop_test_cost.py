@@ -1014,7 +1014,9 @@ class DispatcherAlertTests(unittest.TestCase):
         d = self.make(None, ws=ws, led=True)
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         (record,) = self.gh.records(7, 'verification')
-        self.assertEqual(record['measures'], {k: measured[k] for k in ledger.MEASURES})
+        # The wait for the CPU joins the measures of the command (#1200): none here.
+        self.assertEqual(record['measures'], {k: dict(measured, wait_ms=0, wait_expired=0)[k]
+                                              for k in ledger.MEASURES})
         body = self.gh.thread[7][-1]['body']
         self.assertIn('42.5', body)
         self.assertIn('Load per CPU prima', body)

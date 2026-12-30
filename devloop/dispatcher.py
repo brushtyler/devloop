@@ -280,8 +280,8 @@ from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlock
                       reconcile_command)
 from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
                      parse_branch)
-from .localtests import (environment_print, module_command, parallel_runner, reusable,
-                         select_modules)
+from .localtests import (Slot, environment_print, free_jobs, module_command, parallel_runner,
+                         reusable, runner_command, select_modules)
 from .notify import PART, Notice, tell
 from .markdown import (COMMAND_MALFORMED, UNKNOWN_VERSION, carries_record, devloop_version,
                        dispatcher_header,
@@ -322,6 +322,8 @@ from .supervision import (ACCEPT_DEFAULTS, BUDGET_GRANTABLE, CI_RESUME, DECIDE,
                           ROUND_GRANTABLE, TOOL_FAILURE, UNCERTAIN_TURN, command_line,
                           operator_rounds_text, supervisor_command)
 from .testcost import FULL, PREPARE, RETRY, SELECTION
+from .testcost import cpus as allowed_cpus
+from .testcost import load_per_cpu
 from .testcost import merge as merge_measures
 from .testcost import exceeded as cost_exceeded
 from .testcost import run_record as cost_run
@@ -1526,6 +1528,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # (``_flush_test_cost``).
         self.test_cost = test_cost
         self._test_cost_lock = threading.Lock()
+        # The one local verification at a time of the commands whose processes devloop does
+        # not govern (#1200, ``localtests.Slot``), shared by the threads of parallel actions.
+        self.capacity = Slot()
         # The notices to the operator outside GitHub (#593, ``notify.Notifier``), or None: the
         # ping of each alert on ``[run].alert_issue`` (``_ping_alert``).
         self.notifier = notifier
@@ -4698,19 +4703,64 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         goes to the history and is compared with the thresholds on its own (#761,
         ``_test_cost``); ``measures`` and ``duration_ms`` are those of all of them, for the
         ``verification`` record, and ``warnings`` the sorted kinds of the thresholds any of them
-        exceeded, alerted or not (#863: such a run is never reused)."""
+        exceeded, alerted or not (#863: such a run is never reused). Each command first takes
+        its share of the CPU (#1200, ``_take_capacity``): its wait (``wait_ms``,
+        ``wait_expired``) and its workers (``jobs``) join its measures, apart from its duration,
+        and the ledger and the history keep the command as given, never its ``-j``."""
         parts, duration, warnings = [], 0, set()
         for command in commands:
-            started = time.monotonic()
-            passed, tail = self.ws.run_tests(path, command, self.cfg.test_timeout_seconds)
-            took = int((time.monotonic() - started) * 1000)
+            run, jobs, waited = self._take_capacity(path, command)
+            try:
+                # The time limit of the command, and its duration, start with its process,
+                # after the wait for the CPU (#1200).
+                started = time.monotonic()
+                passed, tail = self.ws.run_tests(path, run, self.cfg.test_timeout_seconds)
+                took = int((time.monotonic() - started) * 1000)
+            finally:
+                if waited is not None:
+                    self.capacity.release()
             measured = self._measures(path)
+            if isinstance(measured, dict):
+                measured = dict(measured, wait_ms=int((waited.seconds if waited else 0) * 1000),
+                                wait_expired=waited.expired if waited else 0, jobs=jobs)
             parts.append(measured)
             duration += took
             warnings.update(self._test_cost(where, category, command, passed, took, measured))
             if not passed:
                 break
         return passed, tail, merge_measures(parts), duration, sorted(warnings)
+
+    def _take_capacity(self, path, command):
+        """``(run, jobs, waited)`` before ``command`` runs in ``path`` (#1200). The parallel
+        runner of a worktree that has it (``parallel_runner``, ``runner_command``) runs as
+        ``run`` with ``jobs`` workers, the CPUs this process may run on less the load measured
+        now (``free_jobs``), and waits for nothing: ``waited`` None. Any other command runs as
+        it is, ``jobs`` None, once it holds the ``Slot``, which the caller releases: ``waited``
+        (``localtests.Waited``). Each wait has ``test_timeout_seconds`` as its limit; at its end
+        the verification stays pending, neither passed nor failed, with no attempt spent nor
+        record, and waits again in its place, the reason, capacity, in the log."""
+        if parallel_runner(path, self.cfg.tests):
+            count = allowed_cpus()
+            load = load_per_cpu()
+            jobs = free_jobs(count, load)
+            run = runner_command(command, jobs)
+            if run is not None:
+                if count and jobs < count:
+                    self.log(f'  local tests with {jobs} of {count} workers: load per CPU '
+                             f'{load:.2f} at the start')
+                return run, jobs, None
+        limit = self.cfg.test_timeout_seconds
+        if self.capacity.busy():
+            self.log('  local tests waiting for the CPU: another local verification of this '
+                     'dispatcher holds it')
+
+        def expired(count, seconds):
+            self.log(f'  local tests still pending after {int(seconds)} s, reason capacity: no '
+                     f'pass, no fail, no attempt spent; wait {count + 1}, of at most {limit} s')
+        waited = self.capacity.acquire(limit, expired=expired)
+        if waited.seconds >= 1:
+            self.log(f'  local tests start after {int(waited.seconds)} s of wait for the CPU')
+        return command, None, waited
 
     def _measures(self, path):
         """The measures of the latest command in ``path`` (#761, ``Workspace.measures``), None

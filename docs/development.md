@@ -23,7 +23,8 @@ python3 scripts/run-tests.py test_a.py test_b.py   # only these modules, in para
 ```
 
 `scripts/run-tests.py` runs exactly the tests of `python3 -m unittest discover -s tests`, split
-across parallel worker processes. `-j N` sets how many (default: the number of CPUs). With module
+across parallel worker processes. `-j N` sets how many (default: the CPUs the process may run on,
+its affinity, #1200; devloop's local tests give it `-j` from the CPUs free at their start). With module
 names (`test_<name>.py`) it runs, in the same way, only the tests of
 `python3 -m unittest discover -s tests -p <name>` for each of them, and imports no other module:
 devloop's local tests run a selection of more than one module like this (#1182), only with a

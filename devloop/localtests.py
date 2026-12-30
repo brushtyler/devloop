@@ -34,6 +34,15 @@ of the record is published redacted) and the version of devloop that ran it, and
 the same issue or PR, with the same tree, command, fingerprint and version, reuses a clean
 ``pass``.
 
+The CPU of the host (#1200): the commands of the local verifications of one dispatcher share its
+CPUs with each other and with the other projects of the host. ``runner_command`` gives the
+command of the parallel runner its workers (``-j``), the CPUs the dispatcher may run on less the
+load measured at its start, at least 1 (``free_jobs``); any other command, whose processes devloop
+does not govern (such as Jest), runs only in the dispatcher's ``Slot``, one at a time, in the
+order of the requests. A wait has a limit of its own; at its end the verification stays pending,
+neither passed nor failed, and keeps its place in the queue: the load is only a measure, never a
+condition of the start. No state is shared between projects.
+
 The project declares both (ADR 0006, R5, ``Tests``): the selection is a strategy of the
 installation, with a name, and the project's name rules as its parameters (``SELECTIONS``); the
 format of the CI logs has a name too (``CI_LOG_FORMATS``). The code holds no rule of a project.
@@ -46,6 +55,9 @@ import hashlib
 import json
 import re
 import shlex
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -780,6 +792,96 @@ def module_command(modules, parallel=False):
         return f'python3 {RUN_TESTS_RUNNER} ' + ' '.join(shlex.quote(m) for m in modules)
     return ' && '.join(f'python3 -m unittest discover -s tests -p {shlex.quote(m)}'
                        for m in modules)
+
+
+def free_jobs(cpus, load_per_cpu):
+    """The workers of the parallel runner (#1200): the CPUs the dispatcher may run on (``cpus``,
+    ``testcost.cpus``) less the one-minute load measured right before the start
+    (``load_per_cpu``, ``testcost.load_per_cpu``, per CPU), rounded down, never more than
+    ``cpus`` nor less than 1. Without ``cpus``, 1; without the load, ``cpus``."""
+    if not cpus:
+        return 1
+    busy = load_per_cpu * cpus if isinstance(load_per_cpu, (int, float)) else 0
+    return max(1, min(cpus, int(cpus - busy)))
+
+
+def runner_command(command, jobs):
+    """``command`` with ``-j jobs`` when it is the parallel runner alone (#1200):
+    ``python3 scripts/run-tests.py``, as ``test_cmd`` or ``module_command`` give it, followed
+    only by names of test modules. None for any other command (an option of its own, a shell
+    operator, another program): devloop does not govern its processes, and it runs in the
+    ``Slot``. Whether the worktree has a runner that accepts the names is ``parallel_runner``'s."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if words[:2] != ['python3', RUN_TESTS_RUNNER] or not all(
+            word.endswith('.py') and _MODULE.fullmatch(word[:-len('.py')])
+            for word in words[2:]):
+        return None
+    return ' '.join(['python3', RUN_TESTS_RUNNER, '-j', str(int(jobs)),
+                     *(shlex.quote(word) for word in words[2:])])
+
+
+@dataclass(frozen=True)
+class Waited:
+    """How long a request waited for the ``Slot`` (#1200): ``seconds``, and ``expired``, how
+    many of its waits reached their limit, each leaving the verification pending."""
+    seconds: float = 0.0
+    expired: int = 0
+
+
+class Slot:
+    """The one local verification at a time of a dispatcher (#1200) for the commands whose
+    processes devloop does not govern (``runner_command`` None): its threads, those of the
+    parallel actions, take it in the order they ask for it, and the release of the holder gives
+    it to the first one waiting, whatever the load of the host. ``acquire`` waits at most
+    ``limit`` seconds at a time: at the end of each wait ``expired(count, seconds)`` is called,
+    the verification stays pending, neither passed nor failed, and the request keeps its place
+    for the next wait, so that it still gets the slot under a persistent load. A wait that ends
+    with an exception, of ``expired`` too, leaves the queue, and the next request goes on."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._ready = threading.Condition()
+        self._queue = deque()
+        self._held = False
+
+    def acquire(self, limit, expired=None):
+        """Wait for the slot, ``limit`` seconds at a time; return a ``Waited``. ``release``
+        gives it back."""
+        ticket = object()
+        with self._ready:
+            self._queue.append(ticket)
+            started = period = self._clock()
+            count = 0
+            try:
+                while self._held or self._queue[0] is not ticket:
+                    left = period + limit - self._clock()
+                    if left > 0:
+                        self._ready.wait(left)
+                        continue
+                    count += 1
+                    period = self._clock()
+                    if expired is not None:
+                        expired(count, period - started)
+            except BaseException:
+                self._queue.remove(ticket)
+                self._ready.notify_all()
+                raise
+            self._queue.popleft()
+            self._held = True
+            return Waited(self._clock() - started, count)
+
+    def release(self):
+        with self._ready:
+            self._held = False
+            self._ready.notify_all()
+
+    def busy(self):
+        """Whether a request holds the slot or waits for it now."""
+        with self._ready:
+            return self._held or bool(self._queue)
 
 
 def case_commands(cases):
