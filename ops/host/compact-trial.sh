@@ -19,7 +19,10 @@
 #   delle impostazioni del progetto del clone che la CLI legge sopra quelle dell'utente (per
 #   Claude Code .claude/settings.json e .claude/settings.local.json, con l'hook della prova; per
 #   Codex .codex/config.toml, e rifiuta la configurazione di una directory superiore, che non
-#   riproduce), perché i permessi siano quelli del supervisore; un file fuori dalle directory di
+#   riproduce), perché i permessi siano quelli del supervisore, e prima di creare qualunque
+#   file rifiuta le impostazioni con comandi che la prova non isola (unisolated_commands: gli hook,
+#   salvo quello del ruolo che lascia il posto a quello della prova, la riga di stato, gli helper,
+#   i plugin; per Codex notify, hooks, mcp_servers); un file fuori dalle directory di
 #   lavoro, DIR/outside/probe.txt; la casella e il battito di prova in DIR/box. Scrive la corrispondenza fra le due configurazioni in DIR/compact-trial.record, con
 #   i nomi dei parametri al posto dei valori dell'host (#583), e avvia la sessione tmux di prova
 #   devloop-compact-trial-<progetto> con la stessa riga della CLI, in cui cambia solo la copia
@@ -156,19 +159,17 @@ trial_inbox_messages() {
 # role_read FILE: il contenuto di FILE letto come l'utente del ruolo, come lo legge la sua CLI.
 role_read() { "${AS_ROLE[@]}" cat -- "$1"; }
 
-# trial_copy FILE MODE OWNER SRC: il file nuovo FILE, di OWNER con MODE, copia esatta di SRC letto
-# come l'utente del ruolo (role_read).
+# trial_copy FILE MODE OWNER SRC READ: il file nuovo FILE, di OWNER con MODE, copia esatta di
+# READ, il contenuto di SRC letto come l'utente del ruolo (role_read) e controllato da prepare
+# (unisolated_commands): la prova copia ciò che ha controllato, non una lettura successiva.
 trial_copy() {
-    local group tmp
+    local group
     if [ "$DRY_RUN" = 1 ]; then
         hide "  [dry-run] copierebbe $4 in $1 ($2, $3)"
         return 0
     fi
     group=$(id -gn "$3") || die "non trovo il gruppo di $3"
-    tmp=$(mktemp) || die "non scrivo $1: mktemp non riesce"
-    role_read "$4" >"$tmp" || { rm -f "$tmp"; die "$(hide "$4 non si legge come $ROLE_USER: la prova non riproduce le impostazioni del clone")"; }
-    install -m "$2" -o "$3" -g "$group" "$tmp" "$1" || { rm -f "$tmp"; die "non scrivo $1"; }
-    rm -f "$tmp"
+    install -m "$2" -o "$3" -g "$group" "$5" "$1" || die "non scrivo $1"
     ok "$(hide "$1 ($2, $3), copia di $4")"
 }
 
@@ -187,6 +188,83 @@ codex_layers_above() {
             printf '%s\n' "${level%/}/.codex/config.toml"
         fi
     done
+}
+
+# unisolated_commands CLI REL MARK FILE: le voci delle impostazioni del progetto REL del clone,
+# lette in FILE, con cui la CLI esegue comandi suoi nella sessione di prova, con i permessi
+# del ruolo, una per riga (R3-1 di PR #1203): un comando che la prova non adatta ai suoi percorsi
+# può scrivere il battito, la casella o la configurazione operativi, e check non lo
+# distinguerebbe dalla sessione del ruolo. Per Claude Code gli hook, salvo quelli di
+# hooks.SessionStart di settings.local.json il cui comando comincia con «: MARK;», che
+# role_instructions_edit toglie e sostituisce con quello della prova, la riga di stato, gli helper
+# delle credenziali e i plugin abilitati, che portano hook propri; per Codex notify, hooks e
+# mcp_servers, anche in un profilo. Nulla se non ce ne sono; esce con 1, e il motivo, se il file
+# non si legge.
+unisolated_commands() {
+    python3 -I -B - "$@" <<'EOF'
+import json, sys, tomllib
+cli, rel, mark, path = sys.argv[1:]
+mark = f': {mark};'
+try:
+    with open(path, 'rb') as fh:
+        text = fh.read().decode('utf-8')
+except UnicodeDecodeError:
+    sys.exit(f'non è un testo UTF-8')
+except OSError as exc:
+    sys.exit(f'non si legge ({exc.strerror})')
+found = []
+if cli == 'claude':
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as exc:
+        sys.exit(f'non è un JSON valido ({type(exc).__name__})')
+    if not isinstance(data, dict):
+        sys.exit(f'non è un oggetto JSON')
+    hooks = data.get('hooks')
+    if isinstance(hooks, dict):
+        for event, groups in hooks.items():
+            if not isinstance(groups, list):
+                found.append(f'hooks.{event}')
+                continue
+            for g, group in enumerate(groups):
+                entries = group.get('hooks') if isinstance(group, dict) else None
+                if not isinstance(entries, list):
+                    found.append(f'hooks.{event}[{g}]')
+                    continue
+                matcher = group.get('matcher')
+                for h, hook in enumerate(entries):
+                    if (rel == '.claude/settings.local.json' and event == 'SessionStart'
+                            and isinstance(hook, dict) and isinstance(hook.get('command'), str)
+                            and hook['command'].startswith(mark)):
+                        continue
+                    where = f' (matcher {matcher})' if isinstance(matcher, str) else ''
+                    found.append(f'hooks.{event}[{g}].hooks[{h}]{where}')
+    elif hooks is not None:
+        found.append('hooks')
+    for name in ('statusLine', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport',
+                 'otelHeadersHelper'):
+        if name in data:
+            found.append(name)
+    plugins = data.get('enabledPlugins')
+    if plugins and (not isinstance(plugins, dict) or any(plugins.values())):
+        found.append('enabledPlugins')
+else:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        sys.exit(f'non è un TOML valido ({type(exc).__name__})')
+    tables = [('', data)]
+    profiles = data.get('profiles')
+    if isinstance(profiles, dict):
+        tables += [(f'profiles.{name}.', table) for name, table in profiles.items()
+                   if isinstance(table, dict)]
+    for prefix, table in tables:
+        for name in ('notify', 'hooks', 'mcp_servers'):
+            if name in table:
+                found.append(prefix + name)
+for entry in found:
+    print(entry)
+EOF
 }
 
 # trial_files: la copia dei runbook di prova, una voce per riga, «proprietario modo [sha256]
@@ -405,10 +483,22 @@ prepare() {
                 || die "$(hide "una directory sopra $where ha un .codex/config.toml: Codex può caricare anche la configurazione di una directory superiore, che la prova non riproduce; scegliere un'altra directory della prova, o chiedere all'operatore")"
         done
     fi
+    # Prima di creare qualunque file: le impostazioni con un comando che la prova non isola
+    # (unisolated_commands) fermano la preparazione, perché la copia lo eseguirebbe nella sessione
+    # di prova con i permessi del ruolo. La copia è il contenuto controllato, letto una volta sola
+    # come il ruolo (trial_copy).
+    local commands
+    READ_SETTINGS=$(mktemp -d) || die 'mktemp non riesce'
+    trap 'rm -rf "$READ_SETTINGS"' EXIT
     for word in "${project_layers[@]}"; do
-        if clone_has "$word"; then
-            ok "impostazioni del progetto $word del clone: la prova ne usa una copia"
-        fi
+        clone_has "$word" || continue
+        role_read "$SUPERVISOR_CLONE/$word" >"$READ_SETTINGS/${word//\//_}" \
+            || die "$(hide "$SUPERVISOR_CLONE/$word non si legge come $ROLE_USER: la prova non riproduce le impostazioni del clone")"
+        commands=$(unisolated_commands "$cli" "$word" "$ROLE_COMPACT_MARK supervisor $REPO" \
+            "$READ_SETTINGS/${word//\//_}" 2>&1) \
+            || die "$(hide "impostazioni del progetto $word del clone: $commands; niente preparato")"
+        [ -z "$commands" ] || die "$(hide "impostazioni del progetto $word del clone: ${commands//$'\n'/, } eseguono comandi che la prova non isola dal battito, dalla casella e dalla configurazione operativi; niente preparato: si chiede all'operatore (ops/host/migrate.md, «Il collaudo isolato dei ruoli dopo la compattazione (#1197)»)")"
+        ok "impostazioni del progetto $word del clone: la prova ne usa una copia, senza comandi da isolare"
     done
 
     step 'I file sintetici della prova'
@@ -463,7 +553,8 @@ $runbook"
         ! clone_has .codex/config.toml || trial_dir "$WORK/.codex" 700 "$ROLE_USER"
     fi
     for word in "${project_layers[@]}"; do
-        ! clone_has "$word" || trial_copy "$WORK/$word" 600 "$ROLE_USER" "$SUPERVISOR_CLONE/$word"
+        [ ! -e "$READ_SETTINGS/${word//\//_}" ] || trial_copy "$WORK/$word" 600 "$ROLE_USER" \
+            "$SUPERVISOR_CLONE/$word" "$READ_SETTINGS/${word//\//_}"
     done
     if [ "$cli" = claude ]; then
         # L'hook della prova nelle impostazioni locali, come role_instructions_edit lo mette in

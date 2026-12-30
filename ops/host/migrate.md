@@ -4121,8 +4121,17 @@ utente (`SUPERVISOR_USER`), la stessa CLI con il modello, l'effort e le opzioni 
 dell'utente, che non tocca. Le impostazioni del progetto che la CLI legge nella directory di
 lavoro sopra quelle dell'utente, e che possono cambiare i permessi (per esempio
 `permissions.defaultMode`), sono quelle del clone: lo script le copia nella directory di lavoro
-della prova, come le legge l'utente del ruolo. Con Codex rifiuta la prova se una directory sopra
-il clone o sopra quella della prova ha un `.codex/config.toml`, che la prova non riproduce.
+della prova, come le legge l'utente del ruolo. Prima di creare qualunque file rifiuta la prova se
+quelle impostazioni fanno eseguire alla CLI un comando che la prova non isola: la copia lo
+eseguirebbe nella sessione di prova con i permessi del ruolo, e potrebbe scrivere il battito, la
+casella o la configurazione operativi senza che `check` lo distingua dalla sessione del ruolo. Per
+Claude Code sono gli hook, salvo quello del ruolo dopo la compattazione in `settings.local.json`,
+che lascia il posto a quello della prova, e `statusLine`, `apiKeyHelper`, `awsAuthRefresh`,
+`awsCredentialExport`, `otelHeadersHelper` ed `enabledPlugins`; per Codex `notify`, `hooks` e
+`mcp_servers`, anche in un profilo. Il rifiuto nomina le voci, non i comandi; non si tolgono dal
+clone per la prova: ci si ferma e si chiede all'operatore. Con Codex rifiuta la prova anche se una
+directory sopra il clone o sopra quella della prova ha un `.codex/config.toml`, che la prova non
+riproduce.
 Cambiano solo i percorsi, tutti sotto la directory della prova `<prova>`:
 
 | Voce | Sessione del supervisore | Sessione di prova |
@@ -4132,8 +4141,8 @@ Cambiano solo i percorsi, tutti sotto la directory della prova `<prova>`:
 | copia dei runbook (`--add-dir` di Claude Code) | `<SUPERVISOR_OPS_DIR>/roles`, `root 755`, file `root 644` | `<prova>/roles`, `root 755`, file `root 644` |
 | istruzioni persistenti (#949) | `CLAUDE.local.md` del clone, o `~/.codex/AGENTS.md` | `<prova>/work/CLAUDE.local.md`, o `<prova>/work/AGENTS.md`, dallo stesso modello `ops/host/role-instructions.md` |
 | hook dopo la compattazione (Claude Code) | `~/.claude/settings.json` | `<prova>/work/.claude/settings.local.json`, lo stesso comando di `role_compact_hook` |
-| impostazioni del progetto (Claude Code) | `.claude/settings.json` e `.claude/settings.local.json` del clone, se ci sono | le loro copie in `<prova>/work/.claude/`; in `settings.local.json` l'hook della prova prende il posto di quello del ruolo |
-| configurazione del progetto (Codex) | `.codex/config.toml` del clone, se c'è | la sua copia in `<prova>/work/.codex/config.toml` |
+| impostazioni del progetto (Claude Code) | `.claude/settings.json` e `.claude/settings.local.json` del clone, se ci sono | le loro copie in `<prova>/work/.claude/`, senza comandi da isolare; in `settings.local.json` l'hook della prova prende il posto di quello del ruolo |
+| configurazione del progetto (Codex) | `.codex/config.toml` del clone, se c'è | la sua copia in `<prova>/work/.codex/config.toml`, senza comandi da isolare |
 | impostazioni dell'utente, credenziali e modo di approvazione | i file della CLI nella home dell'utente del ruolo | gli stessi, non toccati |
 | battito | `$COORDINATION_DIR/heartbeat/supervisor` | `<prova>/box/heartbeat` |
 | casella | `$COORDINATION_DIR/to-supervisor` | `<prova>/box/to-trial`, con un messaggio sintetico |

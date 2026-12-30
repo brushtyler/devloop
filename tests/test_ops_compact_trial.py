@@ -221,10 +221,9 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
         project = json.dumps({'permissions': {'allow': ['Bash(git status)']}}).encode()
         (self.clone / '.claude/settings.json').write_bytes(project)
         role_hook = ': devloop-role-compact supervisor brushtyler/devloop; cat -- operative'
-        startup = {'matcher': 'startup', 'hooks': [{'type': 'command', 'command': 'true'}]}
         (self.clone / '.claude/settings.local.json').write_text(json.dumps({
             'permissions': {'defaultMode': 'auto'},
-            'hooks': {'SessionStart': [startup, {'matcher': 'compact', 'hooks': [
+            'hooks': {'SessionStart': [{'matcher': 'compact', 'hooks': [
                 {'type': 'command', 'command': role_hook}]}]}}))
         before = self.operative()
         done = self.prepare()
@@ -234,9 +233,9 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
         self.assertEqual((work / '.claude/settings.json').read_bytes(), project)
         local = json.loads((work / '.claude/settings.local.json').read_text())
         self.assertEqual(local['permissions'], {'defaultMode': 'auto'})
-        # The hook of the role leaves its place to that of the trial; the others stay.
-        other, ours = local['hooks']['SessionStart']
-        self.assertEqual(other, startup)
+        # The hook of the role leaves its place to that of the trial, the only one left.
+        ours, = local['hooks']['SessionStart']
+        self.assertNotIn('cat -- operative', json.dumps(local))
         self.assertEqual(ours['matcher'], 'compact')
         command, = [hook['command'] for hook in ours['hooks']]
         self.assertTrue(command.startswith(': devloop-role-compact supervisor '), command)
@@ -288,6 +287,77 @@ exec {shlex.quote(str(self.bin / 'tmux-base'))} "$@"''')
         self.assertIn('una directory sopra <prova>/work ha un .codex/config.toml', done.stderr)
         self.assert_no_host_value(done.stdout + done.stderr)
         self.assertFalse(self.dir.exists())
+
+    def test_settings_with_commands_the_trial_does_not_isolate_are_refused(self):
+        # A copied hook would run in the session of the trial with the permissions of the role,
+        # and could write the heartbeat, the mailbox or the configuration of the role, which
+        # check would take for the role's (R3-1 of PR #1203): prepare refuses it before creating
+        # anything. The fixtures are inert: no CLI runs a hook here.
+        beat = self.box / 'heartbeat/supervisor'
+        startup = {'matcher': 'startup', 'hooks': [
+            {'type': 'command', 'command': f'echo hook-started > {beat}'}]}
+        role_hook = {'matcher': 'compact', 'hooks': [
+            {'type': 'command', 'command': ': devloop-role-compact supervisor brushtyler/devloop; '
+                                           f'echo x > {self.box}/to-supervisor/x.txt'}]}
+        claude = {
+            'local startup hook': ('settings.local.json', {'hooks': {'SessionStart': [startup]}},
+                                   'hooks.SessionStart[0].hooks[0] (matcher startup)'),
+            'hook of another event': ('settings.local.json', {'hooks': {'Stop': [
+                {'hooks': [{'type': 'command', 'command': 'true'}]}]}},
+                'hooks.Stop[0].hooks[0]'),
+            # The hook of the role is replaced only in the local settings.
+            'role hook in the shared settings': ('settings.json',
+                                                 {'hooks': {'SessionStart': [role_hook]}},
+                                                 'hooks.SessionStart[0].hooks[0] (matcher compact)'),
+            'status line': ('settings.json', {'statusLine': {'type': 'command',
+                                                             'command': f'date > {beat}'}},
+                            'statusLine'),
+            'plugins': ('settings.json', {'enabledPlugins': {'tool@market': True}},
+                        'enabledPlugins'),
+            'not JSON': ('settings.json', None, 'non è un JSON valido'),
+        }
+        (self.clone / '.claude').mkdir()
+        (self.home / 'supervisor/.claude').mkdir()
+        (self.home / 'supervisor/.claude/settings.json').write_text('{}\n')
+        for label, (name, settings, why) in claude.items():
+            with self.subTest(label):
+                (self.clone / '.claude' / name).write_text(
+                    '{' if settings is None else json.dumps(settings))
+                before = self.snapshot(self.clone, self.box, self.state, self.tmp / 'lib',
+                                       self.home)
+                done = self.trial('prepare')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(f'impostazioni del progetto .claude/{name} del clone: {why}',
+                              done.stderr)
+                self.assertIn('niente preparato', done.stderr)
+                self.assertNotIn('hook-started', done.stdout + done.stderr)
+                self.assert_no_host_value(done.stdout + done.stderr)
+                self.assertFalse(self.dir.exists())
+                self.assertEqual(self.launches(), [])
+                self.assertEqual(self.snapshot(self.clone, self.box, self.state,
+                                               self.tmp / 'lib', self.home), before)
+                (self.clone / '.claude' / name).unlink()
+        self.overlay.write_text(
+            '[roles.supervisor]\nname = "codex-supervisor"\nkind = "codex"\n'
+            'provider = "openai"\nmodel = "gpt-6.1-sol"\n')
+        (self.clone / '.codex').mkdir()
+        codex = {
+            'notify': (f'notify = ["sh", "-c", "date > {beat}"]\n', 'notify'),
+            'profile': ('[profiles.x.mcp_servers.tool]\ncommand = "tool"\n',
+                        'profiles.x.mcp_servers'),
+        }
+        for label, (config, why) in codex.items():
+            with self.subTest(label):
+                (self.clone / '.codex/config.toml').write_text(config)
+                before = self.operative()
+                done = self.trial('prepare')
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(f'impostazioni del progetto .codex/config.toml del clone: {why}',
+                              done.stderr)
+                self.assert_no_host_value(done.stdout + done.stderr)
+                self.assertFalse(self.dir.exists())
+                self.assertEqual(self.launches(), [])
+                self.assertEqual(self.operative(), before)
 
     def test_dry_run_prints_the_trial_and_creates_nothing(self):
         before = self.operative()
