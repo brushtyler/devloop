@@ -4745,8 +4745,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         capacity, in the log, and this same action examines it again: the same request, in its
         place in the queue, for the same tree and attempt, waits once more. The cancellation of
         the turns of this thread (#521, ``AgentRunner.cancellable``), looked at during each wait,
-        ends it: the request leaves the queue, the next one goes on, and ``TurnCancelled``
-        propagates, no verification recorded. Any other error leaves the queue in the same
+        before the slot is given and again before the command starts, ends it: the request
+        leaves the queue, or the slot just given passes on, the next one goes on, and
+        ``TurnCancelled`` propagates, no command started, no verification recorded. Any other error leaves the queue in the same
         way. No other deadline of devloop bounds the wait: the time limit of the command starts
         with its process."""
         if parallel_runner(path, self.cfg.tests):
@@ -4766,16 +4767,21 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                      'dispatcher holds it')
         ticket = self.capacity.request()
         started, expired = time.monotonic(), 0
+        cancelled = TurnCancelled('local tests cancelled while they waited for the CPU: no '
+                                  'pass, no fail, no verification recorded')
         try:
             while not self.capacity.wait(ticket, limit, cancel, CANCEL_POLL_SECONDS):
                 if cancel is not None and cancel.is_set():
-                    raise TurnCancelled('local tests cancelled while they waited for the CPU: '
-                                        'no pass, no fail, no verification recorded')
+                    raise cancelled
                 expired += 1
                 self.log(f'  local tests still pending after {int(time.monotonic() - started)} '
                          f's, reason capacity: no pass, no fail, no attempt spent; examined '
                          f'again in this action, in their place, wait {expired + 1} of at most '
                          f'{limit} s')
+            if cancel is not None and cancel.is_set():
+                # Cancelled once the slot was given, before the command starts: it passes on.
+                self.capacity.release()
+                raise cancelled
         except BaseException:
             self.capacity.leave(ticket)
             raise

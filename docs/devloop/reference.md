@@ -1234,9 +1234,10 @@ verification stays **pending**, reason capacity, in a line of the log (`local te
 pending after N s, reason capacity`): no pass, no fail, no `verification` record nor run of the
 history, no attempt of `implement_test_retries` spent, and the same action examines it again:
 the same request, in its place in the queue, for the same tree and attempt, waits once more.
-The cancellation of the turns of the action's thread (#521) ends the wait during any of them:
-the request leaves the queue, no verification is recorded, and the cancellation propagates as
-that of a turn. A wait that ends with another error leaves the queue in the same way, and the
+The cancellation of the turns of the action's thread (#521) ends the wait during any of them,
+also when a release has just made the slot free for it, before the slot is given or the command
+starts: the request leaves the queue, or the slot passes on, no command starts, no verification
+is recorded, and the cancellation propagates as that of a turn. A wait that ends with another error leaves the queue in the same way, and the
 next request goes on. No other deadline of devloop bounds the wait; a pending verification is
 not resumed across ticks or restarts: the whole wait belongs to its action. The wait, the
 waits that reached their limit and the workers join the [measures](#cost-of-the-local-tests) of

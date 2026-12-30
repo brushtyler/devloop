@@ -9,6 +9,7 @@ that reaches its limit leaves the verification pending, neither passed nor faile
 and the same action examines it again; a cancelled wait leaves the queue without a verdict.
 """
 
+import contextlib
 import dataclasses
 import tempfile
 import threading
@@ -76,6 +77,20 @@ def queued(slot, count, timeout=5):
                 return
         time.sleep(0.01)
     raise AssertionError(f'{count} requests never queued')
+
+
+@contextlib.contextmanager
+def asleep(slot, timeout=5):
+    """Hold the lock of ``slot`` once a thread sleeps in its wait: what the block does there
+    happens before that thread wakes up."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with slot._ready:
+            if slot._ready._waiters:
+                yield
+                return
+        time.sleep(0.01)
+    raise AssertionError('no thread ever waited for the slot')
 
 
 class SlotTests(unittest.TestCase):
@@ -152,6 +167,27 @@ class SlotTests(unittest.TestCase):
         slot.release()
         self.assertTrue(slot.wait(third, 0))
         slot.release()
+        self.assertFalse(slot.busy())
+
+    def test_a_wait_cancelled_as_the_slot_frees_does_not_take_it(self):
+        """Cancelled and released under the lock, before the waiting thread wakes up: the
+        slot is free and the ticket first, yet the wait ends False, the ticket in its place."""
+        slot = Slot()
+        first, second = slot.request(), slot.request()
+        self.assertTrue(slot.wait(first, 0))
+        cancel, result = threading.Event(), []
+        thread = threading.Thread(target=lambda: result.append(slot.wait(second, 60, cancel,
+                                                                          poll=60)))
+        thread.start()
+        with asleep(slot):
+            cancel.set()
+            slot.release()
+        thread.join(5)
+        self.assertEqual(result, [False])
+        with slot._ready:
+            self.assertEqual(list(slot._queue), [second])
+            self.assertFalse(slot._held)
+        slot.leave(second)
         self.assertFalse(slot.busy())
 
     def test_a_persistent_load_does_not_hold_the_slot(self):
@@ -373,6 +409,67 @@ class DispatcherCapacityTests(unittest.TestCase):
         d.capacity.release()
         self.assertFalse(d.capacity.busy())
         self.assertEqual(self.ws.spans, [])
+
+    def test_a_wait_cancelled_as_the_slot_frees_runs_nothing(self):
+        """R3-1: the cancellation and the release of the holder both happen before the waiting
+        thread wakes up, so the slot is free for it: ``TurnCancelled`` all the same, no command
+        started, no verification nor run recorded, the request out of the queue."""
+        d = self.make(SlowWS(measures=[QUIET]))
+        cancel = threading.Event()
+        self.cancellable(d, {'action-8': cancel})
+        holder = d.capacity.request()
+        self.assertTrue(d.capacity.wait(holder, 0))
+        errors = []
+
+        def run():
+            try:
+                d._run_tests((8, 'implement'), Path('/wt/issue-8'), 1, 'npx jest')
+            except TurnCancelled as exc:
+                errors.append(exc)
+        with mock.patch('devloop.dispatcher.CANCEL_POLL_SECONDS', 60):  # only a notice wakes it
+            thread = threading.Thread(target=run, name='action-8')
+            thread.start()
+            with asleep(d.capacity):
+                cancel.set()
+                d.capacity.release()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.ws.spans, [])
+        self.assertEqual(self.gh.records(8), [])
+        self.assertEqual(History(self.state).runs(), [])
+        self.assertFalse(d.capacity.busy())
+
+    def test_a_thread_cancelled_once_it_holds_the_slot_passes_it_on(self):
+        """Cancelled right after the slot is given, before the command starts: no command, no
+        verdict, and the slot goes back, so that the next verification runs."""
+        d = self.make(SlowWS(measures=[QUIET]))
+        cancel = threading.Event()
+        self.cancellable(d, {'action-8': cancel})
+        wait = d.capacity.wait
+
+        def given_then_cancelled(*args, **kwargs):
+            held = wait(*args, **kwargs)
+            if held and threading.current_thread().name == 'action-8':
+                cancel.set()
+            return held
+        d.capacity.wait = given_then_cancelled
+        errors = []
+
+        def run():
+            try:
+                d._run_tests((8, 'implement'), Path('/wt/issue-8'), 1, 'npx jest')
+            except TurnCancelled as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=run, name='action-8')
+        thread.start()
+        thread.join(5)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.ws.spans, [])
+        self.assertEqual(self.gh.records(8), [])
+        self.assertFalse(d.capacity.busy())
+        passed, _, _ = d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, 'npx jest')
+        self.assertTrue(passed)
 
     def test_a_failing_command_releases_the_slot(self):
         d = self.make(SlowWS(measures=[QUIET], boom=True))

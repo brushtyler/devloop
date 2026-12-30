@@ -859,15 +859,18 @@ class Slot:
     def wait(self, ticket, limit, cancel=None, poll=1.0):
         """One wait of ``ticket`` for the slot: True once it holds it, which ``release`` gives
         back; False at the end of ``limit`` seconds, or as soon as ``cancel`` (a
-        ``threading.Event``, looked at every ``poll`` seconds) is set, the ticket still in its
-        place."""
+        ``threading.Event``, looked at every ``poll`` seconds and right before the slot is
+        given, even when a release made it free before the wake-up) is set, the ticket still in
+        its place."""
         with self._ready:
             if ticket not in self._queue:
                 raise ValueError('the request is not in the queue of the slot')
             until = self._clock() + limit
-            while self._held or self._queue[0] is not ticket:
+            while True:
                 if cancel is not None and cancel.is_set():
                     return False
+                if not self._held and self._queue[0] is ticket:
+                    break
                 left = until - self._clock()
                 if left <= 0:
                     return False
