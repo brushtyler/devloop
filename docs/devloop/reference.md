@@ -3997,6 +3997,19 @@ of the `state_dir` of the project, the same as the loop's: `--state` moves only 
 state of its rounds. A file that cannot be read holds nothing; one that cannot
 be written is logged, and the refusal fails as a call without the wait.
 
+Two projects of the same installation (a [shared set](#identities-of-a-project) of apps) share
+the limit of GitHub, not the wait: each keeps it in its own `state_dir`. The second project
+learns of a limit the first already met from a call of its own, sent and refused, then waits
+for the same end GitHub declares, with its own episode, its own lines in its `run.log`, and its
+own end at its first call after the wait; its checkpoints and the cursor of its `devloop watch`
+stay its own. With N projects on an installation whose calls follow one another, as in the
+simulation of #1246 (`tests/test_devloop_api_limit_projects.py`), each limit costs N refused
+calls, one per project. That is not a bound: the wait is read before a call and written only
+after its answer, so the calls a process has already sent when another one meets the limit
+are sent and refused too, in the same project or in another one; a wait that GitHub extends
+costs more calls again. No coordination between the projects of an installation is
+implemented (#1158).
+
 ### The checkpoints of the paginated reads
 
 A paginated REST read of a client with the wait of the [limit of the GitHub
