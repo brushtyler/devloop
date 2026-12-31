@@ -42,7 +42,6 @@ def utc(at):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class InteractiveWaitTests(CheckHostCase):
     """The wake-up, the sentinel, the watchdog and check-host of one project, all as the user of
     the tests, on the mailbox and the state_dir of ``CheckHostCase``."""
