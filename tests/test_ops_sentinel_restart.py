@@ -96,7 +96,6 @@ esac''')
         return done.stdout
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class SentinelRestartTests(RestartFixture):
     """1 and 2: the sentinel restarted, and the cursor of the supervisor."""
 
@@ -162,7 +161,6 @@ class SentinelRestartTests(RestartFixture):
         self.assertIn(OPENED, done.stdout)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class WatchdogRestartTests(RestartFixture):
     """3: the watchdog, while the sentinel is restarted and after a check of its own stopped."""
 
