@@ -247,6 +247,7 @@ from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigErr
                      quota_group_of)
 from .quota import EXHAUSTED as QUOTA_EXHAUSTED
 from .quota import FAILURES as QUOTA_FAILURES
+from .quota import parse_iso as quota_parse_iso
 from .quota import PARSER_FIX as QUOTA_PARSER_FIX
 from .quota import RESOLUTION as QUOTA_RESOLUTION
 from .quota import readers as quota_readers
@@ -583,6 +584,14 @@ TEXTS = Catalog(
         'quota_action': ('change the models of the agents of quota group `{group}` in the '
                          'projects (their models and fallbacks), or wait for its reset'),
         'quota_actor': 'the operator, or the assistant of the control plane',
+        'quota_action_stale': ('the current quota of quota group `{group}` is unknown: it needs '
+                               'a new valid reading, from an ordinary turn of the group or from '
+                               'a reader already configured for it; the reset of a window gives '
+                               'none'),
+        'quota_action_stale_missed': ('the current quota of quota group `{group}` is unknown, '
+                                      'and its recent turns gave no reading: check the telemetry '
+                                      'of the quota already provided for (the turns of the group '
+                                      'and their records); a new valid reading ends it'),
         'quota_action_parser': ('fix the parser of the screen of agy (`devloop.agy_usage`): the '
                                 'reader of quota group `{group}` does not recognise its format'),
         'quota_actor_parser': 'the supervisor',
@@ -944,6 +953,15 @@ TEXTS = Catalog(
         'quota_action': ('cambiare i modelli degli agent del gruppo di quota `{group}` nei '
                          'progetti (i loro modelli e le riserve), o attendere la ricarica'),
         'quota_actor': 'l\'operatore, o l\'assistente del piano di controllo',
+        'quota_action_stale': ('la quota corrente del gruppo di quota `{group}` è sconosciuta: '
+                               'serve una nuova lettura valida, da un turno ordinario del gruppo '
+                               'o da un lettore già configurato per il gruppo; la ricarica di '
+                               'una finestra non ne dà una'),
+        'quota_action_stale_missed': ('la quota corrente del gruppo di quota `{group}` è '
+                                      'sconosciuta, e i suoi turni recenti non riportano '
+                                      'letture: verificare la telemetria della quota già '
+                                      'prevista (i turni del gruppo e i loro record); una nuova '
+                                      'lettura valida chiude l\'episodio'),
         'quota_action_parser': ('correggere il parser della schermata di agy '
                                 '(`devloop.agy_usage`): il lettore del gruppo di quota `{group}` '
                                 'non ne riconosce il formato'),
@@ -1213,6 +1231,16 @@ def quota_failed(detail, t):
              cause=t(f'quota_failed_{reason}'),
              follow=t('quota_failed_parser' if reason in QUOTA_PARSER_FIX
                       else 'quota_failed_operator'))
+
+
+def quota_missed(detail):
+    """Whether the recent turns of the group of a ``quota_stale`` ``detail`` gave no reading
+    (#1248): no reading at all, or a turn without one (``missed_at``) later than the latest
+    reading; otherwise the group was only idle since that reading."""
+    if 'read_at' not in detail:
+        return True
+    missed, read = quota_parse_iso(detail.get('missed_at')), quota_parse_iso(detail['read_at'])
+    return missed is not None and (read is None or missed > read)
 
 
 def quota_line(detail, t):
@@ -5134,7 +5162,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         the reading keeps percentages, statuses and times only (``quota.normalize_entry``). A
         ``quota_stale`` with a failed reading of the reader of agy (#1239) gives its follow-up
         as the action: a fix of the parser, by the supervisor, for a format not recognised; the
-        login, the session or the timer, by the operator, otherwise."""
+        login, the session or the timer, by the operator, otherwise. Any other ``quota_stale``
+        (#1248) says the current quota unknown and asks for a new valid reading, from an
+        ordinary turn or a reader of the group; when its recent turns gave none
+        (``quota_missed``), the check of the telemetry of the quota."""
         detail, since = event['detail'], event['since']
         kind, _, group = event['item'].partition(':')
         part = (group if PART.fullmatch(group) and len(group) <= 28
@@ -5161,6 +5192,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             parser = detail['failed']['reason'] in QUOTA_PARSER_FIX
             action = t('quota_action_parser' if parser else 'quota_action_reader', group=group)
             actor = t('quota_actor_parser' if parser else 'quota_actor_operator')
+        elif kind == QUOTA_STALE:
+            # The current quota is unknown: a new valid reading, not a reset, ends it (#1248).
+            action = t('quota_action_stale_missed' if quota_missed(detail)
+                       else 'quota_action_stale', group=group)
         notice = Notice(condition=kind, episode=f'{part}.{int(since)}', event=event['event'],
                         urgent=False, stopped=stopped, since=since,
                         action=action, actor=actor,

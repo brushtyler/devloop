@@ -3136,7 +3136,13 @@ alerts the supervisor before a group runs out:
   reader). A failed attempt opens no alert of its own and no other kind: it updates the detail
   of the episode of `quota_stale`, which the next re-arm and the notice in the mailbox carry,
   with that follow-up as the action of the notice (`unblock-action`, `unblock-by`); the next
-  valid reading ends the same episode.
+  valid reading ends the same episode. Any other `quota_stale` (#1248) has as the action of
+  the notice the current quota of the group unknown and a new valid reading, from an ordinary
+  turn of the group or from a reader already configured for it, never the reset of a window:
+  when no turn of the group ran after its latest reading, the group was only idle; when one
+  ran without a reading after it, or there is no reading at all, the action is the check of the
+  telemetry of the quota already provided for (the turns of the group and their records, as
+  the [supervisor](roles/supervisor.md) follows it). The turns of the group run all the same.
 - **The alert** names each cause with its kind, the group, the window, the latest reading
   (its time, the use, the status and the reset of each window) and, for `quota_exhausted`, the
   time the memory remembers it until, where available. Each kind is alerted once per group in

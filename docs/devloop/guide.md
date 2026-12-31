@@ -4042,7 +4042,12 @@ external channel; with the backend `telegram` each event is a line in the log al
   reading and the reset where available, and the agents of the project in the group; what is
   stopped (the turns of the group, when exhausted), the action (change the models of the agents
   of the group, or wait for the reset), who can take it, and whether it ends by itself (the reset
-  of the window, or the end of the memory). Nothing of the account: the readings keep only
+  of the window, or the end of the memory). A `quota_stale` (#1248) says instead that the
+  current quota of the group is unknown and needs a new valid reading, from an ordinary turn of
+  the group or from a reader already configured for it, since the reset of a window gives none;
+  when the recent turns of the group gave no reading (one after the latest reading, or no
+  reading at all), the action is the check of the telemetry of the quota already provided for.
+  The turns of the group still run. Nothing of the account: the readings keep only
   percentages, statuses and times. A `quota_stale` of a group of agy whose offline reader failed
   after its latest valid reading (#1239) also says the category, the time and the attempts of
   the failure, and takes its follow-up as the action: a format not recognised is a fix of the
