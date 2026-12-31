@@ -1244,8 +1244,11 @@ class RoleSentinelTests(WakeUpCase):
         # its look at the names and its open of events.log: the events of the previous segment
         # still come, and the cursor never passes them.
         script = (OPS / 'host/role-sentinel.sh').read_text()
+        # Run alone with the cursor only, it reads and writes that one (#1233: the sentinel
+        # writes the next one apart, and confirms it at the end of the round).
         reader = script.split('read_events() {\n    python3 -I -B - "$STREAM" '
-                              '"$STATE/stream.cursor" <<\'EOF\'\n')[1].split('\nEOF\n}')[0]
+                              '"$STATE/$CURSOR" "$STATE/$CURSOR_NEXT" <<\'EOF\'\n')[1].split(
+                                  '\nEOF\n}')[0]
         code = self.tmp / 'reader.py'
         code.write_text(reader + '\n')
         cursor = self.tmp / 'reader.cursor'

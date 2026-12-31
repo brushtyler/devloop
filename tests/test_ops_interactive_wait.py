@@ -42,9 +42,10 @@ def utc(at):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
 
 
-class InteractiveWaitTests(CheckHostCase):
+class RolesFixture(CheckHostCase):
     """The wake-up, the sentinel, the watchdog and check-host of one project, all as the user of
-    the tests, on the mailbox and the state_dir of ``CheckHostCase``."""
+    the tests, on the mailbox and the state_dir of ``CheckHostCase``. A base without tests: the
+    modules that reuse it (tests/test_ops_sentinel_restart.py, #1233) do not run these again."""
 
     def setUp(self):
         super().setUp()
@@ -143,6 +144,10 @@ esac''')
     def messages(self, box):
         return [p.read_text() for p in sorted((self.box / box).iterdir())
                 if p.is_file() and not p.name.startswith('.')]
+
+
+class InteractiveWaitTests(RolesFixture):
+    """The monitor of the supervisor during an interactive question (#1217), on ``RolesFixture``."""
 
     def deliver(self, age=1000):
         """A wake of an event delivered to the session ``age`` seconds ago: the wake-up exits with

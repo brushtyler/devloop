@@ -1767,7 +1767,10 @@ più un giorno (`role-wait.sh --rest` stesso esce dopo 25 ore senza segnale). La
 il suo segnale quando il ruolo non è più a riposo. Contro il blocco, l'unità è `Type=notify` con
 `WatchdogSec=120` (un segno di vita a ogni giro, `systemd-notify WATCHDOG=1`), `Restart=on-failure`
 e `OnFailure=devloop-role-sentinel-failed@<progetto>.service`, che avvisa l'operatore con `devloop
-notify --sentinel-failed <progetto>`, come per il servizio di devloop (#593). Gira come
+notify --sentinel-failed <progetto>`, come per il servizio di devloop (#593). Il cursore del
+flusso avanza solo alla fine di un giro (#1233): una sentinella riavviata da systemd a metà giro
+rilegge gli eventi di quel giro, e gli eventi arrivati mentre era ferma la svegliano al riavvio;
+il cursore del supervisore non cambia, e la sua sveglia li dà tutti. Gira come
 `SENTINEL_USER` (`role-sentinel`; con `PROJECT`, `role-sentinel-<progetto>`), un utente di sistema
 del solo progetto, fuori dal gruppo dei ruoli, con privilegi minimi: `--x` su `COORDINATION_DIR`
 e, dal #1217, su `heartbeat/` (la sveglia consegnata, letta per nome),

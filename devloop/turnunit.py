@@ -34,8 +34,10 @@ the command, one of the CLIs of the agent user or ``/usr/bin/bash``.
   fails with the same reason in its output. The reason names the limit that made the OOM killer
   act (#1174), from the ``oom_limit`` of the helper's line (the ``oom_memcg`` of the kernel's
   ``oom-kill`` line for the unit): the turn's own (``turn``), the one the turns of the host
-  share (``turns``, ADR 0011, 2.2), or none established (``unknown``, or a helper without the
-  field), which the reason says. The kernel's line stays in the journal of the host.
+  share (``turns``, ADR 0011, 2.2), none because the memory of the whole host ran out
+  (``host``, #1233: the kernel's line has ``global_oom`` and ``CONSTRAINT_NONE``), or none
+  established (``unknown``, or a helper without the field), which the reason says. The kernel's
+  line stays in the journal of the host.
 - **Processes.** The stall check and the measures of the tests read the processes of the turn
   from the cgroup of the unit (``TurnUnits.watching``): the leader of the unit, whose descendants
   are all its processes, in place of the pid of ``sudo``.
@@ -85,9 +87,17 @@ UNKNOWN_MEMORY_REASON = ('stopped by the OOM killer (Result=oom-kill): which lim
                          'the one of the turn{limit} or the one shared by the turns of the host '
                          '(TURNS_MEMORY_MAX), is not established: the result of the unit and '
                          'the log of the kernel do not say it')
+HOST_MEMORY_REASON = ('stopped by the OOM killer: the memory of the whole host ran out (a '
+                      'global OOM of the kernel), not the memory limit of the turn{limit} nor '
+                      'the one shared by the turns of the host (TURNS_MEMORY_MAX): the kernel '
+                      'stops the process it chooses on the whole host, which may not be the one '
+                      'that used up the memory')
 # The values of ``oom_limit`` the helper establishes: the limit of the unit, of the slice of the
 # turns.
 OOM_LIMITS = ('turn', 'turns')
+# The value of ``oom_limit`` of a global OOM of the host established (#1233): no limit of a
+# cgroup made the OOM killer act, the memory of the whole host ran out.
+HOST_OOM = 'host'
 
 
 class TurnNotClosed(RuntimeError):
@@ -108,8 +118,8 @@ class TurnUnitError(RuntimeError):
 class Outcome:
     """What the helper says of a unit: its name, ``Result=``, whether it is closed (stopped,
     cgroup empty), the ``MemoryMax=`` of the turns and, after an OOM kill, which limit made the
-    OOM killer act (``oom_limit``: ``turn``, ``turns`` or ``unknown``; empty from a helper
-    before #1174)."""
+    OOM killer act (``oom_limit``: ``turn``, ``turns``, ``host`` for a global OOM of the host,
+    #1233, or ``unknown``; empty from a helper before #1174)."""
     unit: str = ''
     result: str = ''
     closed: bool = False
@@ -122,8 +132,9 @@ class Outcome:
 
     @property
     def limit(self):
-        """The limit of an OOM kill, ``turn`` or ``turns``, or ``unknown``: not established."""
-        return self.oom_limit if self.oom_limit in OOM_LIMITS else 'unknown'
+        """The limit of an OOM kill, ``turn`` or ``turns``, ``host`` (``HOST_OOM``: the memory
+        of the whole host ran out, #1233), or ``unknown``: not established."""
+        return self.oom_limit if self.oom_limit in (*OOM_LIMITS, HOST_OOM) else 'unknown'
 
     def memory_text(self):
         """The reason of a turn stopped for memory, with the limit that made the OOM killer act
@@ -133,6 +144,8 @@ class Outcome:
             return f'{MEMORY_REASON}{limit}'
         if self.limit == 'turns':
             return SHARED_MEMORY_REASON.format(limit=limit)
+        if self.limit == HOST_OOM:
+            return HOST_MEMORY_REASON.format(limit=limit)
         return UNKNOWN_MEMORY_REASON.format(limit=limit)
 
 

@@ -46,15 +46,18 @@ def marker(result='success', closed='yes', unit='devloop-turn-_default-012345678
     return f'{MARKER} unit={unit} result={result} closed={closed} memory_max=50%{limit}'
 
 
-# The kernel's lines of an OOM kill (#1174), as ``journalctl -k -o cat`` gives them: the cgroup
-# whose limit made the OOM killer act (``oom_memcg``, none for the whole host) and the victim's.
+# The kernel's lines of an OOM kill (#1174), as ``journalctl -k -o cat`` gives them
+# (``dump_oom_victim`` and ``mem_cgroup_print_oom_context`` of the kernel): the cgroup whose limit
+# made the OOM killer act (``oom_memcg``), or ``global_oom`` for the whole host (#1233), and the
+# victim's. ``constraint``: of a global OOM, ``CONSTRAINT_NONE`` for the memory of the whole
+# host, ``CONSTRAINT_CPUSET`` or ``CONSTRAINT_MEMORY_POLICY`` for a part of it only.
 SLICE = '/devloop.slice/devloop-turns.slice'
 
 
-def kernel_oom(task_unit, memcg=None, task='node', pid=4242):
-    memcg = f',oom_memcg={memcg}' if memcg is not None else ''
-    constraint = 'CONSTRAINT_MEMCG' if memcg else 'CONSTRAINT_NONE'
-    return (f'oom-kill:constraint={constraint},nodemask=(null),cpuset=/,mems_allowed=0{memcg},'
+def kernel_oom(task_unit, memcg=None, task='node', pid=4242, constraint='CONSTRAINT_NONE'):
+    context = f',oom_memcg={memcg}' if memcg is not None else ',global_oom'
+    constraint = 'CONSTRAINT_MEMCG' if memcg is not None else constraint
+    return (f'oom-kill:constraint={constraint},nodemask=(null),cpuset=/,mems_allowed=0{context},'
             f'task_memcg={task_unit},task={task},pid={pid},uid=1001')
 
 
@@ -116,6 +119,9 @@ class OutcomeTests(unittest.TestCase):
             'turn': 'stopped: over the memory limit of the turn (TURN_MEMORY_MAX=50%)',
             'turns': 'over the memory limit shared by the turns of the host (TURNS_MEMORY_MAX), '
                      'not over the one of the turn (TURN_MEMORY_MAX=50%)',
+            'host': 'the memory of the whole host ran out (a global OOM of the kernel), not '
+                    'the memory limit of the turn (TURN_MEMORY_MAX=50%) nor the one shared by '
+                    'the turns of the host (TURNS_MEMORY_MAX)',
             'unknown': 'is not established',
             None: 'is not established',
             'bogus': 'is not established',
@@ -124,7 +130,7 @@ class OutcomeTests(unittest.TestCase):
             with self.subTest(limit=limit):
                 _, outcome = turnunit.split_outcome(marker('oom-kill', oom_limit=limit) + '\n')
                 self.assertTrue(outcome.oom)
-                self.assertEqual(outcome.limit, limit if limit in ('turn', 'turns')
+                self.assertEqual(outcome.limit, limit if limit in ('turn', 'turns', 'host')
                                  else 'unknown')
                 self.assertIn(reason, outcome.memory_text())
                 if limit != 'turn':
@@ -290,6 +296,7 @@ class RunnerTests(unittest.TestCase):
         cause; with the limit of the turn, the reason of before; the work is kept the same."""
         cases = {'turns': 'over the memory limit shared by the turns of the host',
                  'turn': 'stopped: over the memory limit of the turn (TURN_MEMORY_MAX=50%)',
+                 'host': 'the memory of the whole host ran out',  # #1233
                  'unknown': 'is not established'}
         for limit, reason in cases.items():
             with self.subTest(limit=limit):
@@ -377,6 +384,7 @@ class TestCommandTests(unittest.TestCase):
         cases = (('success', None, False, None),  # a kill extraneous to the command
                  ('oom-kill', 'turn', True, 'turn'),
                  ('oom-kill', 'turns', True, 'turns'),
+                 ('oom-kill', 'host', True, 'host'),  # a global OOM of the host (#1233)
                  ('oom-kill', 'unknown', True, None),
                  ('oom-kill', None, True, None))  # a helper before #1174
         for result, limit, unit_oom, alerted in cases:
@@ -390,15 +398,20 @@ class TestCommandTests(unittest.TestCase):
                 self.assertEqual(measures['oom_kills'], 2)  # the host's, as context
                 self.assertIs(measures['unit_oom'], unit_oom)
                 self.assertEqual(measures['unit_oom_limit'],
-                                 (limit if limit in ('turn', 'turns') else 'unknown')
+                                 (limit if limit in ('turn', 'turns', 'host') else 'unknown')
                                  if unit_oom else None)
                 found = testcost.exceeded(measures, [], testcost.Thresholds(), 100)
                 expected = {'count': 2, 'source': 'unit'} if unit_oom else None
-                if alerted:
+                if alerted == 'host':
+                    expected['host'] = True
+                elif alerted:
                     expected['limit'] = alerted
                 self.assertEqual(found.get('oom'), expected)
                 if limit == 'turns':
                     self.assertIn('shared by the turns of the host', tail)
+                    self.assertNotIn('over the memory limit of the turn', tail)
+                if limit == 'host':
+                    self.assertIn('the memory of the whole host ran out', tail)
                     self.assertNotIn('over the memory limit of the turn', tail)
 
     def test_a_test_command_not_proven_closed_raises(self):
@@ -774,7 +787,11 @@ class HelperScriptTests(unittest.TestCase):
     def test_the_limit_of_an_oom_kill_comes_from_the_log_of_the_kernel(self):
         """#1174: the helper names the limit that made the OOM killer act on the unit, from the
         ``oom_memcg`` of the kernel's line whose ``task_memcg`` is the unit; only the word goes
-        to devloop, the line stays in the journal of the host."""
+        to devloop, the line stays in the journal of the host. #1233: with ``global_oom`` and
+        ``CONSTRAINT_NONE`` in that line, the memory of the whole host ran out (``host``); a
+        global OOM of other processes only, or of a part of the memory, is not established.
+        The state of the cgroups is that of the fake systemd: the unit ended with
+        ``Result=oom-kill`` and its cgroup is empty (``closed=yes``)."""
         a, b = '0123456789ab', 'ba9876543210'
         unit_a = f'{SLICE}/devloop-turn-widget-{a}.service'
         unit_b = f'{SLICE}/devloop-turn-widget-{b}.service'
@@ -799,9 +816,29 @@ class HelperScriptTests(unittest.TestCase):
             'turn, after another victim': ('oom-kill', [kernel_oom(unit_b, SLICE, pid=1),
                                                         kernel_oom(unit_a, unit_a, pid=2)], a,
                                            'turn'),
-            'the whole host': ('oom-kill', [kernel_oom(unit_a)], a, 'unknown'),
             'another limit': ('oom-kill', [kernel_oom(unit_a, '/devloop.slice')], a, 'unknown'),
             'no line': ('oom-kill', [], a, 'unknown'),
+            # A global OOM of the host (#1233): the kernel's line of the unit has no limit of a
+            # cgroup, only global_oom, over the memory of the whole host.
+            'the whole host': ('oom-kill', [kernel_oom(unit_a)], a, 'host'),
+            'the whole host, after another victim': (
+                'oom-kill', [kernel_oom('/user.slice/user-1000.slice', pid=1),
+                             kernel_oom(unit_a, pid=2)], a, 'host'),
+            # Not established: a global OOM of other processes only, in the same seconds as the
+            # oom-kill of the unit (the coincidence of the times proves nothing), ...
+            'the whole host, other processes only': (
+                'oom-kill', [kernel_oom('/user.slice/user-1000.slice', pid=1),
+                             kernel_oom('/system.slice/other.service', pid=2),
+                             kernel_oom(unit_b, pid=3)], a, 'unknown'),
+            # ... a global OOM of a part of the memory only, a cpuset or a policy, ...
+            'a cpuset': ('oom-kill', [kernel_oom(unit_a, constraint='CONSTRAINT_CPUSET')], a,
+                         'unknown'),
+            'a memory policy': ('oom-kill', [kernel_oom(unit_a,
+                                                        constraint='CONSTRAINT_MEMORY_POLICY')],
+                                a, 'unknown'),
+            # ... a line of the unit without the context of the OOM (cut, or of another form).
+            'no context': ('oom-kill', [kernel_oom(unit_a).replace(',global_oom', '')], a,
+                           'unknown'),
         }
         for name, (result, kernel_log, turn_id, limit) in cases.items():
             with self.subTest(name):

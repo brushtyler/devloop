@@ -11,7 +11,7 @@
 #       lista ENV_NAMES (come ENV_NAMES di devloop/turnunit.py); COMANDO: una delle tre CLI di
 #       ~/.local/bin dell'utente degli agent o /usr/bin/bash. Esce con il codice del comando, e
 #       scrive per ultima su stderr la riga "devloop-turn-unit: unit=... result=... closed=...",
-#       con Result=oom-kill anche "oom_limit=turn|turns|unknown" (oom_limit, #1174).
+#       con Result=oom-kill anche "oom_limit=turn|turns|host|unknown" (oom_limit, #1174, #1233).
 #   stop ID      ferma l'unità: ogni processo del suo cgroup riceve il segnale
 #   status ID    stampa la riga dell'unità; 0 se è ferma con il cgroup vuoto, 1 altrimenti
 #   sweep        ferma e toglie le unità del progetto rimaste, e i /tmp dei turni senza unità
@@ -213,10 +213,13 @@ outcome() {
 # (#1174), dalla prima riga "oom-kill:" del log del kernel, dal secondo SINCE, il cui task_memcg è
 # l'unità: turn, se il suo oom_memcg è l'unità (il MemoryMax= del turno, TURN_MEMORY_MAX); turns,
 # se è la slice dei turni (il MemoryMax= comune, TURNS_MEMORY_MAX, ADR 0011, 2.2: il kernel ferma
-# il turno con il processo più grande, anche se il limite lo ha fatto superare un altro); unknown
-# senza una riga dell'unità, con un altro limite (l'host intero, un'altra slice) o con un log che
-# non si legge. Il journal scrive il log del kernel poco dopo: fino a tre letture, a un secondo
-# l'una dall'altra. La riga resta nel journal dell'host: nel risultato va solo la parola.
+# il turno con il processo più grande, anche se il limite lo ha fatto superare un altro); host,
+# se la riga non ha oom_memcg ma global_oom, con constraint=CONSTRAINT_NONE (#1233): è finita la
+# memoria dell'host intero, non un limite di un cgroup; unknown senza una riga dell'unità, con un
+# altro limite (un'altra slice, un cpuset, una policy della memoria) o con un log che non si
+# legge. Mai dalla sola coincidenza dei tempi: conta solo la riga il cui task_memcg è l'unità. Il
+# journal scrive il log del kernel poco dopo: fino a tre letture, a un secondo l'una dall'altra.
+# La riga resta nel journal dell'host: nel risultato va solo la parola.
 oom_limit() {
     local unit=$1 since=$(($2 - 1)) rel=${CGROUP#/sys/fs/cgroup} line='' memcg='' i
     for i in 1 2 3; do
@@ -233,6 +236,9 @@ oom_limit() {
         printf turn
     elif [ -n "$memcg" ] && [ "$memcg" = "$rel" ]; then
         printf turns
+    elif [ -z "$memcg" ] && [[ $line == *oom-kill:constraint=CONSTRAINT_NONE,* ]] \
+        && [[ $line == *,global_oom,task_memcg=* ]]; then
+        printf host
     else
         printf unknown
     fi

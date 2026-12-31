@@ -555,8 +555,9 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(exceeded(self.run_of(oom_kills=None, unit_oom=True), history,
                                   Thresholds(), 100)['oom'], {'count': 1, 'source': 'unit'})
         # The limit the helper established (#1174); none when it is not established.
+        # A global OOM of the host (#1233) is a field of its own, not a limit.
         for limit, detail in (('turn', {'limit': 'turn'}), ('turns', {'limit': 'turns'}),
-                              ('unknown', {}), (None, {})):
+                              ('host', {'host': True}), ('unknown', {}), (None, {})):
             with self.subTest(limit=limit):
                 found = exceeded(self.run_of(oom_kills=2, unit_oom=True, unit_oom_limit=limit),
                                  history, Thresholds(), 100)
@@ -839,6 +840,9 @@ class DispatcherAlertTests(unittest.TestCase):
         cases = {'turn': ('oltre il limite di memoria del turno', 'TURNS_MEMORY_MAX'),
                  'turns': ("comune ai turni dell'host (`TURNS_MEMORY_MAX`), non quello del turno",
                            'oltre il limite di memoria del turno'),
+                 # #1233: the memory of the whole host, not a limit of the turns.
+                 'host': ("è finita la memoria dell'host intero (un OOM globale), non oltre il "
+                          'limite di memoria del turno', 'non è accertato'),
                  'unknown': ('non è accertato', 'oltre il limite di memoria del turno')}
         for limit, (said, unsaid) in cases.items():
             with self.subTest(limit=limit):
@@ -865,6 +869,21 @@ class DispatcherAlertTests(unittest.TestCase):
         # The text of ``oom`` the dispatcher before #847 chose, with its fields.
         text = TEXTS.texts(CFG.language)('test_cost_oom', **entry['due']['oom'])
         self.assertIn('ha terminato 1 processi', text)
+
+    def test_a_pending_alert_of_a_global_oom_is_rendered_by_the_code_before_it(self):
+        """#1233, a revert: a pending alert ``oom`` of a global OOM of the host has no
+        ``limit``, which a dispatcher before #1233 would turn into a text it does not have: it
+        renders it with the text of the limit not established, and it is not stuck."""
+        from devloop.dispatcher import TEXTS
+        d = self.make([dict(QUIET, oom_kills=1, unit_oom=True, unit_oom_limit='host')])
+        with mock.patch.object(d, '_publish_alert', side_effect=RuntimeError('down')):
+            d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
+        (entry,) = d.test_cost.pending()
+        detail = entry['due']['oom']
+        self.assertEqual(detail, {'count': 1, 'source': 'unit', 'host': True})
+        # The key the dispatcher before #1233 chose: no ``limit``, the text of ``unit``.
+        text = TEXTS.texts(CFG.language)('test_cost_oom_unit', **detail)
+        self.assertIn('non è accertato', text)
 
     def test_a_sigkill_the_tests_send_alerts_only_with_a_sign_of_pressure(self):
         """#869: a selection whose tests kill their own processes, on a host without memory
