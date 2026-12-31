@@ -21,7 +21,8 @@ from pathlib import Path
 
 from devloop import events
 from helpers.ops import (BASH, FAKE_AGENT, FAKE_DEVLOOP, FAKE_SENTINEL, FAKE_SUPERVISOR, ME, OPS,
-                         OpsTestCase, host_maintenance, operator_pause, render, roles_off)
+                         OpsTestCase, host_maintenance, operator_pause, render, roles_off,
+                         write_maintenance)
 import test_ops_migrate_guides
 
 # The sections and the commands of ops/host/migrate.md, with the helpers of RootStepsGuideTests
@@ -984,9 +985,9 @@ class RoleWaitTests(WakeUpCase):
                 # Launched again, it waits in maintenance (not again "in corso").
                 proc = self.background(*args)
                 self.until(lambda: self.in_maintenance(role), 'the wait in maintenance')
-                # The expiry, if nobody ends it: once.
-                maintenance.write_text(f'{now - 600} manutenzione {now - 1} '
-                                       'Comando devloop (#588)\n')
+                # The expiry, if nobody ends it: once. Rewritten as devloop writes it, by a
+                # rename: a read during a truncation would see no maintenance, "finita" (#1235).
+                write_maintenance(maintenance, now - 600, now - 1, 'Comando devloop (#588)')
                 out, err = proc.communicate(timeout=20)
                 self.assertTrue(out.startswith(
                     "manutenzione: scaduta: la manutenzione dell'host dal "), out + err)
@@ -1018,7 +1019,7 @@ class RoleWaitTests(WakeUpCase):
         proc = self.background()
         self.until(lambda: self.in_maintenance('supervisor'), 'the wait in maintenance')
         expiry = now + 7200
-        maintenance.write_text(f'{now - 5} manutenzione {expiry} Comando devloop (#588)\n')
+        write_maintenance(maintenance, now - 5, expiry, 'Comando devloop (#588)')
         out, err = proc.communicate(timeout=20)
         when = datetime.datetime.fromtimestamp(expiry, datetime.timezone.utc)
         self.assertEqual((proc.returncode, out.count('\n')), (0, 1), out + err)
