@@ -27,13 +27,25 @@ def module_path(name):
     return path if path.is_file() else None
 
 
+def dotted(node):
+    """The dotted name of ``node`` (``ops``, ``helpers.ops``), or None for another expression."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = dotted(node.value)
+        return f'{prefix}.{node.attr}' if prefix else None
+    return None
+
+
 def base_name(node):
-    """The name of the base ``node``: ``Name`` alone, ``module.Name`` as the module and the
-    name, anything else as None."""
+    """The name of the base ``node``: ``Name`` alone, ``module.Name`` (``ops.OpsTestCase``,
+    ``helpers.ops.OpsTestCase``) as the dotted module and the name, anything else as None."""
     if isinstance(node, ast.Name):
         return None, node.id
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        return node.value.id, node.attr
+    if isinstance(node, ast.Attribute):
+        module = dotted(node.value)
+        if module:
+            return module, node.attr
     return None, None
 
 
@@ -53,13 +65,19 @@ class Modules:
                 if isinstance(node, ast.ImportFrom) and node.module and not node.level:
                     source = module_path(node.module)
                     for alias in node.names:
-                        if source:
+                        # ``from helpers import ops`` imports a module, used as ``ops.Name``.
+                        submodule = module_path(f'{node.module}.{alias.name}')
+                        if submodule:
+                            modules[alias.asname or alias.name] = submodule
+                        elif source:
                             imported[alias.asname or alias.name] = (source, alias.name)
                 elif isinstance(node, ast.Import):
                     for alias in node.names:
+                        # ``import helpers.ops as ops`` binds ``ops``; ``import helpers.ops``
+                        # is used as ``helpers.ops``, the dotted name of the module itself.
                         source = module_path(alias.name)
-                        if source and not alias.asname and '.' not in alias.name:
-                            modules[alias.name] = source
+                        if source:
+                            modules[alias.asname or alias.name] = source
             self.parsed[path] = (tree, classes, imported, modules)
         return self.parsed[path]
 
@@ -160,6 +178,38 @@ class OpsBashSkipTests(unittest.TestCase):
             path = Path(tmp) / 'test_ops_synthetic.py'
             path.write_text(source, encoding='utf-8')
             self.assertEqual(redundant_skips(Modules(), path), [8, 10, 13, 16, 19])
+
+    def test_the_check_follows_the_modules_imported_under_another_name(self):
+        # The bases reached through a module imported with an alias (`import helpers.ops as
+        # ops`, `import test_ops_wait as wait`), with its dotted name (`import helpers.ops`)
+        # or from its package (`from helpers import ops as h`): each is a subclass of
+        # OpsTestCase, and its skip on Bash counts.
+        source = (
+            'import unittest\n'
+            'import helpers.ops\n'
+            'import helpers.ops as ops\n'
+            'import test_ops_wait as wait\n'
+            'from helpers import ops as h\n'
+            'from helpers.ops import BASH\n'
+            f'{SKIP}(BASH is None, "bash")\n'                                 # 7
+            'class A(ops.OpsTestCase):\n'
+            '    pass\n'
+            f'{SKIP}(BASH is None, "bash")\n'                                 # 10
+            'class B(wait.WakeUpCase):\n'
+            '    pass\n'
+            f'{SKIP}(BASH is None, "bash")\n'                                 # 13
+            'class C(helpers.ops.DevloopCommandCase):\n'
+            '    pass\n'
+            f'{SKIP}(BASH is None, "bash")\n'                                 # 16
+            'class D(h.OpsTestCase):\n'
+            '    pass\n'
+            f'{SKIP}(BASH is None, "bash")\n'
+            'class E(unittest.TestCase):\n'
+            '    pass\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test_ops_synthetic.py'
+            path.write_text(source, encoding='utf-8')
+            self.assertEqual(redundant_skips(Modules(), path), [7, 10, 13, 16])
 
 
 if __name__ == '__main__':
