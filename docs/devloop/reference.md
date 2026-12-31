@@ -4002,9 +4002,13 @@ the limit of GitHub, not the wait: each keeps it in its own `state_dir`. The sec
 learns of a limit the first already met from a call of its own, sent and refused, then waits
 for the same end GitHub declares, with its own episode, its own lines in its `run.log`, and its
 own end at its first call after the wait; its checkpoints and the cursor of its `devloop watch`
-stay its own. With N projects on an installation, each limit costs N refused calls, one per
-project, never more (#1246, `tests/test_devloop_api_limit_projects.py`). No coordination
-between the projects of an installation is implemented (#1158).
+stay its own. With N projects on an installation whose calls follow one another, as in the
+simulation of #1246 (`tests/test_devloop_api_limit_projects.py`), each limit costs N refused
+calls, one per project. That is not a bound: the wait is read before a call and written only
+after its answer, so the calls a process has already sent when another one meets the limit
+are sent and refused too, in the same project or in another one; a wait that GitHub extends
+costs more calls again. No coordination between the projects of an installation is
+implemented (#1158).
 
 ### The checkpoints of the paginated reads
 

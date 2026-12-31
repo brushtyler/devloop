@@ -1,11 +1,14 @@
 """The limit of the GitHub API with two projects of the same installation (#1246, the residue of
 #1158): two projects of devloop, each with its own state_dir, served by the same shared set of
 apps, so by the same installation and the same limit of GitHub. The tests reproduce it offline,
-with the answers of `gh` simulated, and record the properties of today without changing them:
+with the answers of `gh` simulated, and record the properties of today without changing them.
+The calls of the tests follow one another; none is sent while another is waiting for its answer:
 
 - each project learns of the limit from a call of its own, sent and refused: after the limit of
   the first, the second sends one call for its identity, whatever process of it calls first, and
-  nothing more until the end of the wait;
+  nothing more until the end of the wait. With calls already sent when the limit is met, by
+  another process of either project, those are refused too: the wait is read before a call and
+  written after its answer, so one call per project is what these tests show, not a bound;
 - each tells the primary limit, the secondary limit and the refusal of a permission apart, and
   waits for the end that GitHub declares;
 - each opens its own episode in its own ``api-limit.json``, logs its own opening and its own end,
@@ -29,19 +32,21 @@ from types import SimpleNamespace
 from devloop import apilimit, apipages
 from devloop.apilimit import EXTENDED, OPENED, PRIMARY, SECONDARY, Limits
 from devloop.github import GitHub, GitHubError, GitHubRateLimited
-from devloop.watch import LIMITED, Watcher
+from devloop.watch import LIMITED, Watcher, load_state
 
 from test_devloop_api_limit import (COMMENTS, NO_PRS, PERMISSION, PRIMARY_GRAPHQL, PRIMARY_REST,
                                     T0, Wall, included)
 from test_devloop_api_limit import SECONDARY as SECONDARY_TEXT
 from test_devloop_api_pages import Pager, comment
-from test_devloop_watch import TRUST, Clock, Gh246
+from test_devloop_watch import OPERATOR, TRUST, Clock, Gh246
 
 # The app of the shared set: the same identity, and the same installation, in both projects.
 SLUG = 'dl-dispatcher'
 # The wait of the limit of the installation, from the call that spent its last call.
 WAIT = 900
 UNAVAILABLE = 'gh: Service Unavailable (HTTP 503)'
+# The line of the baseline of the watch of each project, with its one open issue.
+BASELINE = '10:00 watch baseline: 0 open PRs, 1 open issues'
 
 
 class Installation:
@@ -99,6 +104,12 @@ class Installation:
 def answer(argv):
     """GitHub's answer to the reads of the tests: no open PR, one comment of #7."""
     return (0, NO_PRS, '') if argv[1:3] == ['api', 'graphql'] else (0, COMMENTS, '')
+
+
+def issue(number, title):
+    """An open issue of the operator, without labels, as the reads of the watch give it."""
+    return {'number': number, 'title': title, 'labels': [],
+            'author': {'login': OPERATOR, 'is_bot': False}}
 
 
 def through(runner):
@@ -321,20 +332,30 @@ class CheckpointTests(ProjectsCase):
                               project.logged)
 
     def test_the_watch_of_each_project_waits_and_keeps_its_cursor(self):
-        """`devloop run` of the first project meets the limit. Its `devloop watch` sends nothing;
-        that of the second, which the wait of the first does not hold, sends one call, refused,
-        and its `devloop run` then nothing. Both rounds are ``LIMITED``, each cursor stays as the
-        latest complete round left it; after the wait each watch reads again and each episode
-        ends in its own project."""
+        """Each project has its `devloop watch` with a state of its own: an open issue of its
+        own. `devloop run` of the first project meets the limit. Its watch sends nothing; that
+        of the second, which the wait of the first does not hold, sends one call, refused, and
+        its `devloop run` then nothing. Both rounds are ``LIMITED``, each cursor stays as the
+        latest complete round left it. During the wait each repository changes: after it each
+        watch reports the events of its own project once, compared with its own state and not
+        from a new baseline, and each episode ends in its own project."""
         installation = Installation(self.wall, PRIMARY)
+        issues = {'a': 5, 'b': 8}
         for project in (self.a, self.b):
-            project.runner, project.err = Gh246(), []
+            number = issues[project.name]
+            project.runner, project.err, project.out = Gh246(), [], []
+            project.runner.issues = [issue(number, f'Crash of {project.name}')]
+            project.clock = Clock()
             project.cursor = project.state_dir / 'watch-state.json'
             project.watcher = Watcher(
                 project.client(installation, through(project.runner), process=True), TRUST,
-                project.cursor, now=Clock().now, out=lambda line: None, err=project.err.append)
+                project.cursor, now=project.clock.now, out=project.out.append,
+                err=project.err.append)
             self.assertEqual(project.watcher.round(), [])
+            self.assertEqual(project.out, [BASELINE])
+            self.assertEqual(sorted(load_state(project.cursor)['issues']), [str(number)])
         saved = {p.name: p.cursor.read_bytes() for p in (self.a, self.b)}
+        self.assertNotEqual(saved['a'], saved['b'])
         installation.left = 0
         with self.assertRaises(GitHubRateLimited):
             self.a.client(installation).open_prs()
@@ -354,17 +375,42 @@ class CheckpointTests(ProjectsCase):
                 self.assertIn('devloop watch: round stopped by the primary limit of the GitHub '
                               f'API: next round in {left}s', project.err)
                 self.assertEqual(len(project.lines('refused by the')), 1)
-        # After the wait: each watch reads, and ends the episode of its own project only.
+        # During the wait the issue of each project is closed and another one is opened, each in
+        # its own repository; a round of either watch, its clock moved on, sends nothing and
+        # keeps its cursor.
+        opened = {'a': 6, 'b': 9}
+        for project in (self.a, self.b):
+            project.runner.states[issues[project.name]] = {'state': 'closed',
+                                                           'state_reason': 'completed'}
+            project.runner.issues = [issue(opened[project.name], f'Bug of {project.name}')]
+        self.wall.t = T0 + WAIT - 1
+        for project in (self.a, self.b):
+            project.clock.t = WAIT - 1
+            self.assertIs(project.watcher.round(), LIMITED)
+            self.assertEqual(project.cursor.read_bytes(), saved[project.name])
+        self.assertEqual({p: len(installation.sent(p)) for p in 'ab'},
+                         {'a': sent['a'], 'b': sent['b'] + 1})
+        # After the wait: each watch compares with its own state and reports the events of its
+        # own project, and ends the episode of its own project only.
         self.wall.t = T0 + WAIT
-        self.assertEqual(self.a.watcher.round(), [])
+        for project in (self.a, self.b):
+            project.clock.t = WAIT
+        self.assertEqual(self.a.watcher.round(), [
+            'new issue #6 [] Bug of a', 'issue #5 closed (completed): Crash of a'])
         self.assertIsNotNone(self.a.limits.episode(SLUG).resumed_at)
         self.assertIsNone(self.b.limits.episode(SLUG).resumed_at)
-        self.assertEqual(self.b.watcher.round(), [])
+        self.assertEqual(self.b.watcher.round(), [
+            'new issue #9 [] Bug of b', 'issue #8 closed (completed): Crash of b'])
         self.assertIsNotNone(self.b.limits.episode(SLUG).resumed_at)
         for project in (self.a, self.b):
-            self.assertTrue(project.cursor.exists())
-            self.assertEqual(sorted(p.name for p in project.state_dir.iterdir()),
-                             [apilimit.FILE, apilimit.LOCK, 'watch-state.json'])
+            with self.subTest(project=project.name):
+                # Once: the next round has no news, and the baseline stays the first one.
+                self.assertEqual(project.watcher.round(), [])
+                self.assertEqual(project.out, [BASELINE])
+                self.assertEqual(sorted(load_state(project.cursor)['issues']),
+                                 [str(opened[project.name])])
+                self.assertEqual(sorted(p.name for p in project.state_dir.iterdir()),
+                                 [apilimit.FILE, apilimit.LOCK, 'watch-state.json'])
 
 
 class ExpectedTests(ProjectsCase):
@@ -373,7 +419,8 @@ class ExpectedTests(ProjectsCase):
         # What the diagnosis of #1246 finds undesired, marked as an expected failure: the wait
         # of the first project is in its own state_dir, so the second, on the same installation
         # and so under the same limit, sends a call of its own into it, refused, and with N
-        # projects N - 1 calls; GitHub asks not to call during a secondary limit. Today the
+        # projects calling one after the other N - 1 calls, more with calls already sent;
+        # GitHub asks not to call during a secondary limit. Today the
         # call is sent (``LimitTests``): the assertion fails. A coordination between the
         # projects of the same installation, still to be decided (#1158), makes this test
         # pass, and its decorator goes away.
