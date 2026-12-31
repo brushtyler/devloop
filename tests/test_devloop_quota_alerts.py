@@ -399,13 +399,29 @@ class DispatcherQuotaAlertTests(unittest.TestCase):
     def test_the_queue_goes_on_with_the_work_that_can_still_run(self):
         """A group beyond its threshold is an alert, not a stop: the review of the same tick
         runs, on the same group."""
+        gh = self.review_with(reading(five=95, seven=85))
+        (body,) = [b for n, b in gh.comments if n == 99]
+        self.assertIn('`quota_week`', body)
+        self.assertIn('`quota_short`', body)
+        self.notifier.notify.assert_not_called()
+
+    def test_the_turns_of_a_group_not_read_still_run(self):
+        """A ``quota_stale`` is an alert, not a stop either (#1248): the review of the same tick
+        runs, on the group whose quota is unknown."""
+        gh = self.review_with(reading(at=NOW - 3 * HOUR, seven=40))
+        (body,) = [b for n, b in gh.comments if n == 99]
+        self.assertIn('`quota_stale`', body)
+
+    def review_with(self, latest):
+        """A tick with a review of claude, the latest reading of its group ``latest``: it runs.
+        Returns the fake GitHub of the tick."""
         data = with_agent('claude')
-        data['roles']['implementer'] = 'codex'
-        data['roles']['reviewers'] = ['claude']
+        # A copy of the roles: with_agent shares them with DATA, which other modules read.
+        data['roles'] = dict(data['roles'], implementer='codex', reviewers=['claude'])
         cfg = dataclasses.replace(config.parse_config(data), run=RunPolicy(alert_issue=99))
         gh = LedgerGH()
         store = Store(self.state, clock=self.clock)
-        store.record('claude', reading(five=95, seven=85))
+        store.record('claude', latest)
         alerts = Alerts(self.state, clock=self.clock)
         cli = FakeClaudeCLI((0, SUCCESS_BOTH_WINDOWS, ''))
         runner = agents.AgentRunner(self.state / 'logs', 10, run=cli, clock=self.clock)
@@ -419,10 +435,7 @@ class DispatcherQuotaAlertTests(unittest.TestCase):
         d.snapshot = lambda: Snapshot([p], [], [])
         self.assertEqual(d.tick(), [Action('review', 100)])
         self.assertEqual(len(cli.calls), 1)
-        (body,) = [b for n, b in gh.comments if n == 99]
-        self.assertIn('`quota_week`', body)
-        self.assertIn('`quota_short`', body)
-        self.notifier.notify.assert_not_called()
+        return gh
 
 
 class EpisodeTests(unittest.TestCase):
@@ -776,6 +789,96 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         self.assertEqual(envelope_fields(text)['condition'], 'quota_stale')
         self.assertEqual(envelope_fields(text)['self-unblock'], 'not available')
         self.assertIn('`quota_stale`, reading too old: group `claude`, no reading', text)
+
+    STALE_ACTIONS = {  # (#1248) the action of a quota_stale: idle, or turns without a reading
+        ('en', False): ('the current quota of quota group `claude` is unknown: it needs a new '
+                        'valid reading, from an ordinary turn of the group or from a reader '
+                        'already configured for it; the reset of a window gives none'),
+        ('en', True): ('the current quota of quota group `claude` is unknown, and its recent '
+                       'turns gave no reading: check the telemetry of the quota already '
+                       'provided for (the turns of the group and their records); a new valid '
+                       'reading ends it'),
+        ('it', False): ('la quota corrente del gruppo di quota `claude` è sconosciuta: serve '
+                        'una nuova lettura valida, da un turno ordinario del gruppo o da un '
+                        'lettore già configurato per il gruppo; la ricarica di una finestra non '
+                        'ne dà una'),
+        ('it', True): ('la quota corrente del gruppo di quota `claude` è sconosciuta, e i suoi '
+                       'turni recenti non riportano letture: verificare la telemetria della '
+                       'quota già prevista (i turni del gruppo e i loro record); una nuova '
+                       "lettura valida chiude l'episodio"),
+    }
+
+    def stale_notice(self, language, missed_at=None, read_at=None):
+        """The one notice of a ``quota_stale`` of claude at ``NOW``: its latest reading at
+        ``read_at`` (None: none), its latest turn without one at ``missed_at``. The episode
+        ends with a new valid reading, once, and nothing is told again."""
+        self.state = Path(tempfile.mkdtemp(dir=self.state))
+        Box.sent = []
+        self.clock.now = NOW
+        d = self.make(language=language)
+        if read_at is not None:
+            self.store.record('claude', reading(at=read_at, seven=40))
+        if missed_at is not None:
+            self.clock.now = missed_at
+            self.quota_alerts.expect('claude')
+            self.clock.now = NOW
+        d._watch_quota()
+        d._watch_quota()
+        (text,) = Box.sent
+        fields = envelope_fields(text)
+        self.assertEqual((fields['condition'], fields['event']), ('quota_stale', 'activation'))
+        self.assertEqual(fields['self-unblock'], 'not available')  # no reset gives a reading
+        self.assertIn('`claude`', fields['stopped'])
+        self.assertIn('proseguono' if language == 'it' else 'still run', fields['stopped'])
+        self.assertEqual(fields['unblock-by'], 'the operator, or the assistant of the control '
+                         'plane' if language == 'en' else
+                         "l'operatore, o l'assistente del piano di controllo")
+        self.clock.now += 60
+        self.store.record('claude', reading(at=self.clock.now, seven=40))
+        d._watch_quota()
+        d._watch_quota()
+        self.assertEqual([envelope_fields(t)['event'] for t in Box.sent],
+                         ['activation', 'resolution'])
+        return fields['unblock-action'], text
+
+    def test_a_reading_too_old_of_an_idle_group_asks_for_a_new_reading(self):
+        for language in ('en', 'it'):
+            with self.subTest(language=language):
+                # No turn since the reading, or only one before it: the group was idle.
+                for missed in (None, NOW - 4 * HOUR):
+                    action, text = self.stale_notice(language, missed_at=missed,
+                                                     read_at=NOW - 3 * HOUR)
+                    self.assertEqual(action, self.STALE_ACTIONS[language, False])
+                    self.assertIn(f'{iso(NOW - 3 * HOUR)}', text)
+
+    def test_turns_without_a_reading_ask_for_the_check_of_the_telemetry(self):
+        for language in ('en', 'it'):
+            with self.subTest(language=language, reading='too old'):
+                action, _ = self.stale_notice(language, missed_at=NOW - HOUR,
+                                              read_at=NOW - 3 * HOUR)
+                self.assertEqual(action, self.STALE_ACTIONS[language, True])
+            with self.subTest(language=language, reading='absent'):
+                action, text = self.stale_notice(language, missed_at=NOW - 3 * HOUR)
+                self.assertEqual(action, self.STALE_ACTIONS[language, True])
+                self.assertIn('no reading' if language == 'en' else 'nessuna lettura', text)
+
+    def test_the_other_kinds_keep_their_action(self):
+        for language, action in (
+                ('en', 'change the models of the agents of quota group `claude` in the '
+                       'projects (their models and fallbacks), or wait for its reset'),
+                ('it', 'cambiare i modelli degli agent del gruppo di quota `claude` nei '
+                       'progetti (i loro modelli e le riserve), o attendere la ricarica')):
+            with self.subTest(language=language):
+                self.state = Path(tempfile.mkdtemp(dir=self.state))
+                Box.sent = []
+                d = self.make(language=language)
+                self.store.record('claude', reading(seven=85))
+                self.memory.record_group('claude', 'quota', NOW + 2 * HOUR)
+                d._watch_quota()
+                self.assertEqual(
+                    {envelope_fields(t)['condition']: envelope_fields(t)['unblock-action']
+                     for t in Box.sent},
+                    {'quota_week': action, 'quota_exhausted': action})
 
     def test_a_failed_send_is_tried_again_and_never_duplicated(self):
         d = self.make()
