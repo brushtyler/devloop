@@ -149,6 +149,14 @@ The review records `resync` with the reason `base_changed`, the approved round a
 (`from`), and its comment says it does not count; the revocation comment says so too. A new
 commit of the implementer in the meantime changes the head, and its review counts as before.
 
+**Known limit (#1240).** The CI that goes with the new review is the one already on that head:
+the dispatcher reads the checks by commit, and the receipt binds the base, not the CI. A
+`pull_request` run starts on the merge commit with the base of its push, and does not start
+again when the base advances. So the approval on the new base can rest on the CI of the merge
+with the old one, even when the base touched a file of the PR. How to attest the integration
+with the current base is decided separately; `tests/test_devloop_base_revocation.py` documents
+today's outcome.
+
 ## Failed agent turns
 
 The escalation of a failed agent turn names its local log, `<time>-<label>-<agent>.log` in
