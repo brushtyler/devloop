@@ -6638,7 +6638,11 @@ monitor durante una domanda interattiva»):
   (`heartbeat/supervisor.delivered`) o la consegna fallita (`heartbeat/supervisor.delivery-failed`)
   non è presa in carico, conta gli eventi scritti dopo e i messaggi della casella in
   `rest/supervisor.pending`, senza consumarli: il supervisore li riceve tutti quando rilancia la
-  sveglia. Non scrive nella sessione, non conferma domande e non ritenta azioni;
+  sveglia. Non scrive nella sessione, non conferma domande e non ritenta azioni. «Dopo» è per
+  numero dell'evento: `host/role-wait.sh` scrive nella sveglia consegnata il suo cursore del
+  flusso (`"<ora> cursore=<id>:<numero> avvio=<avvio>"`), e la sentinella conta gli eventi dopo
+  l'ultimo che la sveglia ha letto, anche nello stesso secondo della consegna; una consegna scritta
+  senza il cursore (dalla copia di prima) si confronta con l'ora, compreso il suo secondo;
 - **il watchdog** aggiunge al perché della sveglia senza risposta, o della consegna fallita, ciò che
   la sentinella ha rilevato, o la sentinella non attiva, con la chiave di prima: un avviso solo per
   consegna; **`check-host.sh`** legge il pannello della sessione come l'utente del ruolo, senza
@@ -6646,8 +6650,8 @@ monitor durante una domanda interattiva»):
   proceed?») conta ora fra le domande interattive anche per la consegna in tmux, che non vi manda
   tasti.
 
-Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS_DIR` con `lib.sh`
-e la copia del runbook `roles/supervisor.md`, `WATCHDOG_OPS_DIR` con `lib.sh`,
+Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS_DIR` con `lib.sh`,
+`host/role-wait.sh` e la copia del runbook `roles/supervisor.md`, `WATCHDOG_OPS_DIR` con `lib.sh`,
 `host/role-sentinel.sh` e `host/role-watchdog.sh`), che il pin non aggiorna, la sentinella in
 esecuzione, che gira la copia di prima finché non la si riavvia, e una **ACL nuova**: `--x` della
 sentinella (`SENTINEL_USER`) su `COORDINATION_DIR/heartbeat/`, per leggere per nome la sveglia
@@ -6673,8 +6677,8 @@ successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-6
    codice 0, fermarsi;
 
 2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
-   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/roles/supervisor.md`,
-   `WATCHDOG_OPS_DIR/lib.sh`, `WATCHDOG_OPS_DIR/host/role-sentinel.sh` e
+   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`, `WATCHDOG_OPS_DIR/lib.sh`, `WATCHDOG_OPS_DIR/host/role-sentinel.sh` e
    `WATCHDOG_OPS_DIR/host/role-watchdog.sh`, e la riga `setfacl -m u:<SENTINEL_USER>:--x` su
    `COORDINATION_DIR/heartbeat`; le righe `systemctl enable --now` del watchdog e della sentinella
    ci sono a ogni esecuzione. Un'altra azione che il passo non spiega vuol dire che l'host non

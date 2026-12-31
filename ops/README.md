@@ -1642,8 +1642,9 @@ altro ruolo lo gestisce, e il watchdog manda un avviso all'operatore e lascia un
 **Le sveglie consegnate** (#1003). Un battito con il periodo di ore non basta: un supervisore
 fermo dopo una sveglia, per esempio su una domanda interattiva della CLI, resterebbe «ok» fino a
 due periodi. `role-wait.sh` registra ogni sveglia consegnata, cioè ogni sua uscita con 0 con le
-righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora> avvio=<avvio>",
-664, con l'avvio di `start-role.sh` della sua sessione dal #1171), e lo toglie al suo avvio
+righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora>[
+cursore=<id>:<numero>] avvio=<avvio>", 664, con l'avvio di `start-role.sh` della sua sessione dal
+#1171 e, dal #1217, il suo cursore del flusso, per la sentinella), e lo toglie al suo avvio
 successivo, con o senza `--rest`, prima del battito: il ruolo ha risposto rilanciando la sveglia.
 La sveglia consegnata e la consegna fallita (`<ruolo>.delivery-failed`, "<ora> <motivo>
 avvio=<avvio>") contano solo se sono dell'avvio dell'ultimo battito o riposo

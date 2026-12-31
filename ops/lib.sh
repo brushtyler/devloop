@@ -2876,16 +2876,29 @@ ops_delivery_failed() {
 }
 
 # ops_delivered ROLE: l'ora (secondi dall'epoca) della sveglia consegnata a ROLE e non ancora
-# ripresa (#1003), da COORDINATION_DIR/heartbeat/ROLE.delivered ("<ora> avvio=<avvio>"), che
-# role-wait.sh scrive quando esce con le righe per il ruolo e toglie quando il ruolo la rilancia;
-# nulla, e 1, se non c'è o non è valida. La leggono il watchdog dei ruoli, check-host.sh e la
-# sentinella (#1217).
+# ripresa (#1003), da COORDINATION_DIR/heartbeat/ROLE.delivered ("<ora>[ cursore=<id>:<numero>]
+# avvio=<avvio>"), che role-wait.sh scrive quando esce con le righe per il ruolo e toglie quando il
+# ruolo la rilancia; nulla, e 1, se non c'è o non è valida. La leggono il watchdog dei ruoli,
+# check-host.sh e la sentinella (#1217).
 ops_delivered() {
     local at=''
     [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" ] || return 1
     read -r at _ <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" 2>/dev/null || return 1
     [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
     printf '%s\n' "$at"
+}
+
+# ops_delivered_cursor ROLE: il cursore del flusso della sveglia consegnata a ROLE (#1217), dal
+# campo "cursore=<id>:<numero>" di heartbeat/ROLE.delivered (ops_delivered): l'identità del flusso
+# e l'ultimo evento che la sveglia ha letto. Stampa "<id> <numero>"; nulla, e 1, senza il campo
+# (una consegna di role-wait.sh di prima del #1217, o senza cursore).
+ops_delivered_cursor() {
+    local line=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" ] || return 1
+    { IFS= read -r line || [ -n "$line" ]; } \
+        <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" 2>/dev/null || return 1
+    [[ $line =~ \ cursore=([0-9a-f]{1,64}):([0-9]{1,18})(\ |$) ]] || return 1
+    printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 }
 
 # ops_pending ROLE: ciò che la sentinella (role-sentinel.sh, #1217) ha rilevato per ROLE dopo una

@@ -154,9 +154,13 @@ esac''')
         self.assertIn('evento: ', done.stdout)
         self.assertIn('PR #1214 CI pass @abc1234', done.stdout)
         at = int(time.time()) - age
-        self.assertEqual((self.heartbeats / 'supervisor.delivered').read_text().split()[1],
-                         f'avvio={START}')
-        (self.heartbeats / 'supervisor.delivered').write_text(f'{at} avvio={START}\n')
+        # With the cursor of the wake-up after the event it gave (#1217): the sentinel tells the
+        # new events by their number.
+        identity = (self.stream.dir / 'id').read_text().strip()
+        _, cursor, start = (self.heartbeats / 'supervisor.delivered').read_text().split()
+        self.assertEqual(cursor, f'cursore={identity}:{self.stream._seq}')
+        self.assertEqual(start, f'avvio={START}')
+        (self.heartbeats / 'supervisor.delivered').write_text(f'{at} {cursor} {start}\n')
         (self.heartbeats / 'supervisor.session').write_text(
             f'{at - 5} devloop-supervisor {START}\n')
         (self.heartbeats / 'supervisor').write_text(f'{at - 5} 3600\n')
@@ -245,6 +249,32 @@ esac''')
         self.assertIn('il supervisore non è più fermo né in anomalia', done.stdout)
         self.assertEqual(len(self.messages('to-operator')), 1)
         self.assertNotIn('send-keys', self.tmux_log.read_text())
+
+    def test_an_event_in_the_second_of_the_delivery_is_told_by_its_number(self):
+        # The times of the stream and of the delivery have the precision of the second: an event
+        # written after the delivery in its very second is new, the one the wake gave is not.
+        base = (self.sentinel_dir / 'stream.cursor').read_text()
+        self.deliver()
+        given = int(self.clock)  # the second of the event the wake gave
+        delivered = self.heartbeats / 'supervisor.delivered'
+        _, cursor, start = delivered.read_text().split()
+        delivered.write_text(f'{given} {cursor} {start}\n')
+        self.pane.write_text(QUESTION)
+        self.publish('issue #1215 labeled agent:working by brushtyler-devloop-dispatcher[bot]',
+                     given)
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'consegnata alle {utc(given)}, e ci sono 1 eventi nuovi e 0 messaggi',
+                      done.stdout)
+        self.assertEqual(self.pending.read_text().split()[2:], ['1', '0'])
+        # A delivery without the cursor (written by the copy of role-wait.sh before #1217) goes
+        # by the time, its second included: both events, rather than none.
+        (self.sentinel_dir / 'stream.cursor').write_text(base)
+        self.pending.unlink()
+        delivered.write_text(f'{given} {start}\n')
+        done = self.sentinel()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.pending.read_text().split()[2:], ['2', '0'])
 
     def test_a_failed_delivery_on_a_question_is_followed_too(self):
         # The detached waiter of Codex (#1101) does not deliver on the question and records the

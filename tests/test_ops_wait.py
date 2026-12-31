@@ -460,8 +460,9 @@ class RoleWaitTests(WakeUpCase):
         before = int(time.time())
         done = self.wait('--period', '1')
         self.assertTrue(done.stdout.startswith('periodo:'), done.stdout)
-        # "<ora> avvio=<avvio>" (#1171): no start of start-role.sh here, so "-".
-        at, start = record.read_text().split()
+        # "<ora>[ cursore=<id>:<numero>] avvio=<avvio>" (#1171, #1217): no start of
+        # start-role.sh here, so "-".
+        at, *_, start = record.read_text().split()
         at = int(at)
         self.assertEqual(start, 'avvio=-')
         self.assertLessEqual(before, at)
@@ -1270,7 +1271,8 @@ class RoleSentinelTests(WakeUpCase):
                                    str(self.stream.dir), str(cursor), rotate],
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
-            return [line.split(' ', 2)[2] for line in done.stdout.splitlines()]
+            # "<numero> <ora> <HH:MM> <riga>" (#1217).
+            return [line.split(' ', 3)[3] for line in done.stdout.splitlines()]
         self.publish(['issue #1 labels +agent:ready'])
         self.assertEqual(read(), [])  # the base, at the end
         self.publish(['issue #7 labels +agent:needs-operator'])

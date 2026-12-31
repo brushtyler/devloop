@@ -27,8 +27,9 @@
 # sveglia consegnata che non ha ancora preso in carico (heartbeat/supervisor.delivered, #1003, o
 # il fallimento della consegna, heartbeat/supervisor.delivery-failed, #1101): per esempio la
 # sessione è ferma su una domanda interattiva della CLI, e nessuna sveglia è in attesa. Conta, con
-# il filtro della sveglia, gli eventi del flusso scritti dopo la consegna, e i messaggi della sua
-# casella, e li registra in COORDINATION_DIR/rest/supervisor.pending, "<consegna> <dal> <eventi>
+# il filtro della sveglia, gli eventi del flusso scritti dopo la consegna (per numero, dopo l'ultimo
+# che la sveglia ha letto, dal cursore che role-wait.sh scrive nella consegna; senza, per ora,
+# compreso il secondo della consegna), e i messaggi della sua casella, e li registra in COORDINATION_DIR/rest/supervisor.pending, "<consegna> <dal> <eventi>
 # <messaggi>", 644 (ops_pending di lib.sh), che il watchdog dei ruoli e check-host.sh mostrano.
 # Non consuma nulla: gli eventi restano nel flusso dopo il cursore del supervisore, che li riceve
 # tutti quando rilancia la sveglia; la sentinella non scrive nella sessione, non conferma domande
@@ -135,7 +136,8 @@ notify() {
 
 # Gli eventi del flusso dopo il cursore della sentinella (STATE/stream.cursor, "<id> <numero>
 # <inode> <posizione>": l'identità del flusso, l'ultimo evento letto, e dove riprendere nel
-# segmento corrente se non è ruotato), una riga ciascuno: "<ora in secondi> <HH:MM> <riga>". Come
+# segmento corrente se non è ruotato), una riga ciascuno: "<numero> <ora in secondi> <HH:MM>
+# <riga>", con il numero dell'evento nel flusso (per la presa in carico, #1217). Come
 # la sveglia dei ruoli (role-wait.sh, #689): il segmento corrente si legge da dove era rimasto
 # solo se il file aperto è ancora quello del cursore e gli eventi continuano senza salti;
 # altrimenti i due segmenti si leggono insieme e si controllano (gli inode dei file aperti contro
@@ -274,9 +276,9 @@ try:
     save(seq, inode, offset)
 except OSError:
     sys.exit(2)
-for _, stamp, hhmm, text in found:
+for number, stamp, hhmm, text in found:
     at = calendar.timegm(time.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ'))
-    print(at, hhmm, text)
+    print(number, at, hhmm, text)
 EOF
 }
 
@@ -312,13 +314,16 @@ drop_pending() {
 
 # pending ROLE EVENTI QUIETO: la presa in carico (#1217), con ROLE fuori dal riposo. Con una sveglia
 # consegnata e non ripresa (o una consegna fallita), aggiunge al registro rest/ROLE.pending gli
-# EVENTI di questo giro ("<ora> <HH:MM> <riga>") scritti dopo la consegna che svegliano ROLE, e vi
+# EVENTI di questo giro ("<numero> <ora> <HH:MM> <riga>") che svegliano ROLE, dopo l'ultimo letto
+# dalla sveglia (il cursore di heartbeat/ROLE.delivered, ops_delivered_cursor) o, senza, dall'ora
+# della consegna, compreso il suo secondo, e vi
 # scrive i messaggi della sua casella; QUIETO non vuoto (la pausa, la manutenzione, i ruoli
 # spenti) non conta eventi nuovi. Non tocca il cursore del ruolo né la sua sessione.
 HEARTBEAT_SAID=0
 pending() {
     local role=$1 events=$2 quiet=$3 file=$REST_DIR/$1.pending at fail old='' since='' count=0
-    local o_at='' o_since='' o_count='' messages line tmp ev_at hhmm text
+    local o_at='' o_since='' o_count='' messages line tmp ev_seq ev_at hhmm text
+    local cursor c_id after='' stream_id
     if ! [ -x "$COORDINATION_DIR/$COORDINATION_HEARTBEAT" ]; then
         [ "$HEARTBEAT_SAID" = 1 ] \
             || say "avviso: non attraverso $COORDINATION_DIR/$COORDINATION_HEARTBEAT (l'ACL di $SENTINEL_USER di setup-supervisor.sh, #1217): la sentinella non segue gli eventi di una sveglia consegnata e non ancora presa in carico" >&2
@@ -326,13 +331,19 @@ pending() {
         return 0
     fi
     HEARTBEAT_SAID=0
-    if ! at=$(ops_delivered "$role"); then
-        if fail=$(ops_delivery_failed "$role"); then
-            at=${fail%% *}
-        else
-            drop_pending "$role"
-            return 0
+    if at=$(ops_delivered "$role"); then
+        # Nuovi gli eventi dopo l'ultimo che la sveglia ha letto, per numero, anche nello stesso
+        # secondo della consegna; con il flusso sostituito dopo la consegna, tutti.
+        if cursor=$(ops_delivered_cursor "$role"); then
+            read -r c_id after <<<"$cursor"
+            { read -r stream_id <"$STREAM/id"; } 2>/dev/null || stream_id=''
+            [ "$stream_id" = "$c_id" ] || after=0
         fi
+    elif fail=$(ops_delivery_failed "$role"); then
+        at=${fail%% *}
+    else
+        drop_pending "$role"
+        return 0
     fi
     if line=$(ops_pending "$role"); then
         old=$line
@@ -340,9 +351,14 @@ pending() {
         [ "$o_at" != "$at" ] || { since=$o_since; count=$o_count; }
     fi
     if [ -z "$quiet" ] && [ -n "$events" ]; then
-        while read -r ev_at hhmm text; do
-            # Gli eventi dello stesso secondo della consegna sono quelli che la sveglia ha letto.
-            [ "$ev_at" -gt "$at" ] || continue
+        while read -r ev_seq ev_at hhmm text; do
+            # Senza il cursore della consegna (il suo fallimento, che non ha dato nulla, o una
+            # consegna di prima del #1217) per ora, compresi gli eventi dello stesso secondo.
+            if [ -n "$after" ]; then
+                [ "$ev_seq" -gt "$after" ] || continue
+            else
+                [ "$ev_at" -ge "$at" ] || continue
+            fi
             ops_role_event "$role" "$text" && count=$((count + 1))
         done <<<"$events"
     fi
@@ -440,7 +456,7 @@ round() {
             continue
         fi
         if [ -z "$why" ] && [ -n "$events" ]; then
-            while read -r at hhmm text; do
+            while read -r _ at hhmm text; do
                 [ "$at" -ge $((start - 1)) ] || continue
                 if ops_role_event "$role" "$text"; then
                     why="evento: $hhmm $text"
