@@ -2165,10 +2165,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.gh.edit_labels(number, remove=[lb.working])
         self.log(f'  issue #{number}: {why}; it does not start again: {lb.working} removed')
 
-    def _supervisor_authorization(self, number):
+    def _supervisor_authorization(self, number, checked=None):
         """Count, at the start of issue ``number``, the authorization of the supervisor that
         admits it (#943, ADR 0013, point 1): its ``agent:ready``, the latest, on an issue it
-        opened (``_supervisor_authorizes``). Returns True when
+        opened (``_supervisor_authorizes``). ``checked``: for a queued start (#1249), the
+        history its checks read first; when the latest ``agent:ready`` read here is no longer
+        its own (``_replaced``), ``Withdrawn``, before any count, comment or label. Returns True
+        when
         the issue may start: no such authorization is involved, or the journal recorded it
         within the daily cap (``DelegationPolicy.authorizations_cap``, the rule of the caps of
         ADR 0013), once per issue and text, so a start again does not count twice.
@@ -2186,6 +2189,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         history = self.gh.issue_history(number)
         if not self._supervisor_authorizes(history['author']):
             return True
+        replaced = self._replaced(checked, history)
+        if replaced:
+            raise Withdrawn(replaced)
         approved = ready_approval(history['labeled'], lb.ready,
                                   self._admitters(history['author']))
         if approved is None or approved[0] != supervisor:

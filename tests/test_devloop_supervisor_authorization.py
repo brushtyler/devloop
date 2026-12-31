@@ -413,6 +413,44 @@ class CapTests(OwnCase):
         self.assertEqual(self.ticked(d), [])
         self.assertEqual(len(self.refusals()), 1)
 
+    def test_a_label_replaced_after_the_readiness_check_counts_and_refuses_nothing(self):
+        # #1249: the label replaced right after the read of the readiness check, before the
+        # count of the authorizations. The count and the refusal at the cap refer to the label
+        # the checks admitted: a newer one withdraws the start first, with no count, no comment
+        # and no label changed, below the cap and at it. Both ways: the operator's label
+        # replaced by the supervisor's, and the supervisor's, with its reason, by the
+        # operator's.
+        for first, then in (('brushtyler', SUPERVISOR_LOGIN), (SUPERVISOR_LOGIN, 'brushtyler')):
+            for filled in (0, 10):
+                with self.subTest(first=first, filled=filled):
+                    d = self.make()
+                    self.fill(d, filled)
+                    self.reason()
+                    self.gh.ready(first)
+                    self.assertTrue(self.check(d)['ready'])
+                    actions = plan(d.snapshot(), self.cfg)
+                    self.assertEqual([(a.kind, a.number) for a in actions], [('implement', 7)])
+                    view = d._preflight_view
+
+                    def replaced(*args, view=view, then=then, **kwargs):
+                        read = view(*args, **kwargs)
+                        self.gh.ready(then)
+                        return read
+                    d._preflight_view = replaced
+                    turns = len(self.runner.calls)
+                    self.runner.outputs.append(implemented())  # the turn, should it start
+                    self.assertIsNone(d._run_action(actions[0], {}))
+                    self.assertEqual(len(self.runner.calls), turns)
+                    self.assertEqual(self.gh.created, [])
+                    self.assertEqual(self.gh.labels[7], {READY})
+                    self.assertEqual(self.refusals(), [])
+                    self.assertEqual(len(d.ledger.journal.authorizations()), filled)
+                    self.assertNotIn(7, self.counted(d))
+                    self.assertFalse(any('authorized by the supervisor' in m
+                                         or 'daily cap' in m for m in self.logs))
+                    self.assertIn(f'  issue #7: {READY} was added again, by {then}, after the '
+                                  'checks of the start; it does not start', self.logs)
+
     def test_the_tenth_of_the_day_starts(self):
         d = self.make()
         self.fill(d, 9)

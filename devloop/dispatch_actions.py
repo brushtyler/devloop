@@ -981,11 +981,23 @@ class ActionsMixin:
             return ''
         if lb.ready not in labels:
             return f'{lb.ready} was removed after the tick read it'
-        latest = latest_ready(history['labeled'], lb.ready)
-        if checked is not None and latest != latest_ready(checked['labeled'], lb.ready):
-            who = latest[0] if latest else 'nobody'
-            return f'{lb.ready} was added again, by {who}, after the checks of the start'
-        return ''
+        return self._replaced(checked, history)
+
+    def _replaced(self, checked, history):
+        """Why ``history``, read again during a queued start, no longer has as its latest
+        ``labeled`` event of ``agent:ready`` the one of ``checked``, the history the checks of
+        the start read first (#1249), or ''; '' too when ``checked`` is None (``_withdrawn``).
+        Asked at the takeover (``_withdrawn``) and, before it, before the effects of the count
+        of the authorizations of the supervisor (``_supervisor_authorization``): the count and
+        the refusal at its cap refer to the label the checks admitted, never to a newer one."""
+        if checked is None:
+            return ''
+        ready = self.cfg.labels.ready
+        latest = latest_ready(history['labeled'], ready)
+        if latest == latest_ready(checked['labeled'], ready):
+            return ''
+        who = latest[0] if latest else 'nobody'
+        return f'{ready} was added again, by {who}, after the checks of the start'
 
     def _do_implement(self, number, queued=False):
         """The implementation of issue ``number``. ``queued``: the start the tick planned from
@@ -1010,18 +1022,20 @@ class ActionsMixin:
             # The text changed, or a new check was asked, after the snapshot.
             self.log('  the readiness check does not cover the current text; next tick')
             return
-        # The supervisor's agent:ready on an issue it opened is its authorization (#943):
-        # counted here, after the readiness check, within its daily cap.
-        if not self._supervisor_authorization(number):
-            return
-        # The choices of the implementer not answered yet, answered first (ADR 0012, P12-2):
-        # the record in effect is the only data the takeover reads for it.
-        records, _ = self._settle_choice(number)
-        # #1249: the labels, their latest event and the text read again here, the closest read
-        # to the takeover, without a call more; a withdrawn start stops before the trust of
-        # its text, so that it escalates nothing. It narrows the window, it does not close it:
-        # a removal after this read and before agent:working is still possible.
         try:
+            # The supervisor's agent:ready on an issue it opened is its authorization (#943):
+            # counted here, after the readiness check, within its daily cap; for a queued start
+            # only while its latest agent:ready is still the one of ``checked`` (#1249).
+            if not self._supervisor_authorization(number, checked):
+                return
+            # The choices of the implementer not answered yet, answered first (ADR 0012,
+            # P12-2): the record in effect is the only data the takeover reads for it.
+            records, _ = self._settle_choice(number)
+            # #1249: the labels, their latest event and the text read again here, the closest
+            # read to the takeover, without a call more; a withdrawn start stops before the
+            # trust of its text, so that it escalates nothing. It narrows the window, it does
+            # not close it: a removal after this read and before agent:working is still
+            # possible.
             issue, comments = self._issue_context(
                 number, withdrawn=((lambda history, now: self._withdrawn(checked, history, now))
                                    if queued else None))

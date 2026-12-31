@@ -707,7 +707,9 @@ issue does not start when:
   the checks of the start read (`…: agent:ready was added again, by <login>, after the checks of
   the start; …`), for example the operator's label replaced by the supervisor's: the reason and
   the readiness gate of the supervisor, and the count of its authorizations, hold for the label
-  they read, and the next tick runs them all on the new one;
+  they read, and the next tick runs them all on the new one. The same comparison comes before
+  the count too, on the read the count already makes: a label replaced before it counts no
+  authorization and, at the daily cap, adds no comment and removes no label;
 - with the [readiness check](#readiness-check-before-implementation), the title or the body no
   longer has the hash of the check that passed (`…: the title or the body changed after the
   readiness check; …`).
