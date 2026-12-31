@@ -1062,7 +1062,6 @@ class SharedTmpTests(OpsTestCase):
         self.assertIn(SHARED_TMP_SECTION, (OPS / 'host/clean-agent-tmp.sh').read_text())
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class FakeHostTests(OpsTestCase):
     """The fakes of ``fake_host`` (#497): the scripts see the simulated host, whoever runs the
     tests and whatever sudo the host has."""

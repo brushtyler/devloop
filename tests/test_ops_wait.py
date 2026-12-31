@@ -16,7 +16,6 @@ import subprocess
 import sys
 import textwrap
 import time
-import unittest
 from pathlib import Path
 
 from devloop import events
@@ -119,7 +118,6 @@ esac''')
                               stdin=subprocess.DEVNULL, timeout=120)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleWaitTests(WakeUpCase):
     """ops/host/role-wait.sh (#602), the wake-up of the supervisor only (#991): its mailbox,
     every event but the routine, and the heartbeat at each start; the stream of the events read
@@ -1045,7 +1043,6 @@ class RoleWaitTests(WakeUpCase):
                          done.stderr)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleSentinelTests(WakeUpCase):
     """ops/host/role-sentinel.sh (#684), the sentinel of the supervisor at rest (#991), run as its
     user (the user of the tests) for one round (--once), on the stream of the events, the

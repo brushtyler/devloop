@@ -29,7 +29,6 @@ import test_ops_migrate_guides
 ROOT_STEPS = test_ops_migrate_guides.RootStepsGuideTests()
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class MailboxTests(OpsTestCase):
     """ops/host/mailbox.sh (#707), the script of the mailboxes of the roles: run by the user of
     the tests, which a fake ``id`` shows as the supervisor, root or another user. The files are

@@ -16,13 +16,11 @@ import textwrap
 import threading
 import time
 import tomllib
-import unittest
 
 import doc_contracts as docs
 from helpers.ops import BASH, ME, OPS, ROOT, DevloopCommandCase, render
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class DevloopCommandTests(DevloopCommandCase):
     """The devloop command of the host (#588): ``devloop role`` (#753), the sessions of the roles
     at the boot of the host (#926) and their periodic restart (#950). The fakes are those of
