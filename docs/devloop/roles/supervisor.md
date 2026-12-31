@@ -1014,7 +1014,15 @@ coordinator in the mailbox.
   the alert names no turn without a reading after that reading, the group was only idle since:
   nothing to do, its next turn reads it again. When it names one after it, or there is no
   reading at all, the turns of the group give no reading any more: when it comes back after its window, open an issue, a proposal,
-  with the turns of the group and their records, since the CLI may have changed its output. `[quota]` is a fact of the project file: you do not change it.
+  with the turns of the group and their records, since the CLI may have changed its output. For a
+  group of agy the alert may name the latest failed reading of its offline reader (#1239), with
+  its category, time and attempts since the latest valid reading. A `format` (a screen not
+  recognised) is a fix of the parser, yours to follow: open an issue, a proposal, for
+  `devloop.agy_usage`, with the category and the attempts, never the text of the screen. An
+  `absent`, `input` or `state_dir` is the operator's (the login, the session, the timer of the
+  reader): tell the operator in `to-operator/`, with the group, the category and the time,
+  without changing anything on the host. The further failures update the same episode and
+  give no new alert; the first valid reading ends it. `[quota]` is a fact of the project file: you do not change it.
 - Pin and restart devloop when the procedures say so: never pin a merge that declares a step on
   the host before the operator says the step is done
   ([Step on the host](../guide.md#step-on-the-host)), and never pin or restart during the

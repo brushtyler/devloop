@@ -3028,6 +3028,21 @@ and installs nothing.
   row that the typing shows, moves or adds (then Enter is never sent). The script
   exits with 1 and the reason on stderr, without the text of the screen; with 0 once the two
   groups are recorded; with 2 for a wrong argument.
+- **The outcome of a failed reading** (#1239). On an exit with 1 the script records, for the
+  two groups, with `quota.Store.fail` under the same lock and with the same atomic replace,
+  the outcome in `failures` of `quota-state.json`: the time of the attempt (`at`), the category
+  of the reason (`reason`: `absent` for a result absent, the CLI absent, agy quitting first or
+  the time limit exceeded; `format` for a screen not recognised; `input` for an input area not
+  empty or not recognised; `state_dir` for a `state_dir` not writable), a short message of one
+  line without the text of the screen (`message`, at most 200 characters) and the attempts since
+  the latest valid reading of the group (`attempts`). The latest valid reading stays as it is
+  and goes on counting for the thresholds within `max_age_hours`; the failed one counts as a
+  reading absent, never as a value (ADR 0010, D-C). The next valid reading of the group clears
+  its outcome, and the count starts again. When the `state_dir` cannot be locked or written,
+  nothing is recorded: the category, the time and the message go only to stderr, without
+  paths, and the attempt is not counted (the count holds only the attempts recorded). stderr
+  is `agy-usage: <category> alle <time>: <reason>: nessuna lettura registrata; esito
+  registrato nello stato` (or `esito non registrato: lo state_dir non si scrive (<error>)`).
 - **Use by devloop.** Only with `[quota] agy_reader = true` ([below](#alerts-of-the-quota)),
   off by default: the turns of agy then expect a reading of their group, and a reading counts
   for the thresholds and for the shift of the grade only within `max_age_hours`, as any other;
@@ -3113,7 +3128,15 @@ alerts the supervisor before a group runs out:
   `max_age_hours`, whether or not a turn of the group ran since, as in an idle night: the
   thresholds of the group are then blind. With no reading at all, it is when the first turn
   that expected one is older than `max_age_hours`. The alert names the latest turn without a
-  reading, when there is one.
+  reading, when there is one, and, for a group of agy, the latest
+  [failed reading of its reader](#agy-quota-readings) after its latest valid one (#1239): the
+  category, the time and the attempts since the latest valid reading, never the message, and
+  who follows it up: for `format`, a fix of the parser (`devloop.agy_usage`), by the
+  supervisor; for the other categories, the operator (the login, the session, the timer of the
+  reader). A failed attempt opens no alert of its own and no other kind: it updates the detail
+  of the episode of `quota_stale`, which the next re-arm and the notice in the mailbox carry,
+  with that follow-up as the action of the notice (`unblock-action`, `unblock-by`); the next
+  valid reading ends the same episode.
 - **The alert** names each cause with its kind, the group, the window, the latest reading
   (its time, the use, the status and the reset of each window) and, for `quota_exhausted`, the
   time the memory remembers it until, where available. Each kind is alerted once per group in

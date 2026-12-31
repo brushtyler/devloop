@@ -13,9 +13,11 @@ during ``/usage``, as a newer agy did, and with its ``HOME`` in a temporary spac
 operational home of the agent user stays admissible for the next turn, with the admission
 check unchanged.
 """
+import contextlib
 import dataclasses
 import fcntl
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -28,6 +30,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from devloop import agentuser, config, grade, quota, unavailability
 from devloop.config import RunPolicy
@@ -88,6 +91,17 @@ EXPECTED = {
         'seven_day': {'used_percent': 9.5, 'resets_at': iso(NOW + 6 * 86400)},
         'five_hour': {'used_percent': 0.0, 'resets_at': iso(NOW + 4 * HOUR + 59 * 60)}}},
 }
+
+
+def failure_category(reason):
+    """The category of a failed reading (``quota.FAILURES``, #1239) whose message has
+    ``reason``: a result absent, an input of agy, or else a format not recognised."""
+    if reason in ('tempo massimo superato', 'agy è uscita prima della lettura',
+                  'la CLI di agy non si trova'):
+        return quota.FAILED_ABSENT
+    if "l'input di agy" in reason or 'limiti riconosciuti' in reason:
+        return quota.FAILED_INPUT
+    return quota.FAILED_FORMAT
 
 
 def screen_with(old, new):
@@ -282,11 +296,26 @@ class ReaderCase(unittest.TestCase):
         return self.log.read_bytes() if self.log.exists() else b''
 
     def assert_nothing_recorded(self, code, err, reason):
+        """No reading recorded, and the failed reading recorded for the two groups (#1239),
+        with the category of ``reason``, its time and its message, never the screen."""
         self.assertEqual(code, 1)
         self.assertIn(reason, err)
         self.assertIn('nessuna lettura registrata', err)
         self.assertNotIn('example.com', err)  # never the text of the screen
-        self.assertFalse((self.state / quota.FILE).exists())
+        store = Store(self.state)
+        self.assertEqual(store.groups(), {})
+        category = failure_category(reason)
+        self.assertIn(f'agy-usage: {category} alle ', err)
+        self.assertIn('esito registrato nello stato', err)
+        failures = store.failures()
+        self.assertEqual(sorted(failures), sorted(AGY_GROUPS))
+        for failure in failures.values():
+            self.assertEqual(failure['reason'], category)
+            self.assertIn(reason, failure['message'])
+            self.assertIsNotNone(unavailability.parse_iso(failure['at']))
+        text = (self.state / quota.FILE).read_text(encoding='utf-8')
+        for absent in ('example.com', 'someone', 'Neon', 'Opus', 'Gemini', 'GEMINI'):
+            self.assertNotIn(absent, text)
         self.assertNotIn(b'PROMPT', self.typed())
 
 
@@ -443,6 +472,31 @@ class ReaderTests(ReaderCase):
         self.assert_nothing_recorded(code, err, 'la CLI di agy non si trova')
         self.assertEqual(self.typed(), b'')
 
+    def test_a_failed_reading_keeps_the_latest_valid_one_and_counts_the_attempts(self):
+        code, _, err = self.finish(self.run_reader('valid'))
+        self.assertEqual(code, 0, err)
+        valid = Store(self.state).groups()
+        for attempts, (mode, category) in enumerate(
+                (('used', 'format'), ('exit', 'absent'), ('draft', 'input')), start=1):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                before = int(time.time())
+                code, _, err = self.finish(self.run_reader(mode))
+                self.assertEqual(code, 1)
+                self.assertIn('esito registrato nello stato', err)
+                store = Store(self.state)
+                self.assertEqual(store.groups(), valid)  # a failed reading is never a value
+                self.assertEqual(sorted(store.failures()), sorted(AGY_GROUPS))
+                for failure in store.failures().values():
+                    self.assertEqual((failure['reason'], failure['attempts']),
+                                     (category, attempts))
+                    at = unavailability.parse_iso(failure['at'])
+                    self.assertTrue(before <= at <= time.time() + 1)
+        # The first valid reading clears them.
+        code, _, err = self.finish(self.run_reader('valid'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Store(self.state).failures(), {})
+
     def test_a_wrong_argument_exits_with_2(self):
         for extra in (['--timeout', '0'], ['--state-dir', str(self.tmp / 'none')]):
             with self.subTest(extra=extra):
@@ -468,6 +522,50 @@ class ReaderTests(ReaderCase):
         with self.assertRaisesRegex(reader.Problem, 'non è fra quelli supportati'):
             reader.read(self.agy('valid'), '/help', 5, 0.4)
         self.assertEqual(self.typed(), b'')
+
+
+class StateDirTests(unittest.TestCase):
+    """A ``state_dir`` whose lock cannot be taken or whose file cannot be written (#1239): exit
+    1, and the outcome only on stderr, with its category, its time and its message, without
+    paths; no other store, no change of permissions."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+
+    def main(self, **outcome):
+        err = io.StringIO()
+        with (mock.patch.object(reader, 'read', **outcome), contextlib.redirect_stderr(err),
+              contextlib.redirect_stdout(io.StringIO())):
+            code = reader.main(['--state-dir', str(self.state), '--command', '/status'])
+        return code, err.getvalue()
+
+    def assert_only_on_stderr(self, code, err, category, error):
+        self.assertEqual(code, 1)
+        self.assertRegex(err, rf'^agy-usage: {category} alle '
+                              r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ: ')
+        self.assertIn('nessuna lettura registrata; esito non registrato: lo state_dir non si '
+                      f'scrive ({error})', err)
+        self.assertNotIn(str(self.state), err)
+        self.assertNotIn('/', err.replace('/status', ''))  # no path at all
+        self.assertFalse((self.state / quota.FILE).exists())
+
+    def test_a_lock_that_cannot_be_taken(self):
+        (self.state / quota.LOCK).mkdir()
+        code, err = self.main(return_value=EXPECTED)
+        self.assert_only_on_stderr(code, err, 'state_dir', 'IsADirectoryError')
+        code, err = self.main(side_effect=reader.Problem('tempo massimo superato',
+                                                         quota.FAILED_ABSENT))
+        self.assert_only_on_stderr(code, err, 'absent', 'IsADirectoryError')
+        self.assertIn('tempo massimo superato', err)
+
+    def test_a_file_that_cannot_be_written(self):
+        denied = PermissionError(13, 'Permission denied', str(self.state / quota.FILE))
+        with mock.patch.object(quota.LockedState, '_replace', side_effect=denied):
+            code, err = self.main(return_value=EXPECTED)
+        self.assert_only_on_stderr(code, err, 'state_dir', 'PermissionError')
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), [quota.LOCK])
 
 
 class StatusTests(ReaderCase):
@@ -615,15 +713,21 @@ class HostTrialTests(ReaderCase):
                     self.assertEqual(unavailability.parse_iso(window['resets_at']) - read_at,
                                      unavailability.parse_iso(expected[name]['resets_at'])
                                      - NOW)
-        # A screen not recognised records nothing: no quota-state.json in the state_dir.
+        # A screen not recognised records no reading, only the outcome of the attempt (#1239):
+        # no group, and the two groups in failures, as step 5 of the procedure says.
         for mode in ('used', 'no-group', 'no-window'):
             with self.subTest(mode=mode):
                 shutil.rmtree(self.state)
                 self.state.mkdir()
                 code, out, err = self.finish(self.run_reader(mode))
                 self.assertEqual((code, out), (1, ''), err)
-                self.assertIn('nessuna lettura registrata', err)
-                self.assertEqual(list(self.state.iterdir()), [])
+                self.assertIn('nessuna lettura registrata; esito registrato nello stato', err)
+                data = json.loads((self.state / quota.FILE).read_text(encoding='utf-8'))
+                self.assertEqual(data['groups'], {})
+                self.assertEqual(sorted(data['failures']), sorted(AGY_GROUPS))
+                for failure in data['failures'].values():
+                    self.assertEqual(set(failure), {'at', 'reason', 'message', 'attempts'})
+                    self.assertEqual(failure['reason'], 'format')
                 self.assertEqual(self.user.cli_state(), [])
 
 

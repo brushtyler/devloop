@@ -28,7 +28,11 @@ already given, as ``testcost.History`` does for #761: each kind is alerted once 
 
 The groups of agy (``AGY_GROUPS``) get their readings from the offline reader of the ``/usage``
 screen of agy (``ops/host/agy-usage.py``, ADR 0010, Q10-8, #1142), which records them with
-``Store.record``; they count, and are expected, only with ``[quota] agy_reader`` on.
+``Store.record``; they count, and are expected, only with ``[quota] agy_reader`` on. A failed
+reading of that reader is recorded with ``Store.fail`` (#1239): its time, the category of its
+reason (``FAILURES``), a short message and the attempts since the latest valid reading, beside
+that reading, which stays as it is; a ``quota_stale`` of the group shows it, and the next valid
+reading clears it.
 
 The same alerts are told to the control plane in the mailbox (#1097), by the dispatcher and so
 also with the supervisor stopped: each ``<kind>:<group>`` that ``Alerts.check`` makes due opens
@@ -302,9 +306,54 @@ class LockedState:
                 self._write(data)
 
 
+# The categories of a failed reading of the offline reader of agy (``ops/host/agy-usage.py``,
+# #1239): a result absent (the CLI absent, agy quitting first, the time limit exceeded), a
+# format not recognised, an input not empty or not recognised, a ``state_dir`` not writable.
+# Only a format not recognised is a fix of the parser, for the supervisor (``PARSER_FIX``); the
+# others are the operator's (the login, the session, the timer).
+FAILED_ABSENT, FAILED_FORMAT, FAILED_INPUT, FAILED_STATE_DIR = (
+    'absent', 'format', 'input', 'state_dir')
+FAILURES = (FAILED_ABSENT, FAILED_FORMAT, FAILED_INPUT, FAILED_STATE_DIR)
+PARSER_FIX = frozenset({FAILED_FORMAT})
+# The longest message of a failed reading kept in the state: one short line.
+MAX_FAILURE_MESSAGE = 200
+
+
+def failure_message(text):
+    """``text`` as the message of a failed reading: one line of printable characters, at most
+    ``MAX_FAILURE_MESSAGE``, '' when nothing is left."""
+    if not isinstance(text, str):
+        return ''
+    line = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in text).split())
+    return line[:MAX_FAILURE_MESSAGE]
+
+
+def normalize_failure(raw):
+    """Validate the latest failed reading of a group ``{at, reason, message, attempts}``, or
+    None: ``at`` an ISO 8601 time, ``reason`` one of ``FAILURES``, ``attempts`` above 0."""
+    if not isinstance(raw, dict) or parse_iso(raw.get('at')) is None:
+        return None
+    attempts = raw.get('attempts')
+    if (raw.get('reason') not in FAILURES or not isinstance(attempts, int)
+            or isinstance(attempts, bool) or attempts < 1):
+        return None
+    return {'at': raw['at'], 'reason': raw['reason'],
+            'message': failure_message(raw.get('message')), 'attempts': attempts}
+
+
+def _valid_failures(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {group: valid for group, entry in raw.items()
+            if isinstance(group, str) and group
+            and (valid := normalize_failure(entry)) is not None}
+
+
 class Store(LockedState):
     """Latest quota reading per quota group, persisted in ``<state_dir>/quota-state.json``
-    as ``{"version": 1, "groups": {group: {"read_at": ..., "windows": {...}}}}``."""
+    as ``{"version": 1, "groups": {group: {"read_at": ..., "windows": {...}}}}``, with the
+    latest failed reading of a group since its latest valid one, when there is one (#1239),
+    ``"failures": {group: {"at": ..., "reason": ..., "message": ..., "attempts": N}}``."""
 
     def __init__(self, state_dir, clock=time.time):
         super().__init__(state_dir, FILE, LOCK)
@@ -314,22 +363,27 @@ class Store(LockedState):
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError, ValueError, RecursionError):
-            return {'groups': {}}
+            return {'groups': {}, 'failures': {}}
         if not isinstance(data, dict) or data.get('version') != VERSION:
-            return {'groups': {}}
-        return {'groups': _valid_groups(data.get('groups'))}
+            return {'groups': {}, 'failures': {}}
+        return {'groups': _valid_groups(data.get('groups')),
+                'failures': _valid_failures(data.get('failures'))}
 
     def _write(self, data):
-        groups = dict(data['groups'])
-        if not groups:
+        groups, failures = dict(data['groups']), dict(data['failures'])
+        if not groups and not failures:
             self.path.unlink(missing_ok=True)
             return
-        self._replace({'version': VERSION, 'groups': groups})
+        payload = {'version': VERSION, 'groups': groups}
+        if failures:
+            payload['failures'] = failures
+        self._replace(payload)
 
     def record(self, group, reading):
         """Record ``reading`` as the latest quota reading for ``group`` when valid and not
-        older than an existing reading of ``group``. Returns the entry stored for ``group``,
-        or None when ``group`` or ``reading`` is missing/invalid."""
+        older than an existing reading of ``group``; a failed reading of ``group`` not later
+        than it is then over (``failures``). Returns the entry stored for ``group``, or None
+        when ``group`` or ``reading`` is missing/invalid."""
         if not isinstance(group, str) or not group:
             return None
         entry = normalize_entry(reading)
@@ -343,7 +397,38 @@ class Store(LockedState):
                 if current_epoch is not None and current_epoch > incoming_epoch:
                     return dict(current)
             data['groups'][group] = entry
+            failed = data['failures'].get(group)
+            if failed is not None and parse_iso(failed['at']) <= incoming_epoch:
+                del data['failures'][group]
         return dict(entry)
+
+    def fail(self, groups, reason, message):
+        """Record a failed reading of each of ``groups`` now (#1239), under the same lock and
+        with the same atomic replace as ``record``: its time, its ``reason`` (one of
+        ``FAILURES``), a short ``message`` (``failure_message``, never the text of a screen)
+        and the attempts since the latest valid reading of the group, this one included. The
+        readings stay as they are: a failed reading counts as a reading absent, never as a
+        value (ADR 0010, D-C). Returns ``{group: failure}``; ``ValueError`` for a ``reason``
+        not in ``FAILURES``; ``OSError`` when the state cannot be locked or written."""
+        if reason not in FAILURES:
+            raise ValueError(f'unknown reason of a failed reading: {reason!r}')
+        at, text = iso(self._clock()), failure_message(message)
+        recorded = {}
+        with self._locked() as data:
+            for group in groups:
+                if not isinstance(group, str) or not group:
+                    continue
+                before = data['failures'].get(group)
+                data['failures'][group] = recorded[group] = {
+                    'at': at, 'reason': reason, 'message': text,
+                    'attempts': before['attempts'] + 1 if before else 1}
+        return {group: dict(entry) for group, entry in recorded.items()}
+
+    def failures(self):
+        """``{group: failure}`` of the latest failed reading of each group since its latest
+        valid reading (``fail``), sorted by group name."""
+        raw = self._read()['failures']
+        return {group: dict(raw[group]) for group in sorted(raw)}
 
     def get(self, group):
         """The latest recorded reading of ``group``, or None when absent."""
@@ -467,12 +552,28 @@ def _windows_view(reading):
             if isinstance(win, dict)]
 
 
-def findings(readings, exhausted, expected, thresholds, now):
+def _failed_view(failure, reading):
+    """The failed reading ``failure`` (``Store.failures`` of a group) as an alert shows it:
+    ``{at, reason, attempts}``, without its message; None without one, or when it is not later
+    than the latest valid ``reading`` of the group."""
+    if failure is None:
+        return None
+    at = parse_iso(failure.get('at'))
+    read = parse_iso(reading.get('read_at')) if reading is not None else None
+    if at is None or read is not None and at <= read:
+        return None
+    return {'at': failure['at'], 'reason': failure['reason'], 'attempts': failure['attempts']}
+
+
+def findings(readings, exhausted, expected, thresholds, now, failures=None):
     """``{key: detail}`` of the alerts of the quota whose cause holds at ``now``, ``key`` being
     ``<kind>:<group>``. ``readings``: ``{group: entry}`` of ``Store.groups``; ``exhausted``:
     ``[(group, record)]`` of ``unavailability.Memory.group_entries``; ``expected``: ``{group:
-    {since, missed_at}}`` of ``Alerts.expected``. A threshold counts only on a reading not
-    older than ``max_age_hours`` whose window has not reset yet. The groups expected to have a
+    {since, missed_at}}`` of ``Alerts.expected``; ``failures``: ``{group: failure}`` of
+    ``Store.failures``, the latest failed reading of the offline reader of agy (#1239), which a
+    ``quota_stale`` of its group shows (``failed``: its time, reason and attempts since the
+    latest valid reading) and which never counts as a value. A threshold counts only on a
+    reading not older than ``max_age_hours`` whose window has not reset yet. The groups expected to have a
     reading are those of ``expected`` and those with a reading, which only a turn of an agent
     with a reader (``READERS``) gives: ``quota_stale`` when the latest ``read_at`` is older than
     ``max_age_hours``; with no reading at all, when the first turn that expected one
@@ -518,6 +619,9 @@ def findings(readings, exhausted, expected, thresholds, now):
             detail.update(read_at=reading['read_at'], windows=_windows_view(reading))
         else:
             detail['since'] = wait['since']
+        failed = _failed_view((failures or {}).get(group), reading)
+        if failed is not None:
+            detail['failed'] = failed
         found[f'{STALE}:{group}'] = detail
     return found
 
@@ -664,15 +768,16 @@ class Alerts(LockedState):
         """``{group: {since, missed_at}}`` of the groups expected to have a reading."""
         return self._read()['expected']
 
-    def check(self, readings, exhausted, thresholds):
+    def check(self, readings, exhausted, thresholds, failures=None):
         """The ``{key: detail}`` of ``findings`` now whose ``<kind>:<group>`` was neither
         alerted in ``window_hours`` nor pending, made one pending alert; the episodes of the
-        mailbox advanced with them (``_episodes``). ``OSError`` when the file cannot be
-        written."""
+        mailbox advanced with them (``_episodes``): an open episode takes the latest detail,
+        the failed reading of ``failures`` included (#1239), without another event. ``OSError``
+        when the file cannot be written."""
         now = self.clock()
         window = thresholds.window_hours * 3600
         with self._locked() as data:
-            found = findings(readings, exhausted, data['expected'], thresholds, now)
+            found = findings(readings, exhausted, data['expected'], thresholds, now, failures)
             waiting = {key for entry in data['pending'] for key in entry['due']}
             due = {}
             for key, detail in found.items():

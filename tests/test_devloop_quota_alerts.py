@@ -991,6 +991,225 @@ class DispatcherQuotaNoticeTests(unittest.TestCase):
         self.assertEqual(self.quota_alerts.notices(), [])
 
 
+AGY_ON = Thresholds(agy_reader=True)
+
+
+class FailedReadingTests(unittest.TestCase):
+    """The failed readings of the offline reader of agy (#1239): kept beside the latest valid
+    reading, which stays as it is, and shown by a ``quota_stale`` of the group; synthetic, with
+    no data of an account."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.clock = Clock(NOW)
+        self.store = Store(self.state, clock=self.clock)
+
+    def test_the_latest_valid_reading_stays_with_the_reason_and_the_time(self):
+        valid = reading(at=NOW - 3 * HOUR, seven=40)
+        for group in quota.AGY_GROUPS:
+            self.store.record(group, valid)
+        recorded = self.store.fail(quota.AGY_GROUPS, quota.FAILED_FORMAT,
+                                   'manca il gruppo agy-claude-gpt')
+        self.assertEqual(recorded['agy-gemini'],
+                         {'at': iso(NOW), 'reason': 'format',
+                          'message': 'manca il gruppo agy-claude-gpt', 'attempts': 1})
+        self.assertEqual(self.store.groups(), {g: valid for g in quota.AGY_GROUPS})
+        self.clock.now += 600
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_ABSENT, 'tempo massimo superato')
+        self.assertEqual(self.store.failures()['agy-claude-gpt'],
+                         {'at': iso(NOW + 600), 'reason': 'absent',
+                          'message': 'tempo massimo superato', 'attempts': 2})
+        self.assertEqual(self.store.get('agy-gemini'), valid)  # never a value
+        # Persisted with the readings, in the same file, across a new Store.
+        self.assertEqual(Store(self.state).failures(), self.store.failures())
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), [quota.FILE, quota.LOCK])
+        # The next valid reading clears the failure of its group, and the count starts again.
+        self.clock.now += 600
+        self.store.record('agy-gemini', reading(at=self.clock.now, seven=45))
+        self.assertEqual(list(self.store.failures()), ['agy-claude-gpt'])
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_INPUT, "l'input di agy non è vuoto")
+        attempts = {g: f['attempts'] for g, f in self.store.failures().items()}
+        self.assertEqual(attempts, {'agy-gemini': 1, 'agy-claude-gpt': 3})
+
+    def test_an_older_reading_does_not_clear_a_later_failure(self):
+        self.store.fail(['agy-gemini'], quota.FAILED_FORMAT, 'x')
+        self.store.record('agy-gemini', reading(at=NOW - HOUR, seven=40))
+        self.assertEqual(self.store.failures()['agy-gemini']['attempts'], 1)
+
+    def test_the_message_is_one_short_line_and_the_reason_a_known_category(self):
+        self.store.fail(['agy-gemini'], quota.FAILED_FORMAT, 'a\nb\x1b[2J\tc' + 'x' * 500)
+        message = self.store.failures()['agy-gemini']['message']
+        self.assertEqual(len(message), quota.MAX_FAILURE_MESSAGE)
+        self.assertTrue(message.startswith('a b [2J cxx'))
+        with self.assertRaises(ValueError):
+            self.store.fail(['agy-gemini'], 'login', 'x')
+        self.assertEqual(quota.FAILURES, ('absent', 'format', 'input', 'state_dir'))
+
+    def test_invalid_failures_in_the_file_are_ignored_and_the_readings_kept(self):
+        valid = reading(seven=40)
+        (self.state / quota.FILE).write_text(json.dumps({
+            'version': 1, 'groups': {'agy-gemini': valid},
+            'failures': {'agy-gemini': {'at': iso(NOW), 'reason': 'login', 'attempts': 1},
+                         'agy-claude-gpt': {'at': 'x', 'reason': 'absent', 'attempts': 1},
+                         'g': {'at': iso(NOW), 'reason': 'absent', 'attempts': True}}}),
+            encoding='utf-8')
+        self.assertEqual(self.store.failures(), {})
+        self.assertEqual(self.store.groups(), {'agy-gemini': valid})
+
+    def test_a_reading_too_old_shows_the_failure_and_never_a_value(self):
+        old = {'agy-gemini': reading(at=NOW - 3 * HOUR, seven=95, five=95)}
+        failures = {'agy-gemini': {'at': iso(NOW - HOUR), 'reason': 'format',
+                                   'message': 'm', 'attempts': 4}}
+        found = findings(old, [], {}, AGY_ON, NOW, failures)
+        self.assertEqual(set(found), {'quota_stale:agy-gemini'})  # no threshold
+        self.assertEqual(found['quota_stale:agy-gemini']['failed'],
+                         {'at': iso(NOW - HOUR), 'reason': 'format', 'attempts': 4})
+        self.assertEqual(found['quota_stale:agy-gemini']['read_at'], iso(NOW - 3 * HOUR))
+        # A fresh reading counts as before, the failure after it counts as nothing.
+        fresh = {'agy-gemini': reading(at=NOW - HOUR, seven=85)}
+        self.assertEqual(findings(fresh, [], {}, AGY_ON, NOW, failures),
+                         findings(fresh, [], {}, AGY_ON, NOW))
+        # With no reading at all, the stale of the first turn that expected one shows it.
+        expected = {'agy-gemini': {'since': iso(NOW - 3 * HOUR), 'missed_at': iso(NOW - HOUR)}}
+        found = findings({}, [], expected, AGY_ON, NOW, failures)
+        self.assertEqual(found['quota_stale:agy-gemini']['failed']['attempts'], 4)
+        # A failure not later than the latest reading is not shown.
+        older = {'agy-gemini': dict(failures['agy-gemini'], at=iso(NOW - 4 * HOUR))}
+        self.assertNotIn('failed', findings(old, [], {}, AGY_ON, NOW, older)
+                         ['quota_stale:agy-gemini'])
+
+    def test_one_notice_per_episode_through_the_failures_then_its_end(self):
+        alerts = Alerts(self.state, clock=self.clock)
+        self.store.record('agy-gemini', reading(at=NOW - 3 * HOUR, seven=40))
+
+        def check():
+            return alerts.check(self.store.groups(), [], AGY_ON, self.store.failures())
+
+        def tell():
+            told = []
+            for event in alerts.notices():
+                alerts.delivered(event)
+                told.append((event['item'], event['event'], event['seq'], event['detail']))
+            for entry in alerts.pending():
+                alerts.settle(entry['key'])
+            return told
+
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_ABSENT, 'tempo massimo superato')
+        self.assertEqual(list(check()), ['quota_stale:agy-gemini'])
+        ((item, event, seq, detail),) = tell()
+        self.assertEqual((item, event, seq), ('quota_stale:agy-gemini', 'activation', 0))
+        self.assertEqual(detail['failed'], {'at': iso(NOW), 'reason': 'absent', 'attempts': 1})
+        # More failed attempts in window_hours: the same episode, its detail updated, no notice.
+        for n in range(2, 5):
+            self.clock.now += HOUR
+            self.store.fail(quota.AGY_GROUPS, quota.FAILED_FORMAT, 'manca il gruppo')
+            self.assertEqual(check(), {})
+            self.assertEqual(tell(), [])
+        (episode,) = json.loads((self.state / quota.ALERT_FILE).read_text())['episodes'].values()
+        self.assertEqual(episode['detail']['failed'],
+                         {'at': iso(self.clock.now), 'reason': 'format', 'attempts': 4})
+        # The re-arm after window_hours: the same episode, told again with the latest failure.
+        self.clock.now = NOW + 25 * HOUR
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_FORMAT, 'manca il gruppo')
+        self.assertEqual(list(check()), ['quota_stale:agy-gemini'])
+        ((item, event, seq, detail),) = tell()
+        self.assertEqual((event, seq, detail['failed']['attempts']), ('activation', 1, 5))
+        # The first valid reading ends the same episode, with one resolution.
+        self.clock.now += 60
+        self.store.record('agy-gemini', reading(at=self.clock.now, seven=40))
+        self.assertEqual(self.store.failures().get('agy-gemini'), None)
+        self.assertEqual(check(), {})
+        ((item, event, seq, detail),) = tell()
+        self.assertEqual((item, event), ('quota_stale:agy-gemini', 'resolution'))
+        self.assertEqual(check(), {})
+        self.assertEqual(tell(), [])
+
+
+class DispatcherFailedReadingTests(unittest.TestCase):
+    """The alert and the notice of a ``quota_stale`` of agy with a failed reading of its
+    reader (#1239): its category, time and attempts, and who follows it up."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.clock = Clock(NOW)
+        self.logs = []
+        Box.sent, Box.fail = [], False
+
+    def make(self, language):
+        base = config.parse_config(CFG_DATA)
+        self.group = config.quota_group_of(base.agent('agy'))
+        self.assertIn(self.group, quota.AGY_GROUPS)
+        cfg = dataclasses.replace(base, run=RunPolicy(alert_issue=99), language=language,
+                                  quota=AGY_ON)
+        notifier = notify.Notifier(NotifyPolicy(backend='mailbox', mailbox='/x/host/mailbox.sh'),
+                                   self.state, repo=cfg.repo, log=self.logs.append,
+                                   clock=self.clock, channels={'mailbox': Box})
+        self.gh = LedgerGH()
+        self.store = Store(self.state, clock=self.clock)
+        self.quota_alerts = Alerts(self.state, clock=self.clock)
+        self.store.record(self.group, reading(at=NOW - 3 * HOUR, seven=40))
+        return Dispatcher(cfg, self.gh, FakeWS(), FakeRunner(), log=self.logs.append,
+                          notifier=notifier, quota_state=self.store,
+                          quota_alerts=self.quota_alerts, clock=self.clock)
+
+    def published(self):
+        return [body for number, body in self.gh.comments if number == 99]
+
+    def test_a_format_not_recognised_is_a_fix_of_the_parser_for_the_supervisor(self):
+        d = self.make('en')
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_FORMAT, 'manca il gruppo agy-gemini')
+        self.clock.now += 60
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_FORMAT, 'manca il gruppo agy-gemini')
+        d._watch_quota()
+        d._watch_quota()
+        line = (f'; latest failed reading of the reader at {iso(NOW + 60)}, `format` (a format '
+                'of the screen not recognised), attempts since the latest valid reading: 2; the '
+                'follow-up is a fix of the parser (`devloop.agy_usage`), for the supervisor')
+        (body,) = self.published()
+        self.assertIn(f'`quota_stale`, reading too old: group `{self.group}`', body)
+        self.assertIn(line, body)
+        self.assertNotIn('manca il gruppo', body)  # the message stays in the state_dir
+        (text,) = Box.sent
+        fields = envelope_fields(text)
+        self.assertEqual((fields['condition'], fields['event']), ('quota_stale', 'activation'))
+        self.assertEqual(fields['unblock-by'], 'the supervisor')
+        self.assertIn('fix the parser of the screen of agy', fields['unblock-action'])
+        self.assertIn(line, text)
+
+    def test_the_other_reasons_are_the_operators_and_the_reading_ends_the_episode(self):
+        d = self.make('it')
+        self.store.fail(quota.AGY_GROUPS, quota.FAILED_ABSENT, 'la CLI di agy non si trova')
+        d._watch_quota()
+        (body,) = self.published()
+        self.assertIn(f"; ultima lettura fallita del lettore alle {iso(NOW)}, `absent` "
+                      '(risultato assente: CLI assente, agy uscita prima o tempo massimo '
+                      "superato), tentativi dall'ultima lettura valida: 1; il seguito è "
+                      "dell'operatore: login, sessione o timer del lettore", body)
+        fields = envelope_fields(Box.sent[0])
+        self.assertEqual(fields['unblock-by'], "l'operatore")
+        self.assertIn('verificare login, sessione e timer', fields['unblock-action'])
+        # Another reason in the window: the episode takes it, without another alert or notice.
+        for reason in (quota.FAILED_INPUT, quota.FAILED_STATE_DIR):
+            self.clock.now += HOUR
+            self.store.fail(quota.AGY_GROUPS, reason, 'x')
+            d._watch_quota()
+        self.assertEqual((len(self.published()), len(Box.sent)), (1, 1))
+        # The first valid reading: one resolution of the same episode, nothing else.
+        self.clock.now += 60
+        self.store.record(self.group, reading(at=self.clock.now, seven=40))
+        d._watch_quota()
+        d._watch_quota()
+        self.assertEqual(len(Box.sent), 2)
+        fields = envelope_fields(Box.sent[1])
+        self.assertEqual((fields['event'], fields['notice']),
+                         ('resolution', f'quota_stale:-:{self.group}.{NOW}'))
+        self.assertEqual(len(self.published()), 1)
+
+
 class ConfigTests(unittest.TestCase):
     def data(self, **keys):
         return dict({k: v for k, v in CFG_DATA.items() if k != 'quota'}, **keys)

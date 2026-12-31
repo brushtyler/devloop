@@ -246,6 +246,8 @@ from .reviewerchoice import valid_set as valid_reviewer_set
 from .config import (ACTION_KEYS, INSTALL_ROOT, LEGACY_NEEDS_OPERATOR, ConfigError, key_role,
                      quota_group_of)
 from .quota import EXHAUSTED as QUOTA_EXHAUSTED
+from .quota import FAILURES as QUOTA_FAILURES
+from .quota import PARSER_FIX as QUOTA_PARSER_FIX
 from .quota import RESOLUTION as QUOTA_RESOLUTION
 from .quota import readers as quota_readers
 from .quota import STALE as QUOTA_STALE
@@ -545,12 +547,24 @@ TEXTS = Catalog(
         'quota_exhausted': ('\n- `quota_exhausted`, quota exhausted: group `{group}` remembered '
                             'without quota since {since}, until {until}{reading}'),
         'quota_stale': ('\n- `quota_stale`, reading too old: group `{group}`, its latest '
-                        'reading is older than {hours} hours (`max_age_hours`){missed}{reading}'),
+                        'reading is older than {hours} hours (`max_age_hours`){missed}{reading}'
+                        '{failed}'),
         'quota_missed': '; latest turn of the group without one at {missed_at}',
         'quota_stale_none': ('\n- `quota_stale`, reading too old: group `{group}`, no reading '
                              'since the first turn that expected one, at {since}, more than '
                              '{hours} hours ago (`max_age_hours`); latest turn without one at '
-                             '{missed_at}'),
+                             '{missed_at}{failed}'),
+        'quota_failed': ('; latest failed reading of the reader at {at}, `{reason}` ({cause}), '
+                         'attempts since the latest valid reading: {attempts}; {follow}'),
+        'quota_failed_absent': ('no result: the CLI absent, agy quitting first or the time '
+                                'limit exceeded'),
+        'quota_failed_format': 'a format of the screen not recognised',
+        'quota_failed_input': 'an input of agy not empty or not recognised',
+        'quota_failed_state_dir': 'the `state_dir` not writable',
+        'quota_failed_parser': ('the follow-up is a fix of the parser (`devloop.agy_usage`), '
+                                'for the supervisor'),
+        'quota_failed_operator': ('the follow-up is the operator\'s: the login, the session or '
+                                  'the timer of the reader'),
         'quota_reading': '; latest reading at {read_at}: {windows}',
         'quota_used': '{percent}% used',
         'quota_status': 'status `{status}`',
@@ -569,6 +583,12 @@ TEXTS = Catalog(
         'quota_action': ('change the models of the agents of quota group `{group}` in the '
                          'projects (their models and fallbacks), or wait for its reset'),
         'quota_actor': 'the operator, or the assistant of the control plane',
+        'quota_action_parser': ('fix the parser of the screen of agy (`devloop.agy_usage`): the '
+                                'reader of quota group `{group}` does not recognise its format'),
+        'quota_actor_parser': 'the supervisor',
+        'quota_action_reader': ('check the login, the session and the timer of the reader of '
+                                'the quota of agy, for quota group `{group}`'),
+        'quota_actor_operator': 'the operator',
         'not_measured': 'not measured',
         'attempt_unreadable': 'the journal of the turns is not readable: {error}',
         'attempt_bound': 'ties it to the attempt `{attempt}`',
@@ -888,12 +908,24 @@ TEXTS = Catalog(
         'quota_exhausted': ('\n- `quota_exhausted`, quota esaurita: gruppo `{group}` ricordato '
                             'senza quota dalle {since} fino alle {until}{reading}'),
         'quota_stale': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, la sua '
-                        'ultima lettura ha più di {hours} ore (`max_age_hours`){missed}{reading}'),
+                        'ultima lettura ha più di {hours} ore (`max_age_hours`){missed}{reading}'
+                        '{failed}'),
         'quota_missed': '; ultimo turno del gruppo senza lettura alle {missed_at}',
         'quota_stale_none': ('\n- `quota_stale`, lettura troppo vecchia: gruppo `{group}`, '
                              'nessuna lettura dal primo turno che ne attendeva una, alle '
                              '{since}, più di {hours} ore fa (`max_age_hours`); ultimo turno '
-                             'senza lettura alle {missed_at}'),
+                             'senza lettura alle {missed_at}{failed}'),
+        'quota_failed': ('; ultima lettura fallita del lettore alle {at}, `{reason}` ({cause}), '
+                         'tentativi dall\'ultima lettura valida: {attempts}; {follow}'),
+        'quota_failed_absent': ('risultato assente: CLI assente, agy uscita prima o tempo '
+                                'massimo superato'),
+        'quota_failed_format': 'formato della schermata non riconosciuto',
+        'quota_failed_input': 'input di agy non vuoto o non riconosciuto',
+        'quota_failed_state_dir': '`state_dir` non scrivibile',
+        'quota_failed_parser': ('il seguito è un fix del parser (`devloop.agy_usage`), per il '
+                                'supervisore'),
+        'quota_failed_operator': ('il seguito è dell\'operatore: login, sessione o timer del '
+                                  'lettore'),
         'quota_reading': '; ultima lettura alle {read_at}: {windows}',
         'quota_used': 'usata al {percent}%',
         'quota_status': 'stato `{status}`',
@@ -912,6 +944,13 @@ TEXTS = Catalog(
         'quota_action': ('cambiare i modelli degli agent del gruppo di quota `{group}` nei '
                          'progetti (i loro modelli e le riserve), o attendere la ricarica'),
         'quota_actor': 'l\'operatore, o l\'assistente del piano di controllo',
+        'quota_action_parser': ('correggere il parser della schermata di agy '
+                                '(`devloop.agy_usage`): il lettore del gruppo di quota `{group}` '
+                                'non ne riconosce il formato'),
+        'quota_actor_parser': 'il supervisore',
+        'quota_action_reader': ('verificare login, sessione e timer del lettore della quota di '
+                                'agy, per il gruppo di quota `{group}`'),
+        'quota_actor_operator': 'l\'operatore',
         'not_measured': 'non misurato',
         'attempt_unreadable': 'il journal dei turni non è leggibile: {error}',
         'attempt_bound': 'le associa il tentativo `{attempt}`',
@@ -1161,6 +1200,21 @@ def quota_reading(detail, t):
              windows='; '.join(quota_window(v, t) for v in detail.get('windows', ())))
 
 
+def quota_failed(detail, t):
+    """The latest failed reading of the reader of agy in a ``quota_stale`` ``detail``
+    (``failed``, #1239): its time, its category, the attempts since the latest valid reading
+    and who follows it up, the supervisor for a format not recognised (``quota.PARSER_FIX``),
+    the operator otherwise; '' without one."""
+    failed = detail.get('failed')
+    reason = failed.get('reason') if isinstance(failed, dict) else None
+    if reason not in QUOTA_FAILURES:
+        return ''
+    return t('quota_failed', at=failed.get('at'), reason=reason, attempts=failed.get('attempts'),
+             cause=t(f'quota_failed_{reason}'),
+             follow=t('quota_failed_parser' if reason in QUOTA_PARSER_FIX
+                      else 'quota_failed_operator'))
+
+
 def quota_line(detail, t):
     """The line of a cause of the quota (a detail of ``quota.findings``, #1093), with the texts
     ``t``: the alert on ``[run].alert_issue`` and the notice in the mailbox (#1097) share it."""
@@ -1169,13 +1223,14 @@ def quota_line(detail, t):
         return t('quota_exhausted', group=detail['group'], since=detail.get('since'),
                  until=detail.get('until'), reading=quota_reading(detail, t))
     if kind == QUOTA_STALE:
+        failed = quota_failed(detail, t)
         if 'read_at' in detail:
             missed = (t('quota_missed', missed_at=detail['missed_at'])
                       if 'missed_at' in detail else '')
             return t('quota_stale', group=detail['group'], hours=f'{detail["hours"]:g}',
-                     missed=missed, reading=quota_reading(detail, t))
+                     missed=missed, reading=quota_reading(detail, t), failed=failed)
         return t('quota_stale_none', group=detail['group'], hours=f'{detail["hours"]:g}',
-                 since=detail.get('since'), missed_at=detail['missed_at'])
+                 since=detail.get('since'), missed_at=detail['missed_at'], failed=failed)
     return t(kind, group=detail['group'], threshold=f'{detail["threshold"]:g}',
              window=quota_window(detail, t), read_at=detail['read_at'])
 
@@ -4968,8 +5023,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         issue = self.cfg.run.alert_issue
         try:
             readings = self.quota_state.groups() if self.quota_state is not None else {}
+            failures = self.quota_state.failures() if self.quota_state is not None else {}
             exhausted = self.memory.group_entries() if self.memory is not None else []
-            due = self.quota_alerts.check(readings, exhausted, self.cfg.quota)
+            due = self.quota_alerts.check(readings, exhausted, self.cfg.quota, failures)
         except OSError as exc:
             self.log(f'  the alerts of the quota are not recorded in the state_dir: '
                      f'{type(exc).__name__}')
@@ -5075,7 +5131,10 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         same key for the same group in every project (``quota/<group>``); the text names the
         cause with its window, use, status, reading time and reset where available
         (``quota_line``), and the agents of this project in the group. Nothing of the account:
-        the reading keeps percentages, statuses and times only (``quota.normalize_entry``)."""
+        the reading keeps percentages, statuses and times only (``quota.normalize_entry``). A
+        ``quota_stale`` with a failed reading of the reader of agy (#1239) gives its follow-up
+        as the action: a fix of the parser, by the supervisor, for a format not recognised; the
+        login, the session or the timer, by the operator, otherwise."""
         detail, since = event['detail'], event['since']
         kind, _, group = event['item'].partition(':')
         part = (group if PART.fullmatch(group) and len(group) <= 28
@@ -5096,9 +5155,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                      reading=quota_reading(event['restored'], t), agents=agents)
         else:
             text = t('quota_notice', line=quota_line(detail, t).lstrip('\n- '), agents=agents)
+        action, actor = t('quota_action', group=group), t('quota_actor')
+        if kind == QUOTA_STALE and quota_failed(detail, t):
+            # A failed reading of the reader of agy (#1239): its follow-up, by its category.
+            parser = detail['failed']['reason'] in QUOTA_PARSER_FIX
+            action = t('quota_action_parser' if parser else 'quota_action_reader', group=group)
+            actor = t('quota_actor_parser' if parser else 'quota_actor_operator')
         notice = Notice(condition=kind, episode=f'{part}.{int(since)}', event=event['event'],
                         urgent=False, stopped=stopped, since=since,
-                        action=t('quota_action', group=group), actor=t('quota_actor'),
+                        action=action, actor=actor,
                         unblocks_itself=itself, unblocks_at=at, correlation=f'quota/{part}')
         return replace(
             notice, delivery=f'{notice.key()}@{notice.event}.{event["seq"]}'), text
