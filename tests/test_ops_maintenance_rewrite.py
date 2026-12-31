@@ -26,7 +26,6 @@ from helpers.ops import BASH, OPS, OpsTestCase, host_maintenance, write_maintena
 SECTIONS = 'Comando devloop (#588)'
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class MaintenanceRewriteTests(OpsTestCase):
     def setUp(self):
         super().setUp()
