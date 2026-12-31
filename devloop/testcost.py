@@ -47,9 +47,12 @@ limits and stops, and the kernel does not say who sent it. A ``child_signal`` ``
 alerted only with such a sign or a runner that failed (#911): the tests send it too, through
 the ``timeout`` of coreutils that stops a `gh` at its own time limit. A ``child_signal``
 ``SIGPIPE`` follows the rule of ``SIGTERM`` (#934): it is what a pipeline of the tests gets when
-its reader closes before the writer ends (``... | head``). Every other signal is alerted as is,
-and ``child_signal`` gives it before a ``SIGTERM``, a ``SIGPIPE`` or a ``SIGKILL`` of another
-process of the same run, and a ``SIGTERM`` or a ``SIGPIPE`` before a ``SIGKILL``.
+its reader closes before the writer ends (``... | head``). A ``child_signal`` ``SIGHUP`` follows
+it too (#1252): the tests send it, with ``SIGTERM``, to the process groups of their fakes, as the
+end of a role's session does (``test_ops_wait``, ``fake_agy_usage``). These three are
+``STOP_SIGNALS``. Every other signal is alerted as is, and ``child_signal`` gives it before a
+``SIGHUP``, a ``SIGTERM``, a ``SIGPIPE`` or a ``SIGKILL`` of another process of the same run, and
+one of ``STOP_SIGNALS`` before a ``SIGKILL``.
 
 A value that could not be read is ``None``, never 0, and never stops the work.
 
@@ -359,9 +362,9 @@ class Meter:
         oom_after = oom_kills(self.proc)
         ooms = (oom_after - self.oom_before
                 if oom_after is not None and self.oom_before is not None else None)
-        # The first signal seen of the most alerted ones: any other, then SIGTERM or SIGPIPE,
-        # then SIGKILL. A SIGKILL alone is alerted only with a sign of pressure (#869), a
-        # SIGTERM or a SIGPIPE only with it or a failed runner (#911, #934): none must hide a
+        # The first signal seen of the most alerted ones: any other, then one of STOP_SIGNALS,
+        # then SIGKILL. A SIGKILL alone is alerted only with a sign of pressure (#869), one of
+        # STOP_SIGNALS only with it or a failed runner (#911, #934, #1252): none must hide a
         # crash seen after.
         signals = list(self.ended.values())
         child = signal_name(min(signals, key=_quiet_rank)) if signals else None
@@ -381,10 +384,17 @@ class Meter:
                 'unit_oom_limit': None}
 
 
+# The signals the tests send to their own processes, or a pipeline of theirs gets: alerted as
+# ``child_signal`` only with a sign of memory pressure or a runner that failed (#911, #934, #1252).
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE)
+
+
 def _quiet_rank(number):
     """How rarely a signal of another process of the tests is alerted (``exceeded``): 0 for
-    any signal but SIGTERM and SIGPIPE (1) and SIGKILL (2)."""
-    return {signal.SIGTERM: 1, signal.SIGPIPE: 1, signal.SIGKILL: 2}.get(number, 0)
+    any signal but those of ``STOP_SIGNALS`` (1) and SIGKILL (2)."""
+    if number == signal.SIGKILL:
+        return 2
+    return 1 if number in STOP_SIGNALS else 0
 
 
 def signal_name(number):
@@ -490,12 +500,13 @@ def under_pressure(run, thresholds):
 
 def _quiet(run, thresholds):
     """Whether the ``child_signal`` of ``run`` is no alert: a SIGKILL without a sign of memory
-    pressure (#869), a SIGTERM or a SIGPIPE without one and with a runner that passed (#911,
-    #934)."""
+    pressure (#869), one of ``STOP_SIGNALS`` without one and with a runner that passed (#911,
+    #934, #1252)."""
     child = run.get('child_signal')
-    if child in ('SIGTERM', 'SIGPIPE') and run.get('outcome') != 'pass':
+    stopped = child in {s.name for s in STOP_SIGNALS}
+    if stopped and run.get('outcome') != 'pass':
         return False
-    return child in ('SIGKILL', 'SIGTERM', 'SIGPIPE') and not under_pressure(run, thresholds)
+    return (stopped or child == 'SIGKILL') and not under_pressure(run, thresholds)
 
 
 def exceeded(run, runs, thresholds, timeout_seconds):
@@ -517,8 +528,9 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     # A SIGKILL of another process alone is what the tests send to their own processes, to try
     # time limits and stops (#869): it is alerted only with a sign of memory pressure. A SIGTERM
     # of another process too, which the tests send to try the time limits of their commands
-    # (#911), and a SIGPIPE, which a pipeline of the tests gets when its reader closes first
-    # (#934): only with a sign of pressure or a runner that failed.
+    # (#911), a SIGPIPE, which a pipeline of the tests gets when its reader closes first
+    # (#934), and a SIGHUP, which the tests send to the process groups of their fakes (#1252):
+    # only with a sign of pressure or a runner that failed.
     for source, key in (('shell', 'signal'), ('process', 'child_signal'),
                         ('hint', 'shell_signal')):
         if run.get(key) and not (key == 'child_signal' and _quiet(run, thresholds)):
