@@ -485,7 +485,8 @@ below; the rest holds.
   direction it serves, or which problem it solves, with the evidence. Then add `agent:ready`
   when it is time (dependencies, free slots, conflicts), with the priority the direction gives
   it. Without the comment devloop ignores your label; after a change of the title or the body,
-  write the reason again. Do not mark it `agent:needs-coordinator`: the label was removed
+  write the reason again, in the order of [Changing the text of a queued
+  issue](#changing-the-text-of-a-queued-issue-1242). Do not mark it `agent:needs-coordinator`: the label was removed
   (#962), and nobody reads it.
   - **What is not yours stays with the operator.** A proposal off the direction, or of a paused
     theme, waits without `agent:ready` until the operator queues it, in person or by telling
@@ -520,6 +521,51 @@ below; the rest holds.
 - The prohibitions still hold, except those on the queue and the priorities, which are about the
   coordinator's decisions: never authorize beyond your own issues as above, never take a
   decision reserved to the operator.
+
+## Changing the text of a queued issue (#1242)
+
+`agent:ready` approves the title and the body of the moment it is added ([Labels from the
+supervisor](../guide.md#labels-from-the-supervisor)). Your change after it, with the label left
+on, voids that approval: the dispatcher stops the issue with an escalation of class `untrusted`,
+critical, to the operator (`agent:needs-operator`), and the readmission is then theirs. A
+comment does not renew the admission, not even yours with plain text after the header: only a
+new `agent:ready`, added after the change, approves the new text. To change the title or the body
+of an issue in the queue, also after a failed readiness check (a criterion that asks for tools
+that are not available, a gap to correct in the text), follow these steps, in this order:
+
+1. **Remove `agent:ready`**, before any change. When the failed check escalated to you
+   (`agent:needs-supervisor`), remove that label too: a check of the new text answers the
+   escalation, while a `/devloop accept-defaults` or a `/devloop decide` written for the old
+   text is refused once the text changed after the check, and the issue stays where it was. An
+   `agent:needs-operator` stays the operator's: do not remove it.
+2. **Change the text**: the title or the body, only what the correction needs.
+3. **Verify the effective text**, read again from GitHub after the change (`gh issue view
+   <ISSUE> --json title,body` with `--perm issues=read`, GitHub): it must be the change you
+   meant, whole, and nothing else. When it is not, correct it before going on: the issue is
+   still out of the queue.
+4. **Readmit it**, according to who had queued it:
+   - **an issue you opened and queued** (Without the coordinator, #943): write a new comment of
+     reason, after the change, its first line after the attribution header plain text, never a
+     `/devloop` command, that says why the corrected text is in the direction; then add
+     `agent:ready` again. A reason written before the change no longer holds, and a comment of
+     confirmation alone ("done", "corrected") is not a reason worth the name: write the reason
+     again, whole;
+   - **an issue the operator admitted** (their `agent:ready` or their `/devloop approve`), **or
+     one whose change touches the trust policy or the powers of a role**: the readmission is the
+     operator's. Do not add `agent:ready`: tell them in `to-operator/`, as [Blocked by a limit of
+     the operator](#blocked-by-a-limit-of-the-operator-1046) says, with the issue, the change
+     and why, and the action that unblocks it (their `agent:ready` on the new text).
+
+Note the change and its readmission, or the wait for the operator, in the journal. The rules
+of the dispatcher these steps rely on are tested offline, with synthetic fixtures, in
+`tests/test_devloop_supervisor_authorization.py` (`EditOfAQueuedIssueTests`: a change with
+`agent:ready` left on and then a comment stays blocked; the steps above readmit an issue of
+yours after a failed check; `AdmissionTests.test_a_text_changed_after_the_reason_voids_it`: a
+reason written before the change does not hold),
+`tests/test_devloop_supervisor_labels.py`
+(`test_an_edit_by_the_supervisor_after_the_label_voids_trust`) and
+`tests/test_devloop_relabeled_command.py` (`test_a_decide_on_a_changed_text_is_answered`:
+`decide` and `accept-defaults` refused on a changed text).
 
 ## Blocked by a limit of the operator (#1046)
 

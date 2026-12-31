@@ -11,7 +11,9 @@ The supervisor's ``agent:ready`` on an issue it opened is its own authorization:
 - at the start of the implementation the journal counts it, once per issue and text, within
   the daily cap (10 per UTC day, the rule of the caps of ADR 0013): the eleventh is refused with
   its reason, a comment of the dispatcher, and its label removed (``agent:working`` too, on a
-  restart after the wait for the base branch); the next UTC day the count starts again.
+  restart after the wait for the base branch); the next UTC day the count starts again;
+- the steps of the runbook for changing the text of a queued issue (#1242) readmit it, while a
+  change with ``agent:ready`` left on stays blocked, a comment after it notwithstanding.
 
 The coordinator's ``/devloop authorize`` (#607) left with the coordinator role (ADR 0013, step 5,
 #962, ``test_devloop_coordinator_removed``). ``TextGH`` and ``Case`` are shared with the tests
@@ -34,8 +36,8 @@ from devloop.ledger import Ledger
 from devloop.planning import plan
 from test_devloop import implemented
 from test_devloop_coordinator import header
-from test_devloop_preflight import checked
-from test_devloop_supervision import HUMAN, READY, SUPERVISOR_LOGIN, Identities
+from test_devloop_preflight import checked, gap
+from test_devloop_supervision import HUMAN, READY, SUPER, SUPERVISOR_LOGIN, Identities
 
 CFG = recheck_tests.CFG  # a supervisor with its app, a readiness check, no coordinator
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,6 +234,73 @@ class AdmissionTests(OwnCase):
         self.assertEqual(self.planned(d), [('preflight', 7)])
         self.assertTrue(d._supervisor_authorization(7))
         self.assertEqual(self.counted(d), [])
+
+
+class EditOfAQueuedIssueTests(OwnCase):
+    """The rules of the dispatcher that the runbook's steps for changing the text of a queued
+    issue rely on (#1242, ``docs/devloop/roles/supervisor.md``, "Changing the text of a queued
+    issue"): the order of the steps decides whether the issue goes back in the queue."""
+
+    CONFIRMATION = header() + '\nConfermo: il criterio ora usa solo gli strumenti disponibili.'
+
+    def test_an_edit_with_agent_ready_left_on_then_a_comment_stays_blocked(self):
+        d = self.make()
+        self.reason()
+        self.gh.ready()
+        self.assertEqual(self.planned(d), [('preflight', 7)])
+        # The supervisor changes the body leaving agent:ready on, then confirms in a comment.
+        self.gh.edit('Do another thing.', login=SUPERVISOR_LOGIN)
+        self.gh.say(7, SUPERVISOR_LOGIN, self.CONFIRMATION)
+        turns = len(self.runner.calls)
+        self.assertEqual(self.ticked(d), [('preflight', 7)])
+        # No check runs on the changed text: the escalation is the operator's, critical.
+        self.assertEqual(len(self.runner.calls), turns)
+        self.assertEqual(self.gh.labels[7], {HUMAN})
+        notice = self.gh.records(7, 'notice')[-1]
+        self.assertEqual((notice['class'], notice['to'], notice['critical']),
+                         ('untrusted', 'operator', True))
+        self.assertIn(f'modificato da `{SUPERVISOR_LOGIN}`', self.gh.threads[7][-1]['body'])
+        # The supervisor's agent:ready added again does not lift it either.
+        self.gh.ready()
+        self.assertEqual(self.planned(d), [])
+        self.assertEqual(self.counted(d), [])
+
+    def test_the_steps_readmit_an_issue_of_the_supervisor_after_a_failed_check(self):
+        d = self.make()
+        self.reason()
+        self.gh.ready()
+        self.runner.outputs.append(checked(False, [gap('default_available', default='JSON')]))
+        self.assertEqual(self.ticked(d), [('preflight', 7)])
+        self.assertEqual(self.gh.labels[7], {READY, SUPER})
+        # 1. agent:ready goes, with the escalation of the failed check.
+        self.gh.labels[7] -= {READY, SUPER}
+        # 2. The change of the text.
+        self.gh.edit('Do another thing.', login=SUPERVISOR_LOGIN)
+        # 3. The effective text, read again, is the one meant; the issue is out of the queue.
+        self.assertEqual(self.gh.issue_history(7)['body'], 'Do another thing.')
+        self.assertEqual(self.planned(d), [])
+        # 4. A new reason written after the change, then agent:ready again.
+        self.reason()
+        self.gh.ready()
+        self.assertTrue(self.check(d)['ready'])
+        self.assertIn('Do another thing.', self.runner.calls[-1][3])
+        self.assertEqual(self.planned(d), [('implement', 7)])
+
+    def test_the_runbook_cites_tests_that_exist(self):
+        runbook = ' '.join((ROOT / 'docs/devloop/roles/supervisor.md')
+                           .read_text(encoding='utf-8').split())
+        self.assertIn('## Changing the text of a queued issue (#1242)', runbook)
+        for path, name in (
+                ('tests/test_devloop_supervisor_authorization.py', 'EditOfAQueuedIssueTests'),
+                ('tests/test_devloop_supervisor_authorization.py',
+                 'test_a_text_changed_after_the_reason_voids_it'),
+                ('tests/test_devloop_supervisor_labels.py',
+                 'test_an_edit_by_the_supervisor_after_the_label_voids_trust'),
+                ('tests/test_devloop_relabeled_command.py',
+                 'test_a_decide_on_a_changed_text_is_answered')):
+            with self.subTest(name=name):
+                self.assertIn(name, runbook)
+                self.assertIn(name, (ROOT / path).read_text(encoding='utf-8'))
 
 
 class CapTests(OwnCase):
