@@ -145,11 +145,18 @@ notify() {
 # ritentare. Il cursore non avanza mai oltre eventi ancora conservati che non ha dato; senza una
 # lettura coerente non si tocca, e il giro dopo rilegge. Senza cursore la base alla fine, senza
 # eventi; con il flusso sostituito, gli eventi conservati (il filtro sull'inizio del riposo scarta
-# i vecchi). Solo righe intere. Esce con 2 se il flusso non si legge.
+# i vecchi). Solo righe intere. Esce con 2 se il flusso non si legge. Il cursore nuovo va in
+# STATE/stream.cursor.next, e diventa STATE/stream.cursor solo alla fine del giro (commit_cursor,
+# #1233): una sentinella fermata a metà giro (systemd, al WatchdogSec= dell'unità) rilegge al
+# riavvio gli eventi di quel giro, e non perde il risveglio che avrebbero dato.
+CURSOR=stream.cursor
+CURSOR_NEXT=stream.cursor.next
 read_events() {
-    python3 -I -B - "$STREAM" "$STATE/stream.cursor" <<'EOF'
+    python3 -I -B - "$STREAM" "$STATE/$CURSOR" "$STATE/$CURSOR_NEXT" <<'EOF'
 import calendar, contextlib, os, re, sys, time
 directory, cursor_path = sys.argv[1], sys.argv[2]
+# Dove scrive il cursore nuovo: CURSOR_NEXT, che il giro conferma alla sua fine (#1233).
+next_path = sys.argv[3] if len(sys.argv) > 3 else cursor_path
 LINE = re.compile(rb'(\d+) (\d{4}-\d\d-\d\dT(\d\d:\d\d):\d\dZ) (.*)')
 # Le letture dei due segmenti tentate in un giro, se una rotazione le attraversa.
 ATTEMPTS = 5
@@ -238,10 +245,10 @@ except OSError:
     pass
 
 def save(seq, inode, offset):
-    tmp = cursor_path + '.tmp'
+    tmp = next_path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
         fh.write(f'{identity} {seq} {inode} {offset}\n')
-    os.replace(tmp, cursor_path)
+    os.replace(tmp, next_path)
 
 try:
     if cursor is None:
@@ -406,7 +413,9 @@ round() {
     # I ruoli spenti per ordine dell'operatore (#748), solo durante la pausa.
     roles_off=$(ops_roles_off) || roles_off=''
     maintenance=$(ops_maintenance) || maintenance=''
-    # Il cursore del flusso avanza a ogni giro: nuovo è ciò che è arrivato dal giro prima.
+    # Il cursore del flusso avanza a ogni giro: nuovo è ciò che è arrivato dal giro prima. Quello
+    # di un giro interrotto prima della sua fine non conta (#1233).
+    rm -f "$STATE/$CURSOR_NEXT"
     events=$(read_events)
     if [ $? -ne 0 ]; then
         [ "$STREAM_FAILED" = 1 ] \
@@ -476,6 +485,15 @@ round() {
         fi
         [ -n "$why" ] && wake "$role" "$why"
     done
+    commit_cursor
+}
+
+# commit_cursor: il cursore del flusso letto in questo giro diventa quello della sentinella, ora
+# che il giro ha usato i suoi eventi (#1233). Senza una lettura in questo giro non cambia nulla.
+commit_cursor() {
+    [ -e "$STATE/$CURSOR_NEXT" ] || return 0
+    mv -f "$STATE/$CURSOR_NEXT" "$STATE/$CURSOR" \
+        || say "errore: non aggiorno il cursore del flusso in $STATE: il giro dopo rilegge gli stessi eventi" >&2
 }
 
 notify --ready

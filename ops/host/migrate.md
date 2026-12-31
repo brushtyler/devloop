@@ -6733,6 +6733,95 @@ rimette le copie di prima, poi la sentinella riavviata e il pin della versione d
 `rest/supervisor.pending` rimasto, che nessuno legge più, si toglie con `sudo rm -f
 <COORDINATION_DIR>/rest/supervisor.pending`.
 
+## L'OOM globale dell'host e la ripresa della sentinella (#1233)
+
+Il 30 dicembre alle 15:54 UTC il kernel ha terminato tre processi per esaurimento globale della
+memoria, fra cui una review, e la sentinella dei ruoli a riposo, oltre il `WatchdogSec=` della sua
+unità, è stata riavviata da systemd. Con #1233:
+
+- **l'helper dei turni** (`host/turn-unit.sh`, installato in `TURN_HELPER`), dopo un
+  `Result=oom-kill`, scrive `oom_limit=host` quando la riga `oom-kill:` del log del kernel il cui
+  `task_memcg` è l'unità non ha `oom_memcg` ma `global_oom`, con `constraint=CONSTRAINT_NONE`: è
+  finita la memoria dell'host intero, non un limite del turno né quello comune ai turni. Un OOM
+  globale di altri processi soltanto, o di una parte della memoria (un cpuset, una policy), resta
+  `unknown`: la sola coincidenza dei tempi non attribuisce nulla. Il dispatcher lo scrive
+  nell'escalation e nell'avviso dei test; con l'helper di prima resta `unknown`, come prima
+  ([Un host con l'helper di prima (#1174)](#un-host-con-lhelper-di-prima-1174));
+- **la sentinella** (`host/role-sentinel.sh`, nella copia `WATCHDOG_OPS_DIR`) scrive il cursore
+  nuovo del flusso in `stream.cursor.next` del suo `STATE_DIRECTORY` e lo conferma in
+  `stream.cursor` solo alla fine del giro: una sentinella fermata a metà giro rilegge al riavvio
+  gli eventi di quel giro e sveglia il supervisore a riposo, invece di perderne il risveglio. Il
+  cursore del supervisore non cambia: gli eventi restano consegnabili dalla sua sveglia.
+
+Le parti dell'host che cambiano sono `TURN_HELPER`, la copia `WATCHDOG_OPS_DIR/host/role-sentinel.sh`
+e la sentinella in esecuzione, che gira la copia di prima finché non la si riavvia. Nessuna unità
+systemd, utente, sudoers, ACL, parametro o chiave nuova dell'overlay o del file del progetto; il
+`stream.cursor` di prima resta valido. Senza il passo tutto resta come prima, e `check-host.sh`
+avvisa dell'helper e della copia diversi dal checkout. devloop mergia la PR di #1233 come le altre,
+ma non fa il pin automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano
+([Ogni cambio con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 4.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1233), **per ogni progetto dell'host**
+con l'utente degli agent o con il supervisore, con il suo file di parametri `<parametri>` (uno con
+`SOURCE_REF` al tag successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "L'OOM globale dell'host e
+   la ripresa della sentinella (#1233)"`, che ferma il servizio. Se non esce con codice 0,
+   fermarsi;
+
+2. **l'helper**, per un progetto con l'utente degli agent, prima con `--dry-run`: l'unica azione
+   nuova attesa è la scrittura di `TURN_HELPER`. Un'altra azione che il passo non spiega vuol dire
+   che l'host non corrisponde ai parametri: ci si ferma e si chiede all'operatore:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-agent-user.sh --params <parametri>
+   ```
+
+3. **la sentinella**, per un progetto con il supervisore, prima con `--dry-run`: l'azione nuova è
+   la riscrittura di `WATCHDOG_OPS_DIR/host/role-sentinel.sh`; le righe `systemctl enable --now`
+   del watchdog e della sentinella ci sono a ogni esecuzione. Un'altra azione che il passo non
+   spiega vuol dire che l'host non corrisponde ai parametri: ci si ferma e si chiede
+   all'operatore. Poi la sentinella riavviata sulla copia nuova:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+4. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+5. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, nessun avviso
+   sull'helper o sulle copie diversi dal checkout, nel passo *Turni in unità systemd temporanee*
+   la riga `ok: l'helper attribuisce l'OOM della prova al limite del turno`; la sentinella attiva,
+   e nel suo journal, dopo il riavvio, nessuna riga `errore:`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   systemctl is-active devloop-role-sentinel@<progetto>.service
+   journalctl -u devloop-role-sentinel@<progetto> -n 5 --no-pager
+   ```
+
+6. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`). La
+   sessione del supervisore riceve `manutenzione: finita` e rilancia la sveglia.
+
+Un OOM globale vero non si provoca per verificare il passo: la prova dell'helper resta quella del
+limite del turno, e l'esito `host` si vede solo alla prossima escalation o al prossimo avviso dei
+test di un turno fermato per memoria. Nei testi pubblicati si riportano gli esiti, senza percorsi,
+utenti o sessioni dell'host (#583).
+
+**Rollback**: `setup-agent-user.sh` e `setup-supervisor.sh --params <parametri>` dal checkout della
+versione di prima, che rimettono l'helper e la copia di prima, poi la sentinella riavviata e il
+pin della versione di prima. Uno `stream.cursor.next` rimasto nello `STATE_DIRECTORY` della
+sentinella non lo legge la copia di prima, e non ha effetto.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

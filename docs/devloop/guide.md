@@ -5230,8 +5230,9 @@ a host already in service is in
   namespace, cannot gain privileges (`crontab`, `at`, `sudo`), cannot see the configuration of
   the CLIs above the worktree nor the rest of `state_dir`, and has a memory limit (by default
   50% of the RAM per turn, 75% for all the turns of the host): a turn the OOM killer stops
-  fails as a `tool_failure` that says which of the two limits made it act, or that it is not
-  established (#1174), retried only with `/devloop retry`. At each start of `tick` and
+  fails as a `tool_failure` that says which of the two limits made it act, that the memory of
+  the whole host ran out (a global OOM, #1233), or that it is not established (#1174), retried
+  only with `/devloop retry`. At each start of `tick` and
   `run` devloop removes the units an earlier run left. The details are in the
   [reference](reference.md#turn-units), the host step in
   [ops/host/migrate.md](../../ops/host/migrate.md#i-turni-in-unità-systemd-temporanee-742).

@@ -33,7 +33,8 @@ run on their own. ``Meter`` takes, with the standard library and unprivileged re
   and the count of the host stays as context; without them it is None, and the count of the
   host is alerted, as before. ``unit_oom_limit`` says which limit made the OOM killer act on
   the unit (#1174, ``turnunit.Outcome.limit``): ``turn``, ``turns`` (the one the turns of the
-  host share) or ``unknown``; None without an OOM kill of the unit.
+  host share), ``host`` (none: the memory of the whole host ran out, #1233) or ``unknown``;
+  None without an OOM kill of the unit.
 
 The dispatcher adds to them, before the command starts (#1200, ``Dispatcher._take_capacity``):
 ``wait_ms``, how long it waited for the CPU, apart from its duration; ``wait_expired``, how many
@@ -76,7 +77,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .turnunit import OOM_LIMITS
+from .turnunit import HOST_OOM, OOM_LIMITS
 
 PROC = '/proc'
 SAMPLE_SECONDS = 0.25
@@ -529,7 +530,10 @@ def exceeded(run, runs, thresholds, timeout_seconds):
     # the unit: a pending one, in the history, is then still published by a dispatcher before
     # #847, whose text of ``oom`` needs it, and a revert does not leave it stuck.
     # Its ``limit``, when the helper established it (#1174): ``turn`` or ``turns``, the limit the
-    # turns of the host share; without it the alert says the limit is not established.
+    # turns of the host share; without it the alert says the limit is not established. A global
+    # OOM of the host established (#1233) is ``host``, a field of its own and not a ``limit``: a
+    # dispatcher before #1233, after a revert, renders a pending one as not established, instead
+    # of failing on a text it does not have.
     ooms = run.get('oom_kills')
     if run.get('unit_oom') is not None:
         if run['unit_oom']:
@@ -537,6 +541,8 @@ def exceeded(run, runs, thresholds, timeout_seconds):
                             'source': 'unit'}
             if run.get('unit_oom_limit') in OOM_LIMITS:
                 found['oom']['limit'] = run['unit_oom_limit']
+            elif run.get('unit_oom_limit') == HOST_OOM:
+                found['oom']['host'] = True
     elif isinstance(ooms, int) and ooms > 0:
         found['oom'] = {'count': ooms}
     if run.get('timeout'):

@@ -521,6 +521,13 @@ TEXTS = Catalog(
                                      'over the one of the turn: the kernel stops the turn with '
                                      'the largest process, which may not be the one that went '
                                      'over it'),
+        'test_cost_oom_unit_host': ('\n- `oom`: the OOM killer of the kernel stopped the unit '
+                                    'of the command (`Result=oom-kill`) because the memory of '
+                                    'the whole host ran out (a global OOM), not over the memory '
+                                    'limit of the turn nor over the one shared by the turns of '
+                                    'the host (`TURNS_MEMORY_MAX`): the kernel stops the process '
+                                    'it chooses on the whole host, which may not be the one '
+                                    'that used up the memory'),
         'test_cost_timeout': '\n- `timeout`: the command reached its time limit and was killed',
         'test_cost_load': ('\n- `load`: load per CPU up to {load} during the run: contention '
                            'with something else, not necessarily a problem of the suite'),
@@ -855,6 +862,13 @@ TEXTS = Catalog(
                                      'non quello del turno: il kernel ferma il turno con il '
                                      'processo più grande, che può non essere quello che l\'ha '
                                      'superato'),
+        'test_cost_oom_unit_host': ('\n- `oom`: l\'OOM killer del kernel ha fermato l\'unità del '
+                                    'comando (`Result=oom-kill`) perché è finita la memoria '
+                                    'dell\'host intero (un OOM globale), non oltre il limite di '
+                                    'memoria del turno né oltre quello comune ai turni '
+                                    'dell\'host (`TURNS_MEMORY_MAX`): il kernel ferma il '
+                                    'processo che sceglie sull\'host intero, che può non essere '
+                                    'quello che ha esaurito la memoria'),
         'test_cost_timeout': ('\n- `timeout`: il comando ha raggiunto il suo limite di tempo ed '
                               'è stato terminato'),
         'test_cost_load': ('\n- `load`: load per CPU fino a {load} durante l\'esecuzione: '
@@ -5100,6 +5114,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                    else f'test_cost_{kind}')
             if 'limit' in detail:  # the limit of an OOM kill of the unit (#1174)
                 key += f'_{detail["limit"]}'
+            elif detail.get('host'):  # a global OOM of the host (#1233)
+                key += '_host'
             lines += t(key, **detail)
 
         def shown(value, unit=''):
