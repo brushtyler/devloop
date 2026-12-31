@@ -46,6 +46,12 @@
 # avvio precedente (la sessione di prima, o, per un registro senza l'avvio, una consegna più
 # vecchia dell'ultimo battito o riposo) non apre un episodio sulla sessione nuova: una riga nel
 # journal. Quelle dell'avvio attuale restano segnalate, con la stessa chiave.
+# Il perché di una consegna senza risposta o fallita dice anche ciò che il monitor degli eventi, la
+# sentinella, ha rilevato dopo (#1217: rest/<ruolo>.pending, ops_pending_text di lib.sh): gli
+# eventi nuovi e i messaggi conservati per la presa in carico, e la sentinella non attiva. Così
+# l'avviso distingue il monitor attivo dalla sessione che non agisce; la chiave resta quella della
+# consegna, e l'avviso non si ripete quando i conteggi crescono. Prima di WAKE_ANSWER_TIMEOUT lo
+# dice solo nel journal. Il watchdog non scrive nella sessione: la domanda la decide l'operatore.
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, che scrive solo
 # `devloop --project <progetto> pause`, ops_pause_start di lib.sh) un ruolo che aspetta con il suo
 # stato e il suo lock è **in pausa**, non a riposo: il lavoro in attesa non è un'anomalia, le altre
@@ -330,6 +336,32 @@ current_delivery() {
     return 1
 }
 
+# sentinel_active: lo stato della sentinella dei ruoli (systemctl is-active), letto una volta per
+# controllo, in SENTINEL.
+sentinel_active() {
+    if [ -z "$SENTINEL" ]; then
+        SENTINEL=$(systemctl is-active "$SENTINEL_UNIT.service" 2>/dev/null)
+        SENTINEL=${SENTINEL:-sconosciuto}
+    fi
+    [ "$SENTINEL" = active ]
+}
+
+# monitored ROLE AT: ciò che il monitor degli eventi, la sentinella, ha rilevato dopo la consegna
+# delle AT che ROLE non ha ancora preso in carico (#1217, ops_pending_text di lib.sh), come coda
+# del perché: distingue il monitor, che rileva e conserva, dalla sessione, che non agisce. Nulla
+# se la sentinella non ha rilevato nulla. Il testo cambia con i conteggi, la chiave dello stato no:
+# l'avviso non si ripete.
+monitored() {
+    local text
+    text=$(ops_pending_text "$1" "$2") || return 0
+    if sentinel_active; then
+        printf '; la sessione non agisce, il monitor degli eventi è attivo: %s' "$text"
+    else
+        printf '; la sessione non agisce: %s, ma il monitor degli eventi, la sentinella %s, ora non è attivo (%s)' \
+            "$text" "$SENTINEL_UNIT" "$SENTINEL"
+    fi
+}
+
 # rest ROLE: se ROLE ha dichiarato il riposo, in BEAT_STATE riposo, anomalia o fermo, in BEAT_KEY
 # la chiave dello stato (per non ripetere gli avvisi: l'inizio del riposo e le anomalie), in
 # BEAT_WHY il perché; torna 1 se ROLE non è a riposo. Un ruolo svegliato dalla sentinella che dopo
@@ -350,14 +382,8 @@ rest() {
     # sentinella e i suoi segnali non contano (un passo sull'host può riavviarla).
     read -r at motive <"$REST/$role" 2>/dev/null
     [ -n "$MAINT" ] && [ "$motive" = manutenzione ] && waits=1
-    if [ "$waits" = 0 ]; then
-        if [ -z "$SENTINEL" ]; then
-            SENTINEL=$(systemctl is-active "$SENTINEL_UNIT.service" 2>/dev/null)
-            SENTINEL=${SENTINEL:-sconosciuto}
-        fi
-        if [ "$SENTINEL" != active ]; then
-            anomalies+=("sentinella:la sentinella $SENTINEL_UNIT non è attiva ($SENTINEL): nessuno sveglia il ruolo")
-        fi
+    if [ "$waits" = 0 ] && ! sentinel_active; then
+        anomalies+=("sentinella:la sentinella $SENTINEL_UNIT non è attiva ($SENTINEL): nessuno sveglia il ruolo")
     fi
     wake=$(ops_rest_wake "$role")
     [ "$waits" = 1 ] && wake=''
@@ -490,17 +516,19 @@ waiting() {
         d_why=${d_fail#* }
         BEAT_STATE=anomalia
         BEAT_KEY="anomalia@$at:consegna"
-        BEAT_WHY="consegna della sveglia delle $(utc "$at") non riuscita ($d_why): verificare la sessione del ruolo"
+        BEAT_WHY="consegna della sveglia delle $(utc "$at") non riuscita ($d_why): verificare la sessione del ruolo$(monitored "$1" "$at")"
         return 0
     fi
-    if [ -f "$file" ] && read -r at _ <"$file" 2>/dev/null && [[ $at =~ ^[0-9]{1,12}$ ]] \
-        && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ] \
+    if at=$(ops_delivered "$1") && [ $((NOW - at)) -gt "$WAKE_ANSWER_TIMEOUT" ] \
         && current_delivery "$1" delivered "$at"; then
         BEAT_STATE=anomalia
         BEAT_KEY="anomalia@$at:sveglia"
-        BEAT_WHY="senza risposta alla sveglia consegnata alle $(utc "$at"): da più di ${WAKE_ANSWER_TIMEOUT}s non l'ha rilanciata né ha ripreso i battiti, per esempio fermo su una domanda interattiva della CLI"
+        BEAT_WHY="senza risposta alla sveglia consegnata alle $(utc "$at"): da più di ${WAKE_ANSWER_TIMEOUT}s non l'ha rilanciata né ha ripreso i battiti, per esempio fermo su una domanda interattiva della CLI$(monitored "$1" "$at")"
         return 0
     fi
+    # Una sveglia consegnata da meno di WAKE_ANSWER_TIMEOUT secondi, con ciò che il monitor ha
+    # rilevato dopo (#1217): nel journal, con la stessa chiave, senza avviso.
+    [ "$BEAT_STATE" != ok ] || [ -z "$at" ] || BEAT_WHY="$BEAT_WHY$(monitored "$1" "$at")"
     [ "$BEAT_STATE" = ok ] || return 0
     if ops_wait_state "$1" >/dev/null && [ ! -f "$file" ] && ! ops_lock_held "$BEATS/$1.lock"; then
         BEAT_STATE=anomalia

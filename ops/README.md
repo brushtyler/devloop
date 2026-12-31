@@ -1642,8 +1642,9 @@ altro ruolo lo gestisce, e il watchdog manda un avviso all'operatore e lascia un
 **Le sveglie consegnate** (#1003). Un battito con il periodo di ore non basta: un supervisore
 fermo dopo una sveglia, per esempio su una domanda interattiva della CLI, resterebbe «ok» fino a
 due periodi. `role-wait.sh` registra ogni sveglia consegnata, cioè ogni sua uscita con 0 con le
-righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora> avvio=<avvio>",
-664, con l'avvio di `start-role.sh` della sua sessione dal #1171), e lo toglie al suo avvio
+righe per il ruolo, in `COORDINATION_DIR/heartbeat/<ruolo>.delivered` ("<ora>[
+cursore=<id>:<numero>] avvio=<avvio>", 664, con l'avvio di `start-role.sh` della sua sessione dal
+#1171 e, dal #1217, il suo cursore del flusso, per la sentinella), e lo toglie al suo avvio
 successivo, con o senza `--rest`, prima del battito: il ruolo ha risposto rilanciando la sveglia.
 La sveglia consegnata e la consegna fallita (`<ruolo>.delivery-failed`, "<ora> <motivo>
 avvio=<avvio>") contano solo se sono dell'avvio dell'ultimo battito o riposo
@@ -1768,14 +1769,33 @@ il suo segnale quando il ruolo non è più a riposo. Contro il blocco, l'unità 
 e `OnFailure=devloop-role-sentinel-failed@<progetto>.service`, che avvisa l'operatore con `devloop
 notify --sentinel-failed <progetto>`, come per il servizio di devloop (#593). Gira come
 `SENTINEL_USER` (`role-sentinel`; con `PROJECT`, `role-sentinel-<progetto>`), un utente di sistema
-del solo progetto, fuori dal gruppo dei ruoli, con privilegi minimi: `--x` su `COORDINATION_DIR`,
-`-wx` su `rest/` (la sola scrittura, il segnale di risveglio, `ReadWritePaths=` della drop-in
+del solo progetto, fuori dal gruppo dei ruoli, con privilegi minimi: `--x` su `COORDINATION_DIR`
+e, dal #1217, su `heartbeat/` (la sveglia consegnata, letta per nome),
+`-wx` su `rest/` (la sola scrittura, il segnale di risveglio e il registro della presa in carico, `ReadWritePaths=` della drop-in
 `ops/host/role-sentinel-project.conf`), `r-x` su `to-supervisor/`, la sola
 lettura del flusso degli eventi e l'attraversamento della home di devloop e dello `state_dir` (la
 lettura di `run.log` resta nelle ACL, inutilizzata dal #991; quella di `to-coordinator/` se ne va
 con la casella, #994); il suo stato (il cursore del flusso, l'ultimo stato del servizio) in
 `/var/lib/devloop-role-sentinel/<progetto>` (`StateDirectory=`). Su un host già attivo:
 [host/migrate.md](host/migrate.md#la-sveglia-e-la-sentinella-del-solo-supervisore-991).
+
+**Il monitor durante una domanda interattiva** (#1217). Dopo una sveglia consegnata la sessione
+del supervisore può fermarsi su una domanda interattiva della CLI (per esempio il rifiuto di
+un'azione da parte della revisione automatica dei permessi): nessuna sveglia aspetta, e il
+watchdog lo vede solo dopo 900 secondi. Fuori dal riposo la sentinella resta allora il **monitor
+degli eventi**: finché `heartbeat/supervisor.delivered` (o `heartbeat/supervisor.delivery-failed`)
+c'è, conta, con il filtro della sveglia e il suo cursore, gli eventi scritti dopo la consegna, e i
+messaggi della casella, e li registra in `rest/supervisor.pending` ("<consegna> <dal> <eventi>
+<messaggi>", 644). Non consuma nulla: gli eventi restano nel flusso dopo il cursore del supervisore,
+che li riceve tutti quando rilancia la sveglia (la **presa in carico**), e la sentinella toglie
+allora il registro. Non scrive nella sessione, non conferma domande e non ritenta azioni rifiutate:
+la domanda la decide l'operatore. Il watchdog aggiunge al perché di una sveglia senza risposta, o di
+una consegna fallita, ciò che il monitor ha rilevato, e se la sentinella non è attiva, con la
+chiave della consegna: l'avviso resta uno, anche quando i conteggi crescono; prima dei 900 secondi
+lo dice solo nel journal. `check-host.sh`, con una sveglia non ancora presa in carico, legge il
+pannello della sessione come l'utente del ruolo (`tmux display-message` e `capture-pane`, senza
+tasti) e segnala l'**attesa interattiva**, con ciò che il monitor ha rilevato. Su un host già
+attivo: [host/migrate.md](host/migrate.md#il-monitor-del-supervisore-durante-le-domande-interattive-1217).
 
 **Il loop e il riposo.** Con `rest_dir` in `[run]` dell'overlay (il percorso di
 `COORDINATION_DIR/rest`, letto da `DEVLOOP_USER` con l'attraversamento `--x` della casella e di

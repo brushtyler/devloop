@@ -608,7 +608,9 @@ class CheckHostRolesTests(CheckHostCase):
             'COORDINATION_DIR': str(self.box),
             'WATCHDOG_OPS_DIR': str(self.tmp / 'lib/devloop-role-watchdog')}))
         self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_SENTINEL))
-        acls = {(FAKE_SENTINEL, self.box): '--x', (FAKE_SENTINEL, self.box / 'rest'): '-wx',
+        # The traversal of heartbeat/ since #1217: the delivered wake, read by name.
+        acls = {(FAKE_SENTINEL, self.box): '--x', (FAKE_SENTINEL, self.box / 'heartbeat'): '--x',
+                (FAKE_SENTINEL, self.box / 'rest'): '-wx',
                 (FAKE_SENTINEL, self.box / 'to-supervisor'): 'r-x',
                 (ME, self.box): '--x', (ME, self.box / 'rest'): '--x'}
         missing = (FAKE_SENTINEL, self.box / 'to-supervisor')

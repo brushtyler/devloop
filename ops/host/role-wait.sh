@@ -17,8 +17,9 @@
 # battiti.
 #
 # Registra anche le sveglie consegnate (#1003): a ogni uscita con 0, cioè con le righe che il
-# ruolo deve leggere, scrive COORDINATION_DIR/heartbeat/<ruolo>.delivered, "<ora> avvio=<avvio>"
-# (l'avvio di start-role.sh, #1171; "-" se non è noto), 664; a ogni
+# ruolo deve leggere, scrive COORDINATION_DIR/heartbeat/<ruolo>.delivered,
+# "<ora>[ cursore=<id>:<numero>] avvio=<avvio>" (il cursore del flusso dopo l'ultimo evento letto,
+# #1217, se c'è; l'avvio di start-role.sh, #1171; "-" se non è noto), 664; a ogni
 # avvio, con o senza --rest e prima del battito, lo toglie: il ruolo ha risposto rilanciando la
 # sveglia. Il watchdog dei ruoli segnala una sveglia consegnata senza risposta da più di 900
 # secondi, qualunque sia il periodo: la sessione si è fermata dopo averla ricevuta (per esempio su
@@ -420,8 +421,17 @@ delivery_start() {
     [[ $start_id =~ ^[A-Za-z0-9._-]+$ ]] || start_id=-
     printf 'avvio=%s' "$start_id"
 }
+# delivery_cursor: il campo del cursore del flusso alla consegna (#1217), "cursore=<id>:<numero> ",
+# dal cursore salvato prima delle righe: la sentinella conta come nuovi solo gli eventi dopo
+# l'ultimo letto dalla sveglia, anche nello stesso secondo della consegna. Nulla senza cursore.
+delivery_cursor() {
+    local id='' seq=''
+    read -r id seq _ <"$CURSOR" 2>/dev/null || return 0
+    [[ $id =~ ^[0-9a-f]{1,64}$ && $seq =~ ^[0-9]{1,18}$ ]] || return 0
+    printf 'cursore=%s:%s ' "$id" "$seq"
+}
 delivered() {
-    write_heartbeat_file "$DELIVERED" "$(date +%s) $(delivery_start)" && return 0
+    write_heartbeat_file "$DELIVERED" "$(date +%s) $(delivery_cursor)$(delivery_start)" && return 0
     printf 'role-wait: non registro la sveglia consegnata %s: il watchdog dei ruoli non vedrà un %s che non risponde (setup-supervisor.sh)\n' \
         "$DELIVERED" "$ROLE_NAME" >&2
 }

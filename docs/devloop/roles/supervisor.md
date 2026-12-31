@@ -253,6 +253,18 @@ without `--rest`, takes it away: launch it again as soon as you have acted on th
 writes `heartbeat/supervisor.wait` (#1101), so if the wait stops unexpectedly after writing a
 heartbeat, the watchdog reports it at once.
 
+**An interactive question (#1217).** Between a wake and your next start of the wake-up no
+wake-up waits: if your CLI stops you on an interactive question (an approval, or the refusal of an
+action by the automatic review of the permissions), you cannot act, and nobody of your session
+sees the new events. The sentinel of the roles stays the monitor meanwhile: while the wake
+delivered is not taken in charge it counts the events written after it and the messages of your
+mailbox, in `rest/supervisor.pending`, without consuming them; the watchdog and `check-host.sh`
+show the interactive wait with what it saw. The question is the operator's to answer or cancel:
+nothing answers it for you, and no recovery confirms it. After it is cancelled, do not retry the
+refused action, nor work around it: launch the wake-up again at once. It takes the delivery in
+charge and gives you all the events kept after your cursor, which you handle as any wake; an action
+that was refused goes to the operator, as a decision, if it is still needed.
+
 **Codex (`--deliver tmux`, #1101, #1121).** Unlike Claude Code's `run_in_background`, an interactive
 Codex session in tmux does not automatically start a new turn when a background shell finishes
 after the current turn ends (and Codex exposes no separate external session wake-up tool for an
@@ -411,7 +423,9 @@ one of five states (the fifth, in maintenance, from #705). It only detects: it h
   than 900 seconds (you did not launch the wake-up again: for example the session stopped on an
   interactive question of the CLI), a normal wait whose lock (`heartbeat/supervisor.lock`) is no
   longer held after a valid heartbeat, or, with a valid heartbeat, a message in your mailbox for
-  more than 900 seconds.
+  more than 900 seconds. The notice of a wake not answered, or of a failed delivery, also says
+  what the sentinel saw after it (#1217: the new events and the messages kept for you, or the
+  sentinel not active), with the key of the delivery: it is not repeated while the counts grow.
 - **At rest**: the rest declared, the sentinel active, the lock held: a line of information in
   its journal, once per rest, never an alarm. At rest it reports only anomalies, as a stopped
   role: the sentinel not active; the lock not held (the session died); a rest

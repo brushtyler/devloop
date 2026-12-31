@@ -247,7 +247,8 @@ class RoleWaitStartTests(test_ops_wait.WakeUpCase):
                 done = subprocess.run(command, capture_output=True, text=True, env=env,
                                       stdin=subprocess.DEVNULL, timeout=120)
                 self.assertTrue(done.stdout.startswith('periodo:'), done.stdout + done.stderr)
-                at, start = (self.heartbeats / 'supervisor.delivered').read_text().split()
+                # The cursor of the stream (#1217) between the time and the start.
+                at, *_, start = (self.heartbeats / 'supervisor.delivered').read_text().split()
                 session = (self.heartbeats / 'supervisor.session').read_text().split()
                 self.assertEqual(start, f'avvio={recorded}')
                 self.assertEqual(session[2], recorded)

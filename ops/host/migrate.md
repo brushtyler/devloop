@@ -6626,6 +6626,113 @@ nella sessione.
 **Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
 rimette la copia di prima, e il pin della versione di prima.
 
+## Il monitor del supervisore durante le domande interattive (#1217)
+
+Il 30 dicembre, dopo una sveglia consegnata, la sessione del supervisore Claude si è fermata su una
+domanda interattiva nata dal rifiuto di un'azione da parte della revisione automatica dei permessi:
+nessuna sveglia aspettava, il dispatcher ammetteva intanto un'issue, e il watchdog l'ha segnalato
+solo dopo 900 secondi. Con #1217 ([ops/README.md](../README.md#10-coordinatore-facoltativo), «Il
+monitor durante una domanda interattiva»):
+
+- **la sentinella resta il monitor degli eventi** fuori dal riposo: finché la sveglia consegnata
+  (`heartbeat/supervisor.delivered`) o la consegna fallita (`heartbeat/supervisor.delivery-failed`)
+  non è presa in carico, conta gli eventi scritti dopo e i messaggi della casella in
+  `rest/supervisor.pending`, senza consumarli: il supervisore li riceve tutti quando rilancia la
+  sveglia. Non scrive nella sessione, non conferma domande e non ritenta azioni. «Dopo» è per
+  numero dell'evento: `host/role-wait.sh` scrive nella sveglia consegnata il suo cursore del
+  flusso (`"<ora> cursore=<id>:<numero> avvio=<avvio>"`), e la sentinella conta gli eventi dopo
+  l'ultimo che la sveglia ha letto, anche nello stesso secondo della consegna; una consegna scritta
+  senza il cursore (dalla copia di prima) si confronta con l'ora, compreso il suo secondo;
+- **il watchdog** aggiunge al perché della sveglia senza risposta, o della consegna fallita, ciò che
+  la sentinella ha rilevato, o la sentinella non attiva, con la chiave di prima: un avviso solo per
+  consegna; **`check-host.sh`** legge il pannello della sessione come l'utente del ruolo, senza
+  tasti, e segnala l'attesa interattiva. La domanda dei permessi di Claude Code («Do you want to
+  proceed?») conta ora fra le domande interattive anche per la consegna in tmux, che non vi manda
+  tasti.
+
+Le parti dell'host che cambiano sono le copie di root di `ops/` (`SUPERVISOR_OPS_DIR` con `lib.sh`,
+`host/role-wait.sh` e la copia del runbook `roles/supervisor.md`, `WATCHDOG_OPS_DIR` con `lib.sh`,
+`host/role-sentinel.sh` e `host/role-watchdog.sh`), che il pin non aggiorna, la sentinella in
+esecuzione, che gira la copia di prima finché non la si riavvia, e una **ACL nuova**: `--x` della
+sentinella (`SENTINEL_USER`) su `COORDINATION_DIR/heartbeat/`, per leggere per nome la sveglia
+consegnata (664). `setup-supervisor.sh` dal checkout nuovo fa tutto, tranne il riavvio della
+sentinella. Nessuna unità systemd, utente, sudoers, parametro o chiave nuova dell'overlay o del
+file del progetto. Senza il passo tutto resta come prima, e `check-host.sh` avvisa delle copie
+diverse dal checkout e dà `ERRORE` sull'ACL che manca; con la sentinella nuova e senza l'ACL, la
+sentinella lo dice una volta nel suo journal (`non attraverso …`) e non registra nulla. devloop
+mergia la PR di #1217 come le altre, ma non fa il pin automatico di quel commit né dei successivi
+finché l'operatore non fa il pin a mano ([Ogni cambio con un passo
+sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 3.
+
+### Comandi
+
+Come root, dal checkout dell'operatore aggiornato (`git -C <checkout> fetch origin` e `git -C
+<checkout> checkout --detach origin/main`, con il merge di #1217), **per ogni progetto dell'host**
+con il supervisore, con il suo file di parametri `<parametri>` (uno con `SOURCE_REF` al tag
+successivo, con [la sua procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666));
+`<progetto>` è `PROJECT`, o `_default` senza `PROJECT`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Il monitor del
+   supervisore durante le domande interattive (#1217)"`, che ferma il servizio. Se non esce con
+   codice 0, fermarsi;
+
+2. **il supervisore**, prima con `--dry-run`: le azioni nuove sono la riscrittura di
+   `SUPERVISOR_OPS_DIR/lib.sh`, `SUPERVISOR_OPS_DIR/host/role-wait.sh`,
+   `SUPERVISOR_OPS_DIR/roles/supervisor.md`, `WATCHDOG_OPS_DIR/lib.sh`, `WATCHDOG_OPS_DIR/host/role-sentinel.sh` e
+   `WATCHDOG_OPS_DIR/host/role-watchdog.sh`, e la riga `setfacl -m u:<SENTINEL_USER>:--x` su
+   `COORDINATION_DIR/heartbeat`; le righe `systemctl enable --now` del watchdog e della sentinella
+   ci sono a ogni esecuzione. Un'altra azione che il passo non spiega vuol dire che l'host non
+   corrisponde ai parametri: ci si ferma e si chiede all'operatore. Poi la sentinella riavviata
+   sulla copia nuova:
+
+   ```bash
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   sudo bash <checkout>/ops/host/setup-supervisor.sh --params <parametri>
+   sudo systemctl restart devloop-role-sentinel@<progetto>.service
+   ```
+
+3. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico;
+
+4. **la verifica dell'installazione**: nessun `ERRORE` di `check-host.sh`, nel passo della
+   *Sentinella dei ruoli* la riga `ok: ACL user:<SENTINEL_USER>:--x` su `heartbeat`, e nei passi
+   del supervisore, del *Watchdog dei ruoli* e della sentinella nessun avviso sulle copie diverse
+   dal checkout; la sentinella attiva, e nel suo journal, dopo il riavvio, nessuna riga `errore:`
+   né `non attraverso`:
+
+   ```bash
+   sudo bash <checkout>/ops/host/check-host.sh --params <parametri> --no-apps
+   systemctl is-active devloop-role-sentinel@<progetto>.service
+   journalctl -u devloop-role-sentinel@<progetto> -n 5 --no-pager
+   ```
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`). La
+   sessione del supervisore riceve `manutenzione: finita` e rilancia la sveglia;
+
+6. **la verifica reale**, in sola lettura, senza scrivere nella sessione né provocare domande: la
+   prima volta che un evento arriva mentre la sveglia consegnata non è ancora ripresa (anche in un
+   turno ordinario, che dura qualche minuto), il journal della sentinella ha la riga `presa in
+   carico: il supervisor non ha ancora ripreso la sveglia consegnata …`, e il registro sparisce
+   quando il supervisore rilancia la sveglia, che stampa gli eventi conservati:
+
+   ```bash
+   journalctl -u devloop-role-sentinel@<progetto> --since today --no-pager | grep 'presa in carico'
+   sudo cat <COORDINATION_DIR>/rest/supervisor.pending
+   ```
+
+   Il registro c'è solo fra una consegna e il riarmo: se manca, la verifica si ripete al turno
+   successivo con un evento. Se una sessione si ferma davvero su una domanda interattiva, il
+   watchdog e `check-host.sh` lo dicono con ciò che la sentinella ha rilevato; la domanda la
+   decide l'operatore, e l'agent dell'host non la conferma né la annulla. Nei testi pubblicati si
+   riportano gli esiti, senza percorsi, utenti o sessioni dell'host (#583).
+
+**Rollback**: `setup-supervisor.sh --params <parametri>` dal checkout della versione di prima, che
+rimette le copie di prima, poi la sentinella riavviata e il pin della versione di prima. L'ACL su
+`heartbeat/` resta, senza effetto (la sentinella di prima non la usa), e il registro
+`rest/supervisor.pending` rimasto, che nessuno legge più, si toglie con `sudo rm -f
+<COORDINATION_DIR>/rest/supervisor.pending`.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

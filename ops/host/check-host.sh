@@ -2320,7 +2320,9 @@ fi
 # il ruolo è configurato per girare, ma non gira; con i ruoli spenti per ordine dell'operatore
 # (#748, ops_roles_off), o con il ruolo fermato dall'operatore con `devloop role stop` (#753,
 # role_stopped_since), è lo stato, non un errore. Come l'utente del ruolo, solo
-# `tmux has-session`, che non avvia né cambia nulla; con --dry-run stampa soltanto.
+# `tmux has-session` e, con una sveglia consegnata non ancora presa in carico, `tmux
+# display-message` e `capture-pane` (#1217: l'attesa interattiva, role_pane_question), che non
+# avviano né cambiano nulla; con --dry-run stampa soltanto.
 SESSION_PROBE='tmux has-session -t "=$1" >/dev/null 2>&1 && echo aperta'
 # rest_lock_held RUOLO: il lock del riposo del ruolo è tenuto (da role-wait.sh, in esclusiva, a
 # riposo, in pausa o in manutenzione): usa ops_lock_held di ops/lib.sh.
@@ -2377,6 +2379,14 @@ role_stopped_since() {
     [ "$at" -ge "$last" ] || return 1
     printf '%s\n' "$at"
 }
+# role_pane_question UTENTE SESSIONE: il pannello della sessione tmux SESSIONE di UTENTE mostra una
+# domanda interattiva o un'approvazione della CLI (ops_pane_busy_reason di lib.sh, #1217): letto
+# come l'utente, con tmux display-message e capture-pane, senza mandare tasti.
+role_pane_question() {
+    local -a as=()
+    [ "$(id -un)" = "$1" ] || as=(sudo -u "$1" -H --)
+    [ "$(ops_pane_busy_reason "$2" "${as[@]}")" = domanda-interattiva ]
+}
 check_role_session() {
     local role=$1 user=$2 session open at='' period='' age d_fail='' d_at='' d_why=''
     local w_state='' w_mode='' deliv_at='' ok_info='' ok_at='' extra=''
@@ -2411,17 +2421,32 @@ check_role_session() {
         check_role_rest "$role" "$user" "$session" "$at"
         return 0
     fi
-    if d_fail=$(ops_delivery_failed "$role"); then
+    d_fail=$(ops_delivery_failed "$role") || d_fail=''
+    deliv_at=$(ops_delivered "$role") || deliv_at=''
+    # Una sveglia consegnata, o fallita, che il ruolo non ha ancora preso in carico, con la
+    # sessione ferma su una domanda interattiva della CLI (#1217): l'attesa interattiva. Il
+    # pannello si legge come l'utente del ruolo, senza mandare tasti: la domanda la decide
+    # l'operatore. Con ciò che il monitor degli eventi ha rilevato e conserva nel frattempo.
+    at=${deliv_at:-${d_fail%% *}}
+    if [ -n "$at" ] && role_pane_question "$user" "$session"; then
+        extra=$(ops_pending_text "$role" "$at") \
+            || extra='la sentinella non ha rilevato eventi nuovi né messaggi'
+        warn "la sessione $session di $user è aperta, ma è ferma su una domanda interattiva della CLI dopo la sveglia delle $(date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ): attesa interattiva, la sessione non agisce finché l'operatore non risponde o la annulla (nessun recupero la conferma né ritenta l'azione rifiutata), il monitor degli eventi sì: $extra; $enter"
+        return 0
+    fi
+    if [ -n "$d_fail" ]; then
         d_at=${d_fail%% *}
         d_why=${d_fail#* }
-        warn "la sessione $session di $user è aperta, ma la consegna della sveglia delle $(date -u -d "@$d_at" +%Y-%m-%dT%H:%M:%SZ) non è riuscita ($d_why); $enter"
+        extra=$(ops_pending_text "$role" "$d_at") && extra="; $extra"
+        warn "la sessione $session di $user è aperta, ma la consegna della sveglia delle $(date -u -d "@$d_at" +%Y-%m-%dT%H:%M:%SZ) non è riuscita ($d_why)$extra; $enter"
         return 0
     fi
-    if [ -f "$beat.delivered" ] && read -r deliv_at _ <"$beat.delivered" 2>/dev/null \
-        && [[ $deliv_at =~ ^[0-9]{1,12}$ ]] && [ $(($(date +%s) - deliv_at)) -gt 900 ]; then
-        warn "la sessione $session di $user è aperta, ma la sveglia consegnata alle $(date -u -d "@$deliv_at" +%Y-%m-%dT%H:%M:%SZ) è senza risposta da più di 900s: il $role può essere fermo; $enter"
+    if [ -n "$deliv_at" ] && [ $(($(date +%s) - deliv_at)) -gt 900 ]; then
+        extra=$(ops_pending_text "$role" "$deliv_at") && extra="; $extra"
+        warn "la sessione $session di $user è aperta, ma la sveglia consegnata alle $(date -u -d "@$deliv_at" +%Y-%m-%dT%H:%M:%SZ) è senza risposta da più di 900s: il $role può essere fermo$extra; $enter"
         return 0
     fi
+    extra=''
     if [ -f "$beat" ] && read -r at period <"$beat" 2>/dev/null \
         && [[ $at =~ ^[0-9]{1,12}$ && $period =~ ^[1-9][0-9]{0,6}$ ]]; then
         age=$(($(date +%s) - at))

@@ -1173,7 +1173,9 @@ exec {shlex.quote(STAT)} "$@"''',
                 acls = [line.split()[-2:] for line in out.splitlines()
                         if 'setfacl' in line and 'role-sentinel' in line
                         and 'coordination' in line]
+                # Since #1217 the traversal of heartbeat/: the wake delivered, read by name.
                 self.assertEqual(acls, [[f'u:role-sentinel-{name}:--x', str(box)],
+                                        [f'u:role-sentinel-{name}:--x', f'{box}/heartbeat'],
                                         [f'u:role-sentinel-{name}:-wx', f'{box}/rest'],
                                         [f'u:role-sentinel-{name}:r-x', f'{box}/to-supervisor']])
                 # devloop's user (#684, #1050): the rest of the roles, and nothing on to-operator/,

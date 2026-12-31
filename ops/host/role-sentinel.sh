@@ -23,6 +23,22 @@
 #   occorrenza di quell'ora: il supervisore torna a riposo se non ha niente da fare. Così l'attesa
 #   a riposo dura al più un giorno.
 #
+# Fuori dal riposo (#1217) la sentinella resta il monitor degli eventi mentre il supervisore ha una
+# sveglia consegnata che non ha ancora preso in carico (heartbeat/supervisor.delivered, #1003, o
+# il fallimento della consegna, heartbeat/supervisor.delivery-failed, #1101): per esempio la
+# sessione è ferma su una domanda interattiva della CLI, e nessuna sveglia è in attesa. Conta, con
+# il filtro della sveglia, gli eventi del flusso scritti dopo la consegna (per numero, dopo l'ultimo
+# che la sveglia ha letto, dal cursore che role-wait.sh scrive nella consegna; senza, per ora,
+# compreso il secondo della consegna), e i messaggi della sua casella, e li registra in COORDINATION_DIR/rest/supervisor.pending, "<consegna> <dal> <eventi>
+# <messaggi>", 644 (ops_pending di lib.sh), che il watchdog dei ruoli e check-host.sh mostrano.
+# Non consuma nulla: gli eventi restano nel flusso dopo il cursore del supervisore, che li riceve
+# tutti quando rilancia la sveglia; la sentinella non scrive nella sessione, non conferma domande
+# e non ritenta azioni, e fuori dal riposo non scrive segnali di risveglio, che nessuno leggerebbe.
+# Toglie il registro quando la consegna non c'è più (il ruolo ha rilanciato la sveglia: la presa in
+# carico) o il ruolo è a riposo. In pausa, in manutenzione e con i ruoli spenti non conta eventi
+# nuovi. Senza l'attraversamento di heartbeat/ (l'ACL di setup-supervisor.sh, #1217) lo dice una
+# volta su stderr, e non registra nulla.
+#
 # Durante la pausa dell'operatore (#685: COORDINATION_DIR/rest/pause, di root, ops_pause_start)
 # si ferma tutto, e la sentinella sveglia il supervisore in attesa solo per un messaggio nella sua
 # casella o per un allarme: il servizio di devloop che torna attivo durante la pausa (non lo ha
@@ -55,8 +71,9 @@
 #
 # Va eseguita come SENTINEL_USER, un utente di sistema del solo progetto, fuori dal gruppo dei
 # ruoli, con le ACL di setup-supervisor.sh (sentinel_acls ed ensure_state_reader di lib.sh): sola
-# lettura del flusso e delle caselle (e di run.log, che dal #991 non legge più); la sola scrittura
-# è il segnale di risveglio in rest/. Dalla copia di root WATCHDOG_OPS_DIR, con i parametri del
+# lettura del flusso e delle caselle (e di run.log, che dal #991 non legge più) e, dal #1217,
+# l'attraversamento di heartbeat/; le sole scritture sono il segnale di risveglio e il registro
+# della presa in carico, in rest/. Dalla copia di root WATCHDOG_OPS_DIR, con i parametri del
 # progetto; il suo stato (il cursore del flusso, l'ultimo stato del servizio) in STATE_DIRECTORY
 # (StateDirectory= dell'unità). Il cursore di run.log di prima del #991 (log.cursor) resta lì,
 # inutilizzato.
@@ -119,7 +136,8 @@ notify() {
 
 # Gli eventi del flusso dopo il cursore della sentinella (STATE/stream.cursor, "<id> <numero>
 # <inode> <posizione>": l'identità del flusso, l'ultimo evento letto, e dove riprendere nel
-# segmento corrente se non è ruotato), una riga ciascuno: "<ora in secondi> <HH:MM> <riga>". Come
+# segmento corrente se non è ruotato), una riga ciascuno: "<numero> <ora in secondi> <HH:MM>
+# <riga>", con il numero dell'evento nel flusso (per la presa in carico, #1217). Come
 # la sveglia dei ruoli (role-wait.sh, #689): il segmento corrente si legge da dove era rimasto
 # solo se il file aperto è ancora quello del cursore e gli eventi continuano senza salti;
 # altrimenti i due segmenti si leggono insieme e si controllano (gli inode dei file aperti contro
@@ -258,9 +276,9 @@ try:
     save(seq, inode, offset)
 except OSError:
     sys.exit(2)
-for _, stamp, hhmm, text in found:
+for number, stamp, hhmm, text in found:
     at = calendar.timegm(time.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ'))
-    print(at, hhmm, text)
+    print(number, at, hhmm, text)
 EOF
 }
 
@@ -284,6 +302,83 @@ wake() {
     fi
     rm -f "$tmp"
     say "errore: non scrivo il segnale $REST_DIR/$role.wake" >&2
+    return 1
+}
+
+# drop_pending ROLE: il registro della presa in carico di ROLE (#1217) non serve più.
+drop_pending() {
+    [ -e "$REST_DIR/$1.pending" ] || return 0
+    rm -f "$REST_DIR/$1.pending" 2>/dev/null \
+        || say "errore: non tolgo $REST_DIR/$1.pending" >&2
+}
+
+# pending ROLE EVENTI QUIETO: la presa in carico (#1217), con ROLE fuori dal riposo. Con una sveglia
+# consegnata e non ripresa (o una consegna fallita), aggiunge al registro rest/ROLE.pending gli
+# EVENTI di questo giro ("<numero> <ora> <HH:MM> <riga>") che svegliano ROLE, dopo l'ultimo letto
+# dalla sveglia (il cursore di heartbeat/ROLE.delivered, ops_delivered_cursor) o, senza, dall'ora
+# della consegna, compreso il suo secondo, e vi
+# scrive i messaggi della sua casella; QUIETO non vuoto (la pausa, la manutenzione, i ruoli
+# spenti) non conta eventi nuovi. Non tocca il cursore del ruolo né la sua sessione.
+HEARTBEAT_SAID=0
+pending() {
+    local role=$1 events=$2 quiet=$3 file=$REST_DIR/$1.pending at fail old='' since='' count=0
+    local o_at='' o_since='' o_count='' messages line tmp ev_seq ev_at hhmm text
+    local cursor c_id after='' stream_id
+    if ! [ -x "$COORDINATION_DIR/$COORDINATION_HEARTBEAT" ]; then
+        [ "$HEARTBEAT_SAID" = 1 ] \
+            || say "avviso: non attraverso $COORDINATION_DIR/$COORDINATION_HEARTBEAT (l'ACL di $SENTINEL_USER di setup-supervisor.sh, #1217): la sentinella non segue gli eventi di una sveglia consegnata e non ancora presa in carico" >&2
+        HEARTBEAT_SAID=1
+        return 0
+    fi
+    HEARTBEAT_SAID=0
+    if at=$(ops_delivered "$role"); then
+        # Nuovi gli eventi dopo l'ultimo che la sveglia ha letto, per numero, anche nello stesso
+        # secondo della consegna; con il flusso sostituito dopo la consegna, tutti.
+        if cursor=$(ops_delivered_cursor "$role"); then
+            read -r c_id after <<<"$cursor"
+            { read -r stream_id <"$STREAM/id"; } 2>/dev/null || stream_id=''
+            [ "$stream_id" = "$c_id" ] || after=0
+        fi
+    elif fail=$(ops_delivery_failed "$role"); then
+        at=${fail%% *}
+    else
+        drop_pending "$role"
+        return 0
+    fi
+    if line=$(ops_pending "$role"); then
+        old=$line
+        read -r o_at o_since o_count _ <<<"$line"
+        [ "$o_at" != "$at" ] || { since=$o_since; count=$o_count; }
+    fi
+    if [ -z "$quiet" ] && [ -n "$events" ]; then
+        while read -r ev_seq ev_at hhmm text; do
+            # Senza il cursore della consegna (il suo fallimento, che non ha dato nulla, o una
+            # consegna di prima del #1217) per ora, compresi gli eventi dello stesso secondo.
+            if [ -n "$after" ]; then
+                [ "$ev_seq" -gt "$after" ] || continue
+            else
+                [ "$ev_at" -ge "$at" ] || continue
+            fi
+            ops_role_event "$role" "$text" && count=$((count + 1))
+        done <<<"$events"
+    fi
+    messages=$(find "$COORDINATION_DIR/to-$role" -mindepth 1 -maxdepth 1 -type f ! -name '.*' \
+                   2>/dev/null | wc -l)
+    if [ "$count" = 0 ] && [ "$messages" = 0 ]; then
+        drop_pending "$role"
+        return 0
+    fi
+    line="$at ${since:-$NOW} $count $messages"
+    [ "$line" != "$old" ] || return 0
+    tmp=$(mktemp "$REST_DIR/.tmp-XXXXXX" 2>/dev/null) \
+        || { say "errore: non scrivo in $REST_DIR (ACL di $SENTINEL_USER: setup-supervisor.sh)" >&2; return 1; }
+    if printf '%s\n' "$line" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$file"; then
+        [ -n "$since" ] \
+            || say "presa in carico: il $role non ha ancora ripreso la sveglia consegnata alle $(date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ), e ci sono $count eventi nuovi e $messages messaggi: li conservo per lui, senza toccare la sua sessione"
+        return 0
+    fi
+    rm -f "$tmp"
+    say "errore: non scrivo $file" >&2
     return 1
 }
 
@@ -328,10 +423,14 @@ round() {
     daily=$(daily_check "$NOW")
     for role in $enabled; do
         if ! start=$(ops_rest_start "$role"); then
-            # Il ruolo non è a riposo: il segnale di prima, se c'è, non serve più.
+            # Il ruolo non è a riposo: il segnale di prima, se c'è, non serve più; resta la presa
+            # in carico di una sveglia consegnata (#1217).
             [ -e "$REST_DIR/$role.wake" ] && rm -f "$REST_DIR/$role.wake" 2>/dev/null
+            pending "$role" "$events" "$roles_off$pause$maintenance"
             continue
         fi
+        # A riposo la sveglia l'ha rilanciata: la presa in carico di prima non serve più.
+        drop_pending "$role"
         # Con i ruoli spenti (#748) nessuna sessione legge i segnali: nessuno, e i messaggi
         # restano nelle caselle fino alla ripresa.
         [ -n "$roles_off" ] && continue
@@ -357,7 +456,7 @@ round() {
             continue
         fi
         if [ -z "$why" ] && [ -n "$events" ]; then
-            while read -r at hhmm text; do
+            while read -r _ at hhmm text; do
                 [ "$at" -ge $((start - 1)) ] || continue
                 if ops_role_event "$role" "$text"; then
                     why="evento: $hhmm $text"
