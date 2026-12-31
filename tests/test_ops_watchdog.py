@@ -21,7 +21,6 @@ from helpers.ops import (BASH, FAKE_AGENT, FAKE_COORDINATOR, FAKE_DEVLOOP, FAKE_
                          host_maintenance, operator_pause, operator_stop, render, roles_off)
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class RoleWatchdogTests(OpsTestCase):
     """ops/host/role-watchdog.sh (#602), run as the watchdog of the project (the user of the
     tests) on a mailbox under the temporary directory, with STATE_DIRECTORY as systemd sets it.

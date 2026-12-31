@@ -23,9 +23,9 @@ INVENTORY = TESTS / 'fixtures' / 'ops-tests-inventory.txt'
 # test_ops_compact_trial.py those of #1197, test_ops_watchdog_restart.py those of #1171,
 # test_ops_tmp_names.py those of #1220, test_ops_interactive_wait.py those of #1217,
 # test_ops_sentinel_restart.py those of #1233, test_ops_maintenance_rewrite.py those of #1235,
-# none of tests/test_ops.py.
+# test_ops_bash_skip.py those of #1237, none of tests/test_ops.py.
 NOT_SPLIT = frozenset({'test_ops_agy_residue.py', 'test_ops_agy_usage.py',
-                       'test_ops_apply_params.py',
+                       'test_ops_apply_params.py', 'test_ops_bash_skip.py',
                        'test_ops_codex_wake.py', 'test_ops_compact_trial.py',
                        'test_ops_interactive_wait.py',
                        'test_ops_inventory.py', 'test_ops_maintenance_rewrite.py',

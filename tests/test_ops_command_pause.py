@@ -15,12 +15,10 @@ import stat
 import subprocess
 import threading
 import time
-import unittest
 
 from helpers.ops import BASH, OPS, STAT, DevloopCommandCase, render
 
 
-@unittest.skipIf(BASH is None, 'bash is not installed')
 class DevloopCommandPauseTests(DevloopCommandCase):
     """The devloop command of the host (#588): the project and the launcher it runs, the pause
     of the operator (#685), the maintenance of the host (#705) and the roles off (#748). The

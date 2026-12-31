@@ -96,7 +96,17 @@ worker removed by its thread while the reaper looks at it.
 The tests of `ops/` are split by topic into modules `tests/test_ops_*.py`, each under 3 minutes
 when run alone (#977): the single module they came from is gone since #1030. The constants, the
 functions and the base classes `OpsTestCase`, `DevloopCommandCase` (the devloop command of the
-host) and `CheckHostCase` (`check-host.sh`) they share are in `tests/helpers/ops.py`. devloop runs every `tests/test_ops*.py` module locally
+host) and `CheckHostCase` (`check-host.sh`) they share are in `tests/helpers/ops.py`.
+
+A new test of `ops/` that runs Bash derives from one of these bases, directly or through a base
+of its module (such as `WakeUpCase` of `tests/test_ops_wait.py`), and does not add a
+`skipIf(BASH is None, …)` of its own, on the class or on a method: `OpsTestCase` already skips
+when Bash is not installed, and its subclasses inherit the skip. The integrity check of devloop
+reports every skip a PR adds (`skip_added`), even a redundant one, and the PR loses a round of
+fixes. `tests/test_ops_bash_skip.py` fails when a module `tests/test_ops_*.py` repeats that skip
+on a subclass of `OpsTestCase` (#1237).
+
+devloop runs every `tests/test_ops*.py` module locally
 for a change under `ops/` or `docs/devloop/roles/` (`[tests.dir_modules]`); by hand, run the one
 of the part you changed:
 
@@ -132,6 +142,7 @@ of the part you changed:
 | `tests/test_ops_agy_residue.py` | The residue of the probe of agy in `ops/host/check-host.sh` (#1130): absent before the probe, the empty directory `persistent_terminals` is created by check-host as the agent user on a name of its own, its identity recorded there and put in place with `mv -n`, and, still the same and empty after the probe, moved aside with an atomic rename, checked there and removed; what was there before, what the probe leaves not empty, and what another process creates or replaces during the probe, between check-host's creation and its record of the identity, or between its last check and its rmdir (a concurrent process independent of the fake CLI, with shims of `stat`, `mv` and `rmdir` that pause) stays for the isolation check, put back with `mv -n` when check-host moved it, and `--dry-run` and `--read-only` create or remove nothing; not part of the split of the tests of `ops/` (#977) | `ops/host/check-host.sh` where it probes agy, the section of `ops/host/migrate.md` on the residue of the probe of agy |
 | `tests/test_ops_tmp_names.py` | The filters of the lines of `ops/host/check-host.sh` in the tests, independent of the random name of the temporary directory (#1220): the tests of `tests/test_ops_check_host_keys.py` on sudo and on a key run unchanged on a directory whose name contains `sudo` or `sudoers` (`tmp_prefix` of `OpsTestCase`); not part of the split of the tests of `ops/` (#977) | `tests/helpers/ops.py` where it creates the temporary directory or filters the errors of check-host, the filters of the lines in `tests/test_ops_check_host_keys.py` |
 | `tests/test_ops_maintenance_rewrite.py` | The rewrite of the maintenance of the host under a wait that reads it (#1235): an empty file, the instant of the truncation of `Path.write_text`, is no maintenance for `ops_maintenance` of `ops/lib.sh`, and the file rewritten by `write_maintenance` of `tests/helpers/ops.py`, a temporary renamed over it as `put_maintenance` of `ops/host/devloop-command` does, is never missed by a reader in a loop; not part of the split of the tests of `ops/` (#977) | `write_maintenance` and `host_maintenance` of `tests/helpers/ops.py`, `ops_maintenance` of `ops/lib.sh`, `put_maintenance` of `ops/host/devloop-command` |
+| `tests/test_ops_bash_skip.py` | That no module `tests/test_ops_*.py` repeats the `skipIf(BASH is None, …)` of `OpsTestCase` on a class that derives from it, through the bases of the same module and those imported from `tests/helpers/ops.py` and the other modules, or on a method of such a class (#1237); not part of the split of the tests of `ops/` (#977) | A test class of `ops/` or its skip, `OpsTestCase` of `tests/helpers/ops.py` |
 | `tests/test_ops_apply_params.py` | The install record of `ops/lib.sh` and `ops/host/apply-params.sh` (#740) | `ops/host/apply-params.sh`, the setup scripts that record what they install |
 | `tests/test_ops_inventory.py` | That the modules split from the single module of the tests of `ops/`, and no other, define exactly the test methods of `tests/fixtures/ops-tests-inventory.txt`, those of that module before the split: a method moved to another class or module is the same, one removed, renamed or added fails it | Any change to those modules |
 
