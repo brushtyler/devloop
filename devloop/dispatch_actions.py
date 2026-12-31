@@ -63,9 +63,9 @@ from .conditional import instructions as conditional_fragments
 from .config import foreign, same_agent
 from .planning import (BASE_CHANGED, FIX_COMMAND, RESYNC_AFTER_APPROVAL, RESYNC_CONFLICTS,
                        carried_resync, ci_joins_round, closed_by_first, counted_rounds,
-                       findings_reviewers, implementer_decision, next_requested, pending_reviewers,
-                       preflight_state, prerequisite_list, prerequisite_number, voided_approval,
-                       waived_rounds, waiver, waiting_reviewers)
+                       findings_reviewers, implementer_decision, label_names, next_requested,
+                       pending_reviewers, preflight_state, prerequisite_list, prerequisite_number,
+                       voided_approval, waived_rounds, waiver, waiting_reviewers)
 from .planning import TEXTS as PLANNING_TEXTS
 from .policy import (PARALLEL_CANCEL, SEQUENTIAL, ZERO_LEVEL, another_model, independent,
                      profile_of)
@@ -950,7 +950,29 @@ class ActionsMixin:
                                before=lambda: (self._push_vetoed(pending)
                                                or self._push_protected(pending)))
 
-    def _do_implement(self, number):
+    def _withdrawn(self, issue, readiness):
+        """Why issue ``issue`` (``_issue_context``, read just before the takeover) no longer
+        holds the admission the tick planned its start on (#1249), or '': ``agent:ready`` gone,
+        or, with the readiness check, a title or body whose hash is no longer that of the check
+        read at the start of the action (``readiness``). A latest ``labeled`` event of
+        ``agent:ready`` no longer of one of its admitters already stops it, in the same read
+        (``_issue_context``, ``untrusted_change``). An issue that holds ``agent:working`` is a
+        restart already taken over (#459, #672): not checked."""
+        lb = self.cfg.labels
+        labels = label_names(issue.get('labels') or [])
+        if lb.working in labels:
+            return ''
+        if lb.ready not in labels:
+            return f'{lb.ready} was removed after the tick read it'
+        if readiness is not None and issue['request'] != readiness['hash']:
+            return 'the title or the body changed after the readiness check'
+        return ''
+
+    def _do_implement(self, number, queued=False):
+        """The implementation of issue ``number``. ``queued``: the start the tick planned from
+        its reads (``_run_action``), which reads again, just before ``agent:working`` and the
+        snapshot of the request, whether the issue is still admitted (``_withdrawn``, #1249);
+        a retry, a grant or a conclave restarts it after the escalation removed its labels."""
         cfg, lb = self.cfg, self.cfg.labels
         # The supervisor's agent:ready on an issue it opened admits it only with its reason for
         # the current text (#943), at every start: a text changed after the snapshot voids it,
@@ -972,6 +994,13 @@ class ActionsMixin:
         # the record in effect is the only data the takeover reads for it.
         records, _ = self._settle_choice(number)
         issue, comments = self._issue_context(number)
+        # #1249: the labels and the text read again here, the closest read to the takeover,
+        # without a call more. It narrows the window, it does not close it: a removal after
+        # this read and before agent:working is still possible.
+        withdrawn = self._withdrawn(issue, readiness) if queued else ''
+        if withdrawn:
+            self.log(f'  issue #{number}: {withdrawn}; it does not start')
+            return
         pending = self._take_pending_push(number)
         if pending is not None:
             # A retry of a push that failed for a transient error of the remote (#645): the

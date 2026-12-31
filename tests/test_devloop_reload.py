@@ -158,7 +158,7 @@ class RunLoopTests(FilesCase):
         release = threading.Event()
         events = []
 
-        def implement(number):
+        def implement(number, queued=False):
             events.append(('start', number, [a for a, _ in d.workers.running()]))
             if number == 10:
                 (self.tmp / 'STOP').touch()

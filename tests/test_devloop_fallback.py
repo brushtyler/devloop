@@ -405,6 +405,7 @@ class FallbackTurnTests(unittest.TestCase):
     def test_an_agent_without_fallbacks_fails_as_before(self):
         runner = FakeRunner(unavailable('claude'))
         d = self.make(runner)
+        self.gh.labels[7] = {'agent:ready'}  # as the snapshot read it: the takeover reads it again
         d.snapshot = lambda: Snapshot([], [{'number': 7, 'title': 't', 'labels': {'agent:ready'},
                                             'labeler': 'brushtyler', 'admitted': True}], [])
         self.assertEqual(d.tick(), [Action('implement', 7)])

@@ -366,6 +366,7 @@ class EscalationTests(unittest.TestCase):
             runner = agents.AgentRunner(tmp, 5, run=fake_run)
             gh = FakeGH()
             d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None)
+            gh.labels[7] = {'agent:ready'}  # as the snapshot read it: read again at the takeover
             d.snapshot = lambda: Snapshot([], [{'number': 7, 'title': 't',
                                                 'labels': {'agent:ready'},
                                                 'labeler': 'brushtyler', 'admitted': True}], [])
@@ -398,6 +399,7 @@ class EscalationTests(unittest.TestCase):
             gh = FakeGH()
             runner = agents.AgentRunner(tmp, 5, run=fake_run, env={'DATABASE_PASSWORD': 'hunter2'})
             d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None)
+            gh.labels[7] = {'agent:ready'}  # as the snapshot read it: read again at the takeover
             d.snapshot = lambda: Snapshot([], [{'number': 7, 'title': 't',
                                                 'labels': {'agent:ready'},
                                                 'labeler': 'brushtyler', 'admitted': True}], [])
@@ -422,6 +424,7 @@ class EscalationTests(unittest.TestCase):
             gh = FakeGH()
             runner = agents.AgentRunner(tmp, 5, run=fake_run, env={'DATABASE_PASSWORD': 'pw1'})
             d = Dispatcher(CFG, gh, FakeWS(), runner, log=lambda m: None)
+            gh.labels[7] = {'agent:ready'}  # as the snapshot read it: read again at the takeover
             d.snapshot = lambda: Snapshot([], [{'number': 7, 'title': 't',
                                                 'labels': {'agent:ready'},
                                                 'labeler': 'brushtyler', 'admitted': True}], [])
@@ -443,6 +446,7 @@ class EscalationTests(unittest.TestCase):
             gh = FakeGH()
             d = Dispatcher(CFG, gh, FakeWS(), agents.AgentRunner(tmp, 5, run=fake_run),
                            log=lambda m: None)
+            gh.labels[7] = {'agent:ready'}  # as the snapshot read it: read again at the takeover
             d.snapshot = lambda: Snapshot([], [{'number': 7, 'title': 't',
                                                 'labels': {'agent:ready'},
                                                 'labeler': 'brushtyler', 'admitted': True}], [])

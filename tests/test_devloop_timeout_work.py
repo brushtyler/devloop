@@ -97,6 +97,8 @@ class TimeoutWorkTests(unittest.TestCase):
                                                  'labeler': 'brushtyler', 'admitted': True}], [])
 
     def implement(self):
+        # As the snapshot reads it, a retry included: the takeover reads it again (#1249).
+        self.gh.labels[7] = {'agent:ready'}
         self.assertEqual(self.d.tick(), [Action('implement', 7)])
 
     def worktree(self):

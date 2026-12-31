@@ -3787,9 +3787,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
                    else nullcontext())
+        # A start the plan made from the reads of the tick reads its admission again (#1249).
+        extra = {'queued': True} if action.kind == 'implement' else {}
         with running:
             try:
-                handler(prs.get(action.number) or action.number)
+                handler(prs.get(action.number) or action.number, **extra)
             except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
                     TurnNotClosed, ConditionalUnsaved) as exc:
                 self.log(f'  failed: {exc}')

@@ -247,6 +247,93 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self.gh.created, [])
         self.assertEqual(self.gh.labels[7], {READY})
 
+    # The admission read again at the takeover (#1249) ------------------------------
+
+    def queued(self, cfg=PCFG):
+        """The dispatcher of issue #7, ready, with its readiness check passed when ``cfg`` has
+        one, and the start of the issue the plan made from its reads."""
+        d = self.make(*([checked(True)] if cfg.preflight else []), cfg=cfg)
+        if cfg.preflight:
+            d.tick()
+        actions = plan(d.snapshot(), cfg)
+        self.assertEqual([(a.kind, a.number) for a in actions], [('implement', 7)])
+        self.runner.outputs.append(implemented())  # the turn, should it start
+        return d, actions[0]
+
+    def assert_not_started(self, d, why, labels=frozenset()):
+        self.assertEqual([c for c in self.runner.calls if c[2] == 'implement'], [])
+        self.assertEqual(self.gh.labels[7], set(labels))
+        self.assertEqual(self.gh.created, [])
+        self.assertIn(f'  issue #7: {why}; it does not start', self.logs)
+
+    def test_agent_ready_removed_after_the_reads_of_the_tick_stops_the_start(self):
+        for cfg in (PCFG, CFG):
+            with self.subTest(preflight=bool(cfg.preflight)):
+                d, action = self.queued(cfg)
+                # The supervisor removes agent:ready after the tick read it, before the start.
+                self.gh.labels[7].discard(READY)
+                self.assertIsNone(d._run_action(action, {}))
+                self.assert_not_started(d, f'{READY} was removed after the tick read it')
+                self.assertEqual(self.planned(d, cfg), [])
+
+    def test_agent_ready_still_there_starts_as_today(self):
+        for cfg in (PCFG, CFG):
+            with self.subTest(preflight=bool(cfg.preflight)):
+                d, action = self.queued(cfg)
+                self.assertIsNone(d._run_action(action, {}))
+                self.assertEqual(self.runner.calls[-1][2], 'implement')
+                self.assertEqual(len(self.gh.created), 1)
+                self.assertNotIn(READY, self.gh.labels[7])
+                self.assertFalse(any('it does not start' in m for m in self.logs))
+
+    def test_a_text_changed_during_the_start_stops_it(self):
+        d, action = self.queued()
+        settle = d._settle_choice
+
+        def changed(number):
+            # A trusted requirement written after the readiness check was read again.
+            self.gh.say('Requisito: anche il formato CSV.')
+            return settle(number)
+        d._settle_choice = changed
+        self.assertIsNone(d._run_action(action, {}))
+        self.assert_not_started(d, 'the title or the body changed after the readiness check',
+                                {READY})
+
+    def test_the_read_again_makes_no_call_more(self):
+        calls = []
+
+        class Counted:
+            def __init__(self, gh):
+                self._gh = gh
+
+            def __getattr__(self, name):
+                attr = getattr(self._gh, name)
+                if not callable(attr) or name.startswith('_'):
+                    return attr
+
+                def call(*args, **kwargs):
+                    calls.append(name)
+                    return attr(*args, **kwargs)
+                return call
+
+        counts = {}
+        for queued in (False, True):
+            d = self.make(cfg=CFG)
+            d.gh = Counted(self.gh)
+            self.runner.outputs.append(implemented())
+            calls.clear()
+            d._do_implement(7, queued=queued)
+            self.assertEqual(len(self.gh.created), 1)
+            counts[queued] = list(calls)
+        self.assertEqual(counts[True], counts[False])
+        # Nothing to take over: the tick reads no issue for a start.
+        d = self.make(cfg=CFG, labels=())
+        d.gh = Counted(self.gh)
+        calls.clear()
+        self.assertEqual(d.tick(), [])
+        self.assertNotIn('issue', calls)
+        self.assertNotIn('issue_history', calls)
+
     def test_records_from_other_identities_are_ignored(self):
         d = self.make()
         digest = d._preflight_view(7, ())['hash']

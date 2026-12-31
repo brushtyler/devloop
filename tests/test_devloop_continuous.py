@@ -160,7 +160,7 @@ class Sim(Dispatcher):
         if (kind, number) == self.stop_after:
             self.stop_file.touch()
 
-    def _do_implement(self, target):
+    def _do_implement(self, target, queued=False):
         self._turn_of('implement', target, lambda n: self.world.issues.pop(n))
 
     def _do_fix(self, target):
@@ -592,7 +592,7 @@ class EndDuringTickTests(unittest.TestCase):
         now = [0.0]
         release, ran, reads, ticks, watches = threading.Event(), [], [], [], []
 
-        def implement(number):
+        def implement(number, queued=False):
             ran.append(number)
             if number == 9:
                 release.wait(timeout=10)
@@ -771,7 +771,7 @@ class ContinuousTickTests(unittest.TestCase):
         self.release = threading.Event()
         self.ran = []
 
-        def implement(number):
+        def implement(number, queued=False):
             self.ran.append(number)
             self.release.wait(timeout=10)
         d._do_implement = implement
@@ -992,7 +992,7 @@ class ContinuousTickTests(unittest.TestCase):
         d = Dispatcher(PCFG, FakeGH(), FakeWS(), FakeRunner(), log=lambda line: None)
         self.assertIsNone(d.workers)
         ended = []
-        d._do_implement = lambda number: (time.sleep(0.05), ended.append(number))
+        d._do_implement = lambda number, queued=False: (time.sleep(0.05), ended.append(number))
         d.snapshot = lambda: Snapshot([], [ready(9), ready(10)], [])
         self.assertEqual(d.tick(), [Action('implement', 9), Action('implement', 10)])
         self.assertEqual(sorted(ended), [9, 10])  # both ended before the tick returned

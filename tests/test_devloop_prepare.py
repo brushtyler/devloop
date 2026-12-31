@@ -323,6 +323,7 @@ class DispatcherTests(unittest.TestCase):
     def test_a_failure_is_a_critical_escalation_to_the_operator_with_the_output(self):
         ws = PrepareWS(results=(False,))
         d = self.make(ws, implemented())
+        self.gh.labels[7] = {'agent:ready'}  # the takeover reads it again (#1249)
         failed = d._run_action(Action('implement', 7), {})
         self.assertIsNotNone(failed)
         self.assertEqual(ws.events, [('prepare', 'issue-7')])  # no turn ran
@@ -396,6 +397,7 @@ class DispatcherTests(unittest.TestCase):
         ws = PrepareWS(results=(True, False), tests=(False,))
         ws.cases = {'issue-7': ['test_x.T.test_a'], 'issue-7-base': ['test_x.T.test_a']}
         d = self.make(ws, implemented())
+        self.gh.labels[7] = {'agent:ready'}  # the takeover reads it again (#1249)
         self.assertIsNotNone(d._run_action(Action('implement', 7), {}))
         self.assertEqual(ws.events, [('prepare', 'issue-7'), ('turn', 'issue-7'),
                                      ('test', 'issue-7'), ('prepare', 'issue-7-base')])

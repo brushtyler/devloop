@@ -692,6 +692,32 @@ An issue with [dependencies](#dependencies-between-issues) (#277) shows them bef
 ready issues it blocks) and `, dependency cycle #<n>, #<m>`, for example
 `ready 2. #124 priority=normal agent:ready=… labelled by brushtyler, blocked by #122: …`.
 
+### Removing `agent:ready` before the start
+
+Removing `agent:ready` from a queued issue stops its start up to the moment of the takeover
+(#1249). The tick plans the start on the labels it read, and the takeover reads the issue again
+from GitHub just before it adds `agent:working` and records the snapshot of the request: when
+`agent:ready` is gone, or, with the [readiness check](#readiness-check-before-implementation),
+the title or the body no longer has the hash of the check that passed, the issue does not start.
+No turn runs and no label changes; the log of the tick says why (`issue #<n>: agent:ready was
+removed after the tick read it; it does not start`, or `…: the title or the body changed after
+the readiness check; …`), and the queue goes on with the next issue, or with a later tick. The
+read again is the one the takeover already makes, so it costs no call more, and it applies the
+admission rules of the queue unchanged: who may add the label, the
+[authorization of the supervisor](#authorization-by-the-supervisor) and its count, the readiness
+check. A latest `agent:ready` added again by someone whose label does not admit the issue stops it
+as before, with the `untrusted` escalation.
+
+The read narrows the window between the decision and `agent:working`, it does not close it: the
+read and the write are two calls to the API of GitHub, not one atomic step, and a removal between
+them still lets the issue start. Once `agent:working` is on, removing `agent:ready` no longer
+stops the turn under way: it counts only for the turns after it. Before changing the text of a
+queued issue, remove the label and check that the issue did not take `agent:working` meanwhile
+([the steps of the supervisor](roles/supervisor.md#changing-the-text-of-a-queued-issue-1242)).
+An implementation that starts again after waiting for its base branch or its prerequisites
+already holds `agent:working`, and so does not read `agent:ready` again; a retry, an extension of
+the budget or a conclave restart it after its escalation, without the label.
+
 ### Dependencies between issues
 
 devloop reads GitHub's native issue dependencies ("blocked by" / "blocking", #277) and applies
