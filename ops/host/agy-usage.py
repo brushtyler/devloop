@@ -38,7 +38,12 @@ con 0 se ha registrato i due gruppi, con 1 se non ha registrato nulla (CLI assen
 massimo superato, schermata rifiutata, agy uscita prima, input non vuoto, input o suoi limiti
 non riconosciuti, ``state_dir`` non scrivibile), con il motivo su stderr e senza il testo dello
 schermo; con 2 per un argomento sbagliato, ``--command`` assente o fuori da ``COMMANDS``
-compreso.
+compreso. Una lettura fallita registra per i due gruppi, con ``devloop.quota.Store.fail`` (#1239),
+l'esito: l'ora del tentativo, la categoria del motivo (``absent``: CLI assente, agy uscita prima,
+tempo massimo; ``format``: schermata non riconosciuta; ``input``: input non vuoto o non
+riconosciuto; ``state_dir``: ``state_dir`` non scrivibile), il messaggio e i tentativi
+dall'ultima lettura valida, che resta com'è; se lo ``state_dir`` non si scrive, l'esito resta
+solo su stderr, con categoria, ora e messaggio.
 
 devloop usa queste letture solo con ``[quota] agy_reader = true``, spenta per default, che
 l'operatore accende dopo il passo sull'host di #1106 (l'onboarding della sessione interattiva,
@@ -68,7 +73,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from devloop.agy_usage import Unrecognized, parse
-from devloop.quota import Store
+from devloop.quota import (AGY_GROUPS, FAILED_ABSENT, FAILED_FORMAT, FAILED_INPUT,
+                           FAILED_STATE_DIR, Store)
+from devloop.unavailability import iso
 
 # Le dimensioni del terminale virtuale.
 ROWS, COLS = 50, 160
@@ -100,7 +107,12 @@ STOP_SECONDS = 2
 
 
 class Problem(Exception):
-    """Nessuna lettura: il motivo."""
+    """Nessuna lettura: il motivo, e la sua categoria (``reason``, una di
+    ``devloop.quota.FAILURES``)."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
 
 
 class Screen:
@@ -251,7 +263,7 @@ class _Session:
         while True:
             left = self.deadline - time.monotonic()
             if left <= 0:
-                raise Problem('tempo massimo superato')
+                raise Problem('tempo massimo superato', FAILED_ABSENT)
             ready, _, _ = select.select([self.fd], [], [], min(self.settle, left))
             if not ready:
                 if drawn and left >= self.settle:
@@ -262,7 +274,7 @@ class _Session:
             except OSError:
                 data = b''
             if not data:
-                raise Problem('agy è uscita prima della lettura')
+                raise Problem('agy è uscita prima della lettura', FAILED_ABSENT)
             self.screen.feed(data)
             drawn = True
 
@@ -279,7 +291,8 @@ def _input(text):
     rows = [(n, match) for n, raw in enumerate(text.split('\n'))
             if (match := PROMPT.fullmatch(raw.rstrip(' ')))]
     if len(rows) != 1:
-        raise Problem(f"l'input di agy non si riconosce ({len(rows)} righe con il prompt)")
+        raise Problem(f"l'input di agy non si riconosce ({len(rows)} righe con il prompt)",
+                      FAILED_INPUT)
     row, match = rows[0]
     typed, border = match['typed'] or '', match['border']
     if border and re.search(rf'(?:^|[ \t]){re.escape(border)}\Z', typed):
@@ -307,7 +320,7 @@ def _area(text, row, column):
     if match['border']:
         left, right = match.start('border'), len(lines[row].rstrip(' ')) - 1
         if right <= column or lines[row][right] not in VERTICAL:
-            raise Problem("l'area dell'input di agy non ha un bordo destro")
+            raise Problem("l'area dell'input di agy non ha un bordo destro", FAILED_INPUT)
 
         def side(n):
             return lines[n][left] in VERTICAL and lines[n][right] in VERTICAL
@@ -329,7 +342,7 @@ def _area(text, row, column):
     while bottom < len(lines) and side(bottom):
         bottom += 1
     if top < 0 or bottom >= len(lines) or not (edge(top, TOP) and edge(bottom, BOTTOM)):
-        raise Problem("l'area dell'input di agy non ha limiti riconosciuti")
+        raise Problem("l'area dell'input di agy non ha limiti riconosciuti", FAILED_INPUT)
     rest = ''.join(lines[n][left + 1:right] for n in range(top + 1, bottom) if n != row)
     return (top, bottom, left, right), lines[row][column:right].strip(' '), rest.strip(' ')
 
@@ -387,11 +400,11 @@ def read(command, slash, timeout, settle, clock=time.time):
     """Le letture dei due gruppi dalla schermata del comando ``slash`` (di ``COMMANDS``) di
     ``command``, o ``Problem``."""
     if slash not in COMMANDS:
-        raise Problem(f'il comando {slash!r} non è fra quelli supportati')
+        raise Problem(f'il comando {slash!r} non è fra quelli supportati', FAILED_INPUT)
     typed_command = slash.encode('ascii')
     path = shutil.which(command)
     if path is None:
-        raise Problem('la CLI di agy non si trova')
+        raise Problem('la CLI di agy non si trova', FAILED_ABSENT)
     pid, fd = pty.fork()
     if pid == 0:  # agy, nel terminale virtuale
         try:
@@ -408,7 +421,7 @@ def read(command, slash, timeout, settle, clock=time.time):
         row, typed, column = _input(before)
         limits, written, rest = _area(before, row, column)
         if typed or written or rest:
-            raise Problem("l'input di agy non è vuoto: non scrive nulla")
+            raise Problem("l'input di agy non è vuoto: non scrive nulla", FAILED_INPUT)
         session.send(typed_command)
         session.quiet()
         after = screen.text()
@@ -416,13 +429,13 @@ def read(command, slash, timeout, settle, clock=time.time):
         if (_input(after)[:2] != (row, slash)
                 or _area(after, row, column) != (limits, slash, '')
                 or not _only_typed(before, after, row, column, slash)):
-            raise Problem(f"l'input di agy non mostra solo {slash}: non lo manda")
+            raise Problem(f"l'input di agy non mostra solo {slash}: non lo manda", FAILED_INPUT)
         session.send(b'\r')
         session.quiet()
         try:
             return parse(screen.text(), clock())
         except Unrecognized as exc:
-            raise Problem(str(exc)) from None
+            raise Problem(str(exc), FAILED_FORMAT) from None
     finally:
         _stop(pid, fd)
 
@@ -448,21 +461,37 @@ def main(argv=None):
         parser.error('--timeout e --settle vogliono un numero sopra 0')
     if not args.state_dir.is_dir():
         parser.error('--state-dir non è una directory')
+    store = Store(args.state_dir)
     try:
         readings = read(args.agy, args.command, args.timeout, args.settle)
     except Problem as exc:
-        print(f'agy-usage: {exc}: nessuna lettura registrata', file=sys.stderr)
-        return 1
-    store = Store(args.state_dir)
+        return failed(store, exc.reason, str(exc))
     for group, reading in readings.items():
         try:
             store.record(group, reading)
         except OSError as exc:
-            print(f'agy-usage: lo state_dir non si scrive ({type(exc).__name__}): lettura di '
-                  f'{group} non registrata', file=sys.stderr)
-            return 1
+            return failed(store, FAILED_STATE_DIR, f'lo state_dir non si scrive '
+                          f'({type(exc).__name__}): lettura di {group} non registrata')
         print(f'{group}: lettura delle {reading["read_at"]} registrata')
     return 0
+
+
+def failed(store, reason, message):
+    """Una lettura fallita (#1239): la registra per i due gruppi con ``Store.fail``, sotto il
+    lock e con la sostituzione atomica di ``Store``, con l'ora, la categoria ``reason`` e il
+    messaggio, mai il testo dello schermo; le letture valide restano come sono. Quando lo
+    ``state_dir`` non si lascia bloccare o scrivere, non la registra: lo dice su stderr, con la
+    categoria, l'ora e il messaggio, senza percorsi, e il tentativo non conta fra quelli dopo
+    l'ultima lettura valida. Esce con 1."""
+    try:
+        at = next(iter(store.fail(AGY_GROUPS, reason, message).values()))['at']
+        kept = 'esito registrato nello stato'
+    except OSError as exc:
+        at = iso(time.time())
+        kept = f'esito non registrato: lo state_dir non si scrive ({type(exc).__name__})'
+    print(f'agy-usage: {reason} alle {at}: {message}: nessuna lettura registrata; {kept}',
+          file=sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':

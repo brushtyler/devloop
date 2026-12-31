@@ -1934,6 +1934,9 @@ can still run goes on. The kinds, the thresholds and their defaults are in the
 the offline reader of its `/status` screen (`/usage` before agy 1.6.6), `ops/host/agy-usage.py`
 (#1142, #1224), and only with
 `[quota] agy_reader`, off by default, which the operator turns on after its step on the host.
+A failed reading of that reader keeps the latest valid one and records beside it the time, the
+category of its reason and the attempts since the latest valid reading, which a `quota_stale`
+of the group then shows (#1239).
 
 A verification already green is not run again (#863): when the latest run of the same issue or
 PR on the same tree, with the same command, environment and pinned copy of devloop, passed
@@ -4040,7 +4043,12 @@ external channel; with the backend `telegram` each event is a line in the log al
   stopped (the turns of the group, when exhausted), the action (change the models of the agents
   of the group, or wait for the reset), who can take it, and whether it ends by itself (the reset
   of the window, or the end of the memory). Nothing of the account: the readings keep only
-  percentages, statuses and times.
+  percentages, statuses and times. A `quota_stale` of a group of agy whose offline reader failed
+  after its latest valid reading (#1239) also says the category, the time and the attempts of
+  the failure, and takes its follow-up as the action: a format not recognised is a fix of the
+  parser, by the supervisor; a result absent, an input of agy or a `state_dir` not writable are
+  the operator's (the login, the session, the timer). Each further failure updates the same
+  episode, with no notice of its own, and the first valid reading ends it.
 - **Delivery.** An event counts as delivered once sent in the mailbox, or as a line of the log
   without it, and stays due until that is recorded, after the send: a failed send, one that the
   interval of its key holds back, or one that a stop of the dispatcher interrupts before its

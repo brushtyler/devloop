@@ -6496,8 +6496,13 @@ servizio, con l'autorizzazione dell'operatore per la fermata:
      finestra con `Quota available` ha `used_percent` 0 e nessun `resets_at`. Una
      percentuale o una ricarica che non coincide è una schermata letta male: non si accende
      `agy_reader`, e si apre un'issue con la sola struttura;
-   - **esce con 1**: non ha registrato nulla. Stampa su stderr `agy-usage: <motivo>: nessuna
-     lettura registrata`, senza il testo dello schermo, e `json.tool` non trova il file. Con
+   - **esce con 1**: non ha registrato nessuna lettura. Stampa su stderr `agy-usage: <categoria>
+     alle <ora>: <motivo>: nessuna lettura registrata; esito registrato nello stato`, senza il
+     testo dello schermo, e `json.tool` deve mostrare nessun gruppo in `groups` e, in `failures`,
+     solo `agy-gemini` e `agy-claude-gpt`, ciascuno con `at` (l'ora del tentativo), `reason` (la
+     categoria: `absent`, `format`, `input` o `state_dir`), `message` (il motivo) e `attempts`
+     (#1239). Con `esito non registrato: lo state_dir non si scrive (…)` lo `state_dir`
+     temporaneo non si scrive, e `json.tool` non trova il file: si controlla `<tmp>/state`. Con
      `non è un limite riconosciuto`, `non è la percentuale rimasta …`, `non è la ricarica …`,
      `è incompleto`, `ha un valore che non si legge`, `manca il gruppo …` o `manca il limite …`,
      la schermata reale non è quella attesa: un'issue con la sola struttura del passo 4. Con
