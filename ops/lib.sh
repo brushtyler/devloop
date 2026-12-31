@@ -2875,6 +2875,48 @@ ops_delivery_failed() {
     printf '%s %s\n' "$at" "$why"
 }
 
+# ops_delivered ROLE: l'ora (secondi dall'epoca) della sveglia consegnata a ROLE e non ancora
+# ripresa (#1003), da COORDINATION_DIR/heartbeat/ROLE.delivered ("<ora> avvio=<avvio>"), che
+# role-wait.sh scrive quando esce con le righe per il ruolo e toglie quando il ruolo la rilancia;
+# nulla, e 1, se non c'è o non è valida. La leggono il watchdog dei ruoli, check-host.sh e la
+# sentinella (#1217).
+ops_delivered() {
+    local at=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" ] || return 1
+    read -r at _ <"$COORDINATION_DIR/$COORDINATION_HEARTBEAT/$1.delivered" 2>/dev/null || return 1
+    [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
+    printf '%s\n' "$at"
+}
+
+# ops_pending ROLE: ciò che la sentinella (role-sentinel.sh, #1217) ha rilevato per ROLE dopo una
+# sveglia che il ruolo non ha ancora preso in carico, da COORDINATION_DIR/rest/ROLE.pending
+# ("<consegna> <dal> <eventi> <messaggi>": l'ora della consegna, o del suo fallimento, a cui si
+# riferisce; l'ora della prima rilevazione; gli eventi nuovi del flusso dopo la consegna; i
+# messaggi nella casella all'ultimo giro): stampa i quattro campi; nulla, e 1, se non c'è o non è
+# valido. Gli eventi restano nel flusso, dopo il cursore del ruolo: la sentinella li conta, non li
+# consuma.
+ops_pending() {
+    local at='' since='' count='' messages=''
+    [ -f "$COORDINATION_DIR/$COORDINATION_REST/$1.pending" ] || return 1
+    read -r at since count messages <"$COORDINATION_DIR/$COORDINATION_REST/$1.pending" 2>/dev/null \
+        || return 1
+    [[ $at =~ ^[0-9]{1,12}$ && $since =~ ^[0-9]{1,12}$ && $count =~ ^[0-9]{1,9}$ \
+        && $messages =~ ^[0-9]{1,9}$ ]] || return 1
+    printf '%s %s %s %s\n' "$at" "$since" "$count" "$messages"
+}
+
+# ops_pending_text ROLE AT: il testo di ops_pending per la consegna delle AT, senza percorsi
+# dell'host (finisce negli avvisi all'operatore); nulla, e 1, se la sentinella non ha rilevato
+# nulla dopo quella consegna.
+ops_pending_text() {
+    local line at since count messages
+    line=$(ops_pending "$1") || return 1
+    read -r at since count messages <<<"$line"
+    [ "$at" = "$2" ] || return 1
+    printf 'la sentinella ha rilevato dalle %s %s eventi nuovi e %s messaggi nella casella, conservati finché la sessione non li prende in carico' \
+        "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)" "$count" "$messages"
+}
+
 # ops_delivery_start ROLE KIND: l'avvio (START_ID di start-role.sh, #1121) con cui role-wait.sh ha
 # registrato la consegna KIND della sveglia di ROLE (#1171), "delivered" o "delivery-failed", dal
 # campo "avvio=<avvio>" in fondo alla riga di COORDINATION_DIR/heartbeat/ROLE.KIND: stampa
@@ -3125,12 +3167,12 @@ ops_role_session_access() {
 
 # ops_pane_text_busy_reason TESTO: stampa il motivo se le ultime righe non vuote del pannello
 # tmux mostrano una domanda interattiva/approvazione o un turno attivo, e torna 0; 1 se pronto
-# (#1101).
+# (#1101). Dal #1217 anche la domanda dei permessi di Claude Code ("Do you want to proceed?").
 ops_pane_text_busy_reason() {
     local tail='' lower=''
     tail=$(printf '%s\n' "$1" | awk 'NF { buf[n++] = $0 } END { s = n > 12 ? n - 12 : 0; for (i = s; i < n; i++) print buf[i] }')
     lower=${tail,,}
-    if [[ $lower =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust|would\ you\ like\ to\ run|press\ enter\ to\ confirm|allow\ once|approve\ this|yes,\ proceed|no,\ exit) ]]; then
+    if [[ $lower =~ (quick\ safety\ check|one\ you\ trust|trust\ this\ folder|trust\ the\ files|do\ you\ trust|would\ you\ like\ to\ run|do\ you\ want\ to\ proceed|press\ enter\ to\ confirm|allow\ once|approve\ this|yes,\ proceed|no,\ exit) ]]; then
         printf 'domanda-interattiva'
         return 0
     fi
@@ -3199,7 +3241,8 @@ cli_status_re = re.compile(
     r'^\s*(?:[•●▪▸⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s+)?(?:working\s*\(|thinking(?:\.\.\.|…)|running\s+command\b)'
     r'|\b(?:esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt)\b'
     r'|\b(?:quick\s+safety\s+check|one\s+you\s+trust|trust\s+this\s+folder|trust\s+the\s+files'
-    r'|do\s+you\s+trust|would\s+you\s+like\s+to\s+run|press\s+enter\s+to\s+confirm'
+    r'|do\s+you\s+trust|would\s+you\s+like\s+to\s+run|do\s+you\s+want\s+to\s+proceed'
+    r'|press\s+enter\s+to\s+confirm'
     r'|allow\s+once|approve\s+this|yes,\s*proceed|no,\s*exit)\b',
     re.IGNORECASE,
 )
@@ -3787,10 +3830,12 @@ watchdog_acls() {
 # Le ACL della sentinella dei ruoli a riposo (#684) sulla casella del suo progetto, come
 # watchdog_acls: l'attraversamento di COORDINATION_DIR, in rest/ la scrittura del segnale di
 # risveglio (senza elencare: legge per nome lo stato dei due ruoli; lo sticky bit le lascia
-# rimuovere solo i suoi file) e l'elenco di to-supervisor/, senza scrittura.
+# rimuovere solo i suoi file) e l'elenco di to-supervisor/, senza scrittura. Dal #1217 anche
+# l'attraversamento di heartbeat/, per leggere per nome la sveglia consegnata
+# (heartbeat/supervisor.delivered, 664) e il fallimento della consegna, senza elencarli.
 sentinel_acls() {
     local box
-    printf '%s --x\n' "$COORDINATION_DIR"
+    printf '%s --x\n' "$COORDINATION_DIR" "$COORDINATION_DIR/$COORDINATION_HEARTBEAT"
     printf '%s -wx\n' "$COORDINATION_DIR/$COORDINATION_REST"
     for box in $COORDINATION_BOXES; do
         printf '%s r-x\n' "$COORDINATION_DIR/$box"
