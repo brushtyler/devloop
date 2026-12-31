@@ -324,7 +324,9 @@ class PreflightTests(unittest.TestCase):
             calls.clear()
             d._do_implement(7, queued=queued)
             self.assertEqual(len(self.gh.created), 1)
-            counts[queued] = list(calls)
+            counts[queued] = sorted(calls)
+        # The same calls, each as many times: a queued start reads the issue before its
+        # comments, to stop a withdrawn start before the trust of its text.
         self.assertEqual(counts[True], counts[False])
         # Nothing to take over: the tick reads no issue for a start.
         d = self.make(cfg=CFG, labels=())

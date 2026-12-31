@@ -259,7 +259,8 @@ from .context import (_cli_state_refused, _content_refused, _describe_bases, _fa
                       _render_issue_comments, both_labels_warning, delegated_decisions,
                       format_delegated_decisions, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
-from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
+from .dispatch_actions import (ActionsMixin, Models, PendingPushes, Withdrawn, ready_approval,
+                               rerun_of)
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
@@ -2131,15 +2132,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             admitters.discard(supervisor)
         return admitters
 
-    def _unauthorized_ready(self, number):
+    def _unauthorized_ready(self, number, history=None):
         """Why the latest ``agent:ready`` of issue ``number``, read now, does not admit it for
         lack of an authorization (``_needs_authorization``: the supervisor's reason on its own
         issue, #943), or ''. The latest ``labeled`` event decides even when devloop removed the
         label since, at the takeover: an implementation that waited for the base branch (#459)
-        starts again only while one holds too."""
+        starts again only while one holds too. ``history``: the issue's history already read
+        for it, if any (#1249)."""
         if not self._supervisor_login():
             return ''
-        history = self.gh.issue_history(number)
+        if history is None:
+            history = self.gh.issue_history(number)
         approved = ready_approval(history['labeled'], self.cfg.labels.ready,
                                   self._admitters(history['author']))
         if approved is None or not self._needs_authorization(approved[0], history['author']):
@@ -4012,11 +4015,20 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except GitHubError as gh_exc:
             self.log(f'  could not escalate: {gh_exc}')
 
-    def _issue_context(self, number):
+    def _issue_context(self, number, withdrawn=None):
         """The issue as model input. Title and body come from the same read as their edit
         history, and are refused if someone outside ``trusted_users`` changed them after the
-        ready label."""
+        ready label. ``withdrawn``: for a start the tick planned (#1249), a function of the
+        history and of the issue read now that says why the issue no longer holds the
+        admission of its checks, or '' (``_withdrawn``): asked before the trust of the text,
+        and ``Withdrawn`` when it says so, so that a start withdrawn escalates nothing."""
         history = self.gh.issue_history(number)
+        read = None
+        if withdrawn is not None:
+            read = self.gh.issue(number)
+            why = withdrawn(history, read)
+            if why:
+                raise Withdrawn(why)
         reason = self._untrusted_change(history)
         if reason:
             raise UntrustedChange(f'issue #{number}: {reason}')
@@ -4031,7 +4043,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # ``delegated``: the delegated decisions of the assistant (#1063) as ``(comment, text)``,
         # as the readiness check reads them, for the implementer, which runs at the takeover;
         # ``delegated_review``: those written before the takeover, for the reviewers.
-        issue = dict(self.gh.issue(number), title=history['title'], body=history['body'],
+        issue = dict(read if read is not None else self.gh.issue(number),
+                     title=history['title'], body=history['body'],
                      labeled=history['labeled'], admitters=self._admitters(history['author']),
                      accepted=accepted, request=self._request_hash(history, listed),
                      thread=listed, decisions=self._issue_decisions(listed, history, taken=True),

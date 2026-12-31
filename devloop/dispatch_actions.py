@@ -604,13 +604,26 @@ class Models:
         self.exhausted_groups = {}
 
 
+def latest_ready(labeled, ready_label):
+    """The ``(login, at)`` of the latest ``labeled`` event of ``ready_label`` in ``labeled``
+    (``(label, login, at)``, oldest first), whoever added it, or None."""
+    latest = [(who, at) for name, who, at in labeled if name == ready_label][-1:]
+    return latest[0] if latest else None
+
+
 def ready_approval(labeled, ready_label, admitters):
     """The ``(login, at)`` of the latest ``labeled`` event of ``ready_label`` in ``labeled``
-    (``(label, login, at)``, oldest first) when one of ``admitters`` added it, else None. The
-    latest event decides (#178), as for the queue: an approval replaced since by someone else's
-    label no longer counts."""
-    latest = [(who, at) for name, who, at in labeled if name == ready_label][-1:]
-    return latest[0] if latest and latest[0][0] in admitters else None
+    (``latest_ready``) when one of ``admitters`` added it, else None. The latest event decides
+    (#178), as for the queue: an approval replaced since by someone else's label no longer
+    counts."""
+    latest = latest_ready(labeled, ready_label)
+    return latest if latest and latest[0] in admitters else None
+
+
+class Withdrawn(Exception):
+    """A start the tick planned whose issue, read again at the takeover, no longer holds the
+    admission its checks found (#1249, ``ActionsMixin._withdrawn``): it does not start, with no
+    turn, no label and no escalation, only a line in the log."""
 
 
 class ActionsMixin:
@@ -950,22 +963,28 @@ class ActionsMixin:
                                before=lambda: (self._push_vetoed(pending)
                                                or self._push_protected(pending)))
 
-    def _withdrawn(self, issue, readiness):
-        """Why issue ``issue`` (``_issue_context``, read just before the takeover) no longer
-        holds the admission the tick planned its start on (#1249), or '': ``agent:ready`` gone,
-        or, with the readiness check, a title or body whose hash is no longer that of the check
-        read at the start of the action (``readiness``). A latest ``labeled`` event of
-        ``agent:ready`` no longer of one of its admitters already stops it, in the same read
-        (``_issue_context``, ``untrusted_change``). An issue that holds ``agent:working`` is a
-        restart already taken over (#459, #672): not checked."""
+    def _withdrawn(self, checked, history, issue):
+        """Why the issue of a queued start, read again just before the takeover (``history`` and
+        ``issue``, in ``_issue_context``, before the trust of its text), no longer holds the
+        admission the checks of its start found (#1249), or '': ``agent:ready`` gone, or a
+        latest ``labeled`` event of it other than the one in ``checked``, the history the checks
+        of the start read first (``_unauthorized_ready``). Events only add up: the same latest
+        event in the first read and in this one is the one every check of the start read
+        (the reason and the readiness gate of the supervisor, the count of its
+        authorizations), and a new one waits for the next tick, which runs them all on it.
+        ``checked`` is None without a supervisor's identity: the label of every admitter then
+        has the same rights, and ``untrusted_change`` checks who added it. An issue that holds
+        ``agent:working`` is a restart already taken over (#459, #672): not checked."""
         lb = self.cfg.labels
         labels = label_names(issue.get('labels') or [])
         if lb.working in labels:
             return ''
         if lb.ready not in labels:
             return f'{lb.ready} was removed after the tick read it'
-        if readiness is not None and issue['request'] != readiness['hash']:
-            return 'the title or the body changed after the readiness check'
+        latest = latest_ready(history['labeled'], lb.ready)
+        if checked is not None and latest != latest_ready(checked['labeled'], lb.ready):
+            who = latest[0] if latest else 'nobody'
+            return f'{lb.ready} was added again, by {who}, after the checks of the start'
         return ''
 
     def _do_implement(self, number, queued=False):
@@ -974,10 +993,15 @@ class ActionsMixin:
         snapshot of the request, whether the issue is still admitted (``_withdrawn``, #1249);
         a retry, a grant or a conclave restarts it after the escalation removed its labels."""
         cfg, lb = self.cfg, self.cfg.labels
+        # #1249: the history the checks of a queued start read first, the one the read before
+        # the takeover compares its latest agent:ready with. Read only where
+        # ``_unauthorized_ready`` reads it anyway: no call more.
+        checked = (self.gh.issue_history(number) if queued and self._supervisor_login()
+                   else None)
         # The supervisor's agent:ready on an issue it opened admits it only with its reason for
         # the current text (#943), at every start: a text changed after the snapshot voids it,
         # and so does one changed while the implementation waited for the base branch (#459).
-        unauthorized = self._unauthorized_ready(number)
+        unauthorized = self._unauthorized_ready(number, checked)
         if unauthorized:
             return self._stop_unauthorized(number, unauthorized)
         # #1068: the positive check that admits the issue, whose references the implementer gets.
@@ -993,13 +1017,22 @@ class ActionsMixin:
         # The choices of the implementer not answered yet, answered first (ADR 0012, P12-2):
         # the record in effect is the only data the takeover reads for it.
         records, _ = self._settle_choice(number)
-        issue, comments = self._issue_context(number)
-        # #1249: the labels and the text read again here, the closest read to the takeover,
-        # without a call more. It narrows the window, it does not close it: a removal after
-        # this read and before agent:working is still possible.
-        withdrawn = self._withdrawn(issue, readiness) if queued else ''
-        if withdrawn:
-            self.log(f'  issue #{number}: {withdrawn}; it does not start')
+        # #1249: the labels, their latest event and the text read again here, the closest read
+        # to the takeover, without a call more; a withdrawn start stops before the trust of
+        # its text, so that it escalates nothing. It narrows the window, it does not close it:
+        # a removal after this read and before agent:working is still possible.
+        try:
+            issue, comments = self._issue_context(
+                number, withdrawn=((lambda history, now: self._withdrawn(checked, history, now))
+                                   if queued else None))
+        except Withdrawn as exc:
+            self.log(f'  issue #{number}: {exc}; it does not start')
+            return
+        if (queued and readiness is not None
+                and lb.working not in label_names(issue.get('labels') or [])
+                and issue['request'] != readiness['hash']):
+            self.log(f'  issue #{number}: the title or the body changed after the readiness '
+                     'check; it does not start')
             return
         pending = self._take_pending_push(number)
         if pending is not None:

@@ -10,7 +10,7 @@ from devloop.dispatch_actions import ready_approval
 from devloop.dispatch_supervision import UntrustedChange
 from devloop.dispatcher import Dispatcher, label_admitters, untrusted_change
 from devloop.github import _ISSUE_HISTORY, GitHub, graphql_login
-from devloop.planning import plan
+from devloop.planning import Action, plan
 from test_devloop import CFG, FakeGH, FakeIdentities, FakeRunner, FakeWS, implemented
 
 READY, HIGH, LOW = 'agent:ready', 'priority:high', 'priority:low'
@@ -173,6 +173,26 @@ class IssueContextTests(unittest.TestCase):
         gh = HistoryGH('brushtyler', SUPERVISOR_LOGIN, edits=(at(14), SUPERVISOR_LOGIN))
         with self.assertRaisesRegex(UntrustedChange, 'modificato da'):
             self.make(gh)._issue_context(7)
+
+    def test_a_removal_then_an_edit_of_the_supervisor_escalates_nothing(self):
+        # #1249: the supervisor removes agent:ready from a queued issue, then changes its text,
+        # before the takeover: the start, read again, is withdrawn before the trust of the
+        # text, so no untrusted escalation and no label.
+        gh = HistoryGH('brushtyler', SUPERVISOR_LOGIN, edits=(at(14), SUPERVISOR_LOGIN))
+        logs = []
+        d = Dispatcher(SCFG, gh, FakeWS(), FakeRunner(implemented()), log=logs.append,
+                       identities=FakeIdentities(gh))
+        gh.labels[7] = set()
+        self.assertIsNone(d._run_action(Action('implement', 7), {}))
+        self.assertEqual(d.runner.calls, [])
+        self.assertEqual(gh.labels[7], set())
+        self.assertEqual(gh.created, [])
+        self.assertIn(f'  issue #7: {READY} was removed after the tick read it; it does not '
+                      'start', logs)
+        # With the label still there the edit voids its trust, as before.
+        gh.labels[7] = {READY}
+        with self.assertRaisesRegex(UntrustedChange, 'modificato da'):
+            d._do_implement(7, queued=True)
 
     def test_implement_starts_on_the_supervisors_label(self):
         d = self.make(HistoryGH('brushtyler', SUPERVISOR_LOGIN))
