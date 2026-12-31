@@ -361,14 +361,32 @@ exec {shlex.quote(STAT)} "$@"''')
 SHARED_TMP_SECTION = 'Il /tmp condiviso e le cache degli agent (#787)'
 
 
+def write_maintenance(path, start, expiry='-', sections='Il riposo dei ruoli (#684)'):
+    """``path``, the file of the maintenance of the host, with ``<start> manutenzione <expiry>
+    <sections>``, written as ``put_maintenance`` of ops/host/devloop-command writes it: a
+    temporary beside it, 644, then a rename over it (#1235). A wait that reads it meanwhile finds
+    the old line or the new one, never the empty file that the truncation of ``Path.write_text``
+    leaves for an instant, which ``ops_maintenance`` takes for no maintenance (``finita``)."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix='.maintenance-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            fh.write(f'{start} manutenzione {expiry} {sections}\n')
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
+
+
 def host_maintenance(case, rest_dir, start, expiry='-', sections='Il riposo dei ruoli (#684)',
                      root=True):
     """The maintenance of the host (#705), ``rest_dir/maintenance``, ``<start> manutenzione
-    <expiry> <sections>``, as the devloop command of the host writes it as root. As for
-    ``operator_pause``, with ``root`` a fake ``stat`` shows it (and the pause beside it, if any)
-    as root's."""
-    path = Path(rest_dir) / 'maintenance'
-    path.write_text(f'{start} manutenzione {expiry} {sections}\n')
+    <expiry> <sections>``, as the devloop command of the host writes it as root
+    (``write_maintenance``). As for ``operator_pause``, with ``root`` a fake ``stat`` shows it
+    (and the pause beside it, if any) as root's."""
+    path = write_maintenance(Path(rest_dir) / 'maintenance', start, expiry, sections)
     if root:
         files = ' '.join(shlex.quote(str(Path(rest_dir) / name))
                          for name in ('maintenance', 'pause'))
