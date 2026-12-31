@@ -1460,10 +1460,13 @@ alerted only with a sign of memory pressure or when the command failed; with a c
 passed and no sign it stays in the measures, and alerts nothing. A `SIGPIPE` of another process
 of the tests follows the same rule as the `SIGTERM` (#934): it is what a pipeline of the tests
 gets when its reader closes before the writer ends (`... | head`, `... | grep -q`); the `SIGPIPE`
-of the shell of the command and its hint are alerted as before. Every other signal is alerted as
-before, and when the same run saw another process of the tests terminated by one, that signal is
-recorded and alerted in place of the `SIGTERM`, the `SIGPIPE` or the `SIGKILL`, and a `SIGTERM`
-or a `SIGPIPE` in place of a `SIGKILL`. With the [turn units](#turn-units) the `oom` alert is
+of the shell of the command and its hint are alerted as before. A `SIGHUP` of another process of
+the tests follows the same rule too (#1252): the tests send it, with the `SIGTERM`, to the process
+groups of their fakes, as the end of a role's session does (`test_ops_wait`, the fake of agy);
+the `SIGHUP` of the shell of the command and its hint are alerted as before. Every other signal
+is alerted as before, and when the same run saw another process of the tests terminated by one,
+that signal is recorded and alerted in place of the `SIGHUP`, the `SIGTERM`, the `SIGPIPE` or the
+`SIGKILL`, and a `SIGHUP`, a `SIGTERM` or a `SIGPIPE` in place of a `SIGKILL`. With the [turn units](#turn-units) the `oom` alert is
 only for an OOM kill that stopped the unit of the command (#847): one elsewhere on the host,
 during the run, stays in the count of the host and alerts nothing. Without the units it is any
 OOM kill on the host during the run, as the count gives it, whose it does not say.
