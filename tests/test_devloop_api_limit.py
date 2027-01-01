@@ -197,6 +197,11 @@ class ClientTests(Case):
         self.assertEqual(len(self.calls), 5)  # no read of /rate_limit for a secondary limit
         self.assertEqual([OPENED in line for line in self.logged], [True] + [False] * 4)
         self.assertEqual([EXTENDED in line for line in self.logged], [False] + [True] * 4)
+        # One notice for the episode, its opening; the extensions are diagnostics (#1263).
+        self.assertEqual(['no call of dl-dispatcher until the end of the wait' in line
+                          for line in self.logged], [True] + [False] * 4)
+        self.assertEqual(['diagnostics of the episode, no notice' in line
+                          for line in self.logged], [False] + [True] * 4)
         state['limited'] = False
         self.assertEqual(gh.open_prs(), [])
         self.assertIn('calls resumed', self.logged[-1])
@@ -438,6 +443,7 @@ class ClientTests(Case):
         self.assertEqual(Limits(self.tmp, clock=self.wall).held('dl-dispatcher').until, T0 + 900)
         self.assertEqual(len(self.logged), 1)
         self.assertIn(f'{LENGTHENED}: ', self.logged[0])
+        self.assertIn('diagnostics of the episode, no notice', self.logged[0])  # #1263
         # A refusal within the wait with an earlier end, or none, leaves it as it is, with no
         # line and no read of /rate_limit.
         self.wall.t += 10
