@@ -15,9 +15,9 @@ import time
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
-from . import (activity, agentdefault, agentlabels, apilimit, direction, events, follow,
-               github_measures, measures, notify, pin, quota, redact, report, rest, runloop,
-               sharednotice, statusjson, stopextend, stopnotice, testcost, token, tracking,
+from . import (activity, agentdefault, agentlabels, apilimit, direction, diskspace, events,
+               follow, github_measures, measures, notify, pin, quota, redact, report, rest,
+               runloop, sharednotice, statusjson, stopextend, stopnotice, testcost, token, tracking,
                unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
@@ -577,30 +577,6 @@ def repo_lock_path(cfg):
     return Path(directory).expanduser() / repo_lock_name(cfg.repo)
 
 
-def _open_repo_lock(path):
-    """The descriptor of the repository lock ``path``, read-only and never through a symlink
-    (ADR 0006, R8). A lock that exists is opened as it is, without ``O_CREAT``: devloop neither
-    creates nor replaces it, and leaves its owner and its mode alone. Only a missing one is
-    created, with ``O_EXCL``, and made readable by the other devloop users of the host whatever
-    the umask: they open it too. ``OSError`` when it cannot be opened."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        return os.open(path, flags)
-    except FileNotFoundError:
-        pass
-    try:
-        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
-        # Another dispatcher created it in between: it is theirs, opened as it is.
-        return os.open(path, flags)
-    try:
-        os.fchmod(fd, 0o644)
-    except OSError:
-        os.close(fd)
-        raise
-    return fd
-
-
 @contextmanager
 def repo_lock(cfg):
     """Hold the repository lock of ``cfg`` (ADR 0006, R8) while the block runs, taken without
@@ -608,8 +584,8 @@ def repo_lock(cfg):
     its user, devloop stops with a message that names the repository. The directory is the
     host's, prepared by the operator for every devloop user (ops): devloop does not create it.
     The file is opened read-only, which is enough for ``flock``, and never through a symlink;
-    one that exists is opened without ``O_CREAT`` (``_open_repo_lock``). Yields the open file,
-    or None without ``repo_lock_dir``."""
+    one that exists is opened without ``O_CREAT`` (``quota.open_shared_lock``). Yields the open
+    file, or None without ``repo_lock_dir``."""
     path = repo_lock_path(cfg)
     if path is None:
         yield None
@@ -620,7 +596,7 @@ def repo_lock(cfg):
             sys.exit(f'devloop: repo_lock_dir {path.parent} is not a directory: the host has to '
                      'prepare it for every devloop user (ops/host/setup-devloop.sh)')
         try:
-            fd = _open_repo_lock(path)
+            fd = quota.open_shared_lock(path)
         except OSError as exc:
             sys.exit(f'devloop: the repository lock {path} cannot be opened: {exc.strerror}')
         held = open(fd, 'r')
@@ -793,6 +769,8 @@ def build(args):
                             choice_resume=ChoiceResume(state),
                             agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),
+                            disk_reservations=diskspace.Reservations(
+                                state, registry=cfg.disk.registry_dir or None),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
                             notifier=notifier,

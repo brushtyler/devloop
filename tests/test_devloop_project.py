@@ -214,9 +214,10 @@ class SchemaTests(FilesCase):
             ('duration_percent', 'growth_percent', 'memory_percent', 'load_per_cpu',
              'window_hours')))
         self.assertEqual(config.OVERLAY_KEYS['test_cost'], config.PROJECT_KEYS['test_cost'])
-        # #696: the step that prepares a worktree, a fact the overlay may replace key by key.
+        # #696: the step that prepares a worktree, a fact the overlay may replace key by key;
+        # with #1255 the directories it rebuilds from its inputs alone.
         self.assertEqual(config.PROJECT_KEYS['prepare'],
-                         {'cmd': None, 'inputs': None, 'outputs': None})
+                         {'cmd': None, 'inputs': None, 'outputs': None, 'regenerable': None})
         self.assertEqual(config.OVERLAY_KEYS['prepare'], config.PROJECT_KEYS['prepare'])
         # ADR 0006, R5: the selection of the test modules and the format of the CI logs.
         self.assertEqual(config.PROJECT_KEYS['tests'],
