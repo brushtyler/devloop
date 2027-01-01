@@ -4102,9 +4102,14 @@ first pause. A refusal that arrives while the wait runs (a call sent before it b
 wait as it is, or makes it longer when GitHub declares a later end (`lengthened`), without
 reading `GET /rate_limit`. A read repeated after a transient error asks for the wait again
 after its pause: one opened meanwhile, by another client, stops it unsent. `run.log` (stderr
-for `devloop watch`) records the opening and each extension, with the call, the kind, the end and whether
-GitHub declared it, and the end of the episode, each once, by the client that made it; never the
-token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
+for `devloop watch`) has one notice of the limit for each episode and identity (#1263): the
+opening, `refused by the <kind> limit of the GitHub API; no call of <identity> until the end of
+the wait, opened: …`, with the call, the kind, the end expected and whether GitHub declared it.
+Each extension and lengthening of the same episode is a line of diagnostics, not a notice and
+with no other message to the operator: `diagnostics of the episode, no notice: refused again by
+the <kind> limit of the GitHub API, wait extended: …` (or `lengthened`), with the new end. The
+end of the episode is recorded once too (`calls resumed after …`). Each line is written by the
+client that made the change; never the token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
 repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
 run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
 next round, without counting a failed round and without moving its state past the latest
