@@ -75,7 +75,8 @@ FIX = 'fix'  # the ``register`` of the sections of a fix register, as reads expa
 # The measures of a ``verification`` (#761, ``testcost.Meter``), in the order they are shown.
 MEASURES = ('peak_memory_pct', 'coverage', 'samples', 'load_before', 'load_max', 'load_after',
             'mem_available_before_pct', 'mem_available_after_pct', 'timeout', 'signal',
-            'child_signal', 'shell_signal', 'oom_kills', 'wait_ms', 'wait_expired')
+            'child_signal', 'shell_signal', 'oom_kills', 'wait_ms', 'wait_expired',
+            'disk_wait_ms')
 _COMMENT_URL = re.compile(r'#issuecomment-(\d+)$')
 
 
@@ -710,6 +711,7 @@ TEXTS = Catalog(
         'oom_kills': 'OOM kills on the host during the run (of the tests or not)',
         'wait_ms': 'Wait for the CPU before the start (ms, not in the duration)',
         'wait_expired': 'Waits for the CPU that reached their limit',
+        'disk_wait_ms': 'Wait for disk space before the start (ms, not in the duration)',
         'event': 'event `{event}`',
         'event_section': 'Event `{event}`',
         'checks': '| Check | Outcome | Actions run |',
@@ -830,6 +832,8 @@ TEXTS = Catalog(
                      'test o no)',
         'wait_ms': 'Attesa della CPU prima dell\'avvio (ms, esclusa dalla durata)',
         'wait_expired': 'Attese della CPU giunte al loro limite',
+        'disk_wait_ms': ('Attesa dello spazio su disco prima dell\'avvio (ms, esclusa dalla '
+                         'durata)'),
         'event': 'evento `{event}`',
         'event_section': 'Evento `{event}`',
         'checks': '| Check | Esito | Run di Actions |',

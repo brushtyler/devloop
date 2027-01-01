@@ -1270,6 +1270,15 @@ waits that reached their limit and the workers join the [measures](#cost-of-the-
 the command. The slot is of one dispatcher, a project: no state is shared between the projects of
 a host.
 
+`[prepare] cmd` takes no share of the CPU (#1257): two preparations of distinct projects may run
+at the same time, and their contention for the CPU shows only in their measures, the load per CPU
+before, at most and after, and in the thresholds of `[test_cost]` they exceed (`load`, `growth`),
+which the `verification` record of the step keeps as `cost_warnings`. Its wait for
+[disk space](#disk-space-of-the-preparations) is `disk_wait_ms`, apart from its duration, and a
+failure is its outcome: a wait for capacity, a slow run and a failure stay apart. For steps bound
+by the CPU, deferring one of them during the contention would not shorten the delay of the two:
+the work for the CPU is the same, and the one deferred waits for as long as the other runs.
+
 #### Reused verifications
 
 A verification already green is not run again (#863). Before running the local tests of a step
@@ -1438,7 +1447,9 @@ every minute, the recovery included: `prepare issue-<n> waits for disk space: â€
 no attempt spent`. No verification is recorded, no issue nor PR is closed or escalated: the end
 of another preparation, a recovery or the operator freeing space lets it go on. The cancellation
 of the turns of its thread ([when the second reviewer starts](#when-the-second-reviewer-starts))
-ends the wait, the step not run.
+ends the wait, the step not run. Once the step runs, its wait joins its
+[measures](#cost-of-the-local-tests) as `disk_wait_ms`, apart from its duration (#1257): a
+preparation that waited for the space of another project is not read as a slow one.
 
 ### Browsers of Playwright
 
@@ -1483,7 +1494,8 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Duration | Of the run, as before |
 | Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
 | Load | The one-minute load average divided by the CPUs available, before (right before the start, after any wait for the CPU), after and the highest sampled during the run |
-| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner |
+| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner; not reported for `[prepare] cmd`, which takes no share of the CPU |
+| Wait for disk space | Of `[prepare] cmd` only (`disk_wait_ms`, #1257): how long it waited for its [disk space](#disk-space-of-the-preparations) before its start, apart from its duration; 0 without `[disk] guard`; not reported for a test command |
 | Workers | The `-j` given to the parallel runner, none for another command: in the history only, not in the `verification` record |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
