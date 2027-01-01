@@ -92,9 +92,23 @@ class CandidateGuideTests(OpsTestCase):
         for module in self.MODULES:
             self.assertTrue((ROOT / 'tests' / module).is_file(), module)
         rollout = (ROOT / 'tests' / self.MODULES[0]).read_text(encoding='utf-8')
-        for name in ('class RolloutTests(', 'class BrokenTests('):
-            self.assertIn(name, rollout)
+        self.assertIn('class RolloutTests(', rollout)
+        # The classes the section names: the broken checks, and the cases (a) and (b) with
+        # their expected failures.
+        for name in ('BrokenTests', 'PublicationTests', 'ExpectedPublicationTests',
+                     'NoticeTests', 'ExpectedNoticeTests'):
+            with self.subTest(name=name):
+                self.assertIn(f'class {name}(', rollout)
+                self.assertIn(f'`{name}`', self.text)
         self.assertIn(f'«{self.HEADING[3:]}»', ' '.join(rollout.split()))
+        # The last line each module gives, with its expected failures: those the section names.
+        for module in self.MODULES[:2]:
+            with self.subTest(module=module):
+                text = (ROOT / 'tests' / module).read_text(encoding='utf-8')
+                expected = text.count('@unittest.expectedFailure')
+                self.assertGreater(expected, 0)
+                self.assertIn(f"`OK (expected failures={expected})` per `{module}`",
+                              ' '.join(self.text.split()))
 
     def test_the_commands_run_as_they_are_on_a_candidate(self):
         """Every command is valid Bash with the parameters given; those of git and of the

@@ -18,9 +18,22 @@ cursor of its watcher. The answers of `gh` are simulated; nothing leaves the pro
 
 Each check fails when the keeping of the checkpoints or of the cursors is taken out in memory,
 or when the definitive error is taken for a wait: the ``Broken…`` tests patch them and expect
-the failure, as ``RollbackTests`` does for the cursor of the rollback."""
+the failure, as ``RollbackTests`` does for the cursor of the rollback.
+
+Two cases of the same episode, each with the properties of today and, marked as an expected
+failure, the one it finds missing, for an issue of its own (``Expected…``):
+
+- (a) the resumption of a publication: a turn of the implementer of the dispatcher that ended,
+  its outcomes ready, meets the limit while they are published. After the wait no new turn of
+  the agent and nothing twice (``PublicationTests``); the outcomes are not published, though
+  (``ExpectedPublicationTests``);
+- (b) the notices of an episode: one line opens it and one ends it for the identity, none for
+  the calls not sent during the wait (``NoticeTests``); each tick refused again at the end of a
+  wait writes a line of its own, not one for the episode (``ExpectedNoticeTests``)."""
 
 import contextlib
+import dataclasses
+import functools
 import json
 import os
 import re
@@ -32,15 +45,21 @@ from unittest import mock
 
 from devloop import apilimit, apipages, events, github, runloop, watch
 from devloop.apilimit import PRIMARY, SECONDARY
+from devloop.dispatch_actions import PendingPushes
+from devloop.dispatcher import Dispatcher
 from devloop.github import GitHubRateLimited
-from devloop.journal import TurnJournal
+from devloop.journal import RETURNED, TurnJournal
 from devloop.ledger import Ledger, entries, open_turns
 from devloop.markdown import read_marker
+from devloop.planning import Snapshot
 from devloop.watch import load_state
 
+from helpers.devloop_fakes import PORT_METHODS
 from test_devloop_api_limit_projects import SLUG, WAIT, Installation, ProjectsCase, issue
 from test_devloop_api_limit import included
 from test_devloop_api_pages import comment, link
+from test_devloop import CFG, FakeRunner, implemented, ready
+from test_devloop_ledger import LedgerGH, TreeWS, ledger_records
 from test_devloop_run import Clock as LoopClock
 from test_devloop_run import LoopCase
 from test_devloop_watch import TRUST, Gh246
@@ -495,6 +514,198 @@ class BrokenTests(Scenarios):
             with self.subTest(where=where):
                 self.setUp()
                 self.fails('_definitive', patch(), 'the definitive error was taken for a wait')
+
+
+# The calls of the ports that write, as ``GitHub._gh`` tells them (``write``).
+WRITES = frozenset({'comment', 'edit_comment', 'submit_review', 'create_pr', 'edit_pr_title'})
+READY, WORKING = CFG.labels.ready, CFG.labels.working
+
+
+class LimitedGH(LedgerGH):
+    """``LedgerGH`` (comments with ids, the records of the ledger) whose every call of the ports
+    is first a call of the installation, sent by ``client``, a real client of the project with
+    the wait of its state_dir: refused, or not sent during the wait, it raises
+    ``GitHubRateLimited`` and the fake changes nothing; answered, the fake answers it."""
+
+    def __init__(self, client):
+        super().__init__()
+        self.client = client
+
+
+def _gated(name, method):
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        self.client._gh('api', f'repos/{self.client.repo}/{name}', write=name in WRITES)
+        return method(self, *args, **kwargs)
+    return call
+
+
+for _name in sorted(PORT_METHODS):
+    if hasattr(LedgerGH, _name):
+        setattr(LimitedGH, _name, _gated(_name, getattr(LedgerGH, _name)))
+
+
+class Concluded(FakeRunner):
+    """The agent CLI: each turn returns its output, and the installation has then spent its last
+    call (``Shared.exhaust``): the limit arrives while devloop publishes what the turn made."""
+
+    def __init__(self, installation, *outputs):
+        super().__init__(*outputs)
+        self.installation = installation
+
+    def run(self, *args, **kwargs):
+        try:
+            return super().run(*args, **kwargs)
+        finally:
+            self.installation.exhaust()
+
+
+class PublicationCase(RolloutCase):
+    """Case (a) of the check (#1259): the dispatcher of project a (``Dispatcher`` with the
+    ledger and the journal of its state_dir) takes issue ``TURN``; the turn of the implementer
+    ends, its outcomes ready (the commit tested, the records, the PR to open), and the limit
+    arrives while they are published. Then two ticks refused again at the end of their wait,
+    and one that succeeds."""
+
+    def publishing(self):
+        project = self.a
+        self.gh = LimitedGH(project.client(self.installation, lambda argv, stdin: (0, '{}', '')))
+        self.gh.labels[TURN] = {READY}
+        self.runner = Concluded(self.installation, implemented())
+        self.dispatched = []
+        d = Dispatcher(dataclasses.replace(CFG, state_dir=str(project.state_dir)), self.gh,
+                       TreeWS(), self.runner, log=self.dispatched.append, clock=self.wall,
+                       ledger=Ledger(self.gh, clock=self.wall, state_dir=project.state_dir),
+                       pending_pushes=PendingPushes(project.state_dir))
+        d.snapshot = self.snapshot
+
+        def refused_again():
+            self.installation.exhaust()
+            return d.tick()
+        code = self.run_loop([d.tick, d.tick, refused_again, refused_again, d.tick])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.alerts, [])
+        self.assertEqual([line for line in self.logs if 'tick failed' in line], [])
+        self.assertEqual(self.logs.count(STOPPED.format(WAIT)), 3)
+        self.assertEqual(sum(self.clock.slept), 3 * WAIT)
+        self.assertIsNotNone(project.limits.episode(SLUG).resumed_at)
+        # The turn ended with its output: the journal of the state_dir has its outcome.
+        [turn] = TurnJournal(project.state_dir).turns().values()
+        self.assertEqual((turn['number'], turn['kind'], turn['outcome']),
+                         (TURN, 'implement', RETURNED))
+        self.assertIn(f'gh api repos/{project.repo}/edit_comment: refused by the {PRIMARY} '
+                      f'limit of the GitHub API; no call of {SLUG} until the end of the wait, '
+                      f'{apilimit.OPENED}: ', ' '.join(project.logged))
+
+    def snapshot(self):
+        """The issues as a snapshot reads them, from the labels of ``TURN``, after a read of the
+        open PRs, a call as any other."""
+        self.gh.open_prs()
+        labels = self.gh.labels.get(TURN, set())
+        return Snapshot([], [ready(TURN, labels=labels)] if READY in labels else [],
+                        [TURN] if WORKING in labels and not self.gh.created else [])
+
+    def thread(self, kind=None):
+        return ledger_records(self.gh.thread.get(TURN, []), kind)
+
+    def notices(self):
+        """The escalations of the dispatcher on issue ``TURN``."""
+        return [read_marker(c['body'], 'notice')['class'] for c in self.gh.thread.get(TURN, [])
+                if read_marker(c['body'], 'notice') is not None]
+
+
+class PublicationTests(PublicationCase):
+    def test_after_the_wait_no_new_turn_and_nothing_twice(self):
+        """What holds today: after the ticks stopped by the limit, the successful tick runs no
+        new turn of the agent, and writes nothing twice. The outcomes of the turn that ended are
+        not published, though: no PR, the record of the turn marked incomplete, the issue
+        escalated to the operator as an interrupted implementation (``ExpectedPublicationTests``
+        asks for their publication)."""
+        self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual([r['type'] for r in self.thread()], ['request', 'turn'])
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'incomplete')
+        self.assertEqual(self.notices(), ['interrupted'])
+        self.assertEqual(self.gh.labels[TURN], {CFG.labels.needs_operator})
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+
+
+class ExpectedPublicationTests(PublicationCase):
+    @unittest.expectedFailure
+    def test_the_outcomes_of_the_turn_are_published_once_after_the_wait(self):
+        # Case (a) of #1259, marked as an expected failure: the limit stops the publication of
+        # the outcomes of a turn that ended, and after the wait devloop does not resume it. The
+        # commit tested is not kept for the publication (the limit comes before the push, at
+        # the close of the record of the turn and at the record of the verification), the
+        # escalation of the failure cannot be written during the wait, and the first tick that
+        # succeeds finds the issue in agent:working without a PR: an interrupted
+        # implementation, to the operator (``PublicationTests``). A resumption of the
+        # publication after the wait, still to be decided apart, makes this test pass, and its
+        # decorator goes away.
+        self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual([created['head'] for created in self.gh.created],
+                         [f'agent/issue-{TURN}'], 'the PR of the turn is not opened once')
+        self.assertEqual(self.notices(), [])
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'closed')
+        self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
+        self.assertEqual(self.gh.labels[100], {CFG.labels.review})
+        self.assertEqual(self.gh.label_log[(100, CFG.labels.review)], [self.gh.labeler])
+        self.assertNotIn(WORKING, self.gh.labels[TURN])
+
+
+class NoticeCase(Scenarios):
+    """Case (b) of the check (#1259): the episode of ``_limited`` for project a, three ticks
+    stopped by the limit and the tick that ends the episode, while another process of the
+    project (its `devloop watch`, with its own ``Limits`` on the same state_dir) asks a read in
+    each wait, not sent."""
+
+    def episode(self):
+        self.previous(self.a)
+        other, held = self.served(self.a), []
+
+        def call():
+            sent = len(self.installation.calls)
+            with self.assertRaises(GitHubRateLimited):
+                other.gh.open_prs()
+            held.append(len(self.installation.calls) - sent)
+        for wait in range(3):
+            self.clock.at(wait * WAIT + 300, call)
+        self._limited(self.a, self.b)
+        self.assertEqual(held, [0, 0, 0], 'a call sent during the wait')
+        self.assertEqual(self.b.logged, [])
+        return self.a.lines(f'limit of the GitHub API; no call of {SLUG} until the end of the '
+                            'wait')
+
+
+class NoticeTests(NoticeCase):
+    def test_one_opening_of_the_episode_for_its_identity(self):
+        """What holds today: one line opens the episode of the identity, one ends it; the
+        calls not sent during the wait, of any process, write none. Each tick refused again
+        at the end of a wait extends the episode, with a line of its own, as the reference
+        documents («The limit of the GitHub API»)."""
+        notices = self.episode()
+        self.assertEqual([line for line in notices if f'{apilimit.OPENED}: ' in line],
+                         notices[:1])
+        self.assertEqual(len([line for line in notices if f'{apilimit.EXTENDED}: ' in line]),
+                         2)
+        self.assertEqual(len(notices), 3)
+        self.assertEqual(len(self.a.lines('calls resumed')), 1)
+
+
+class ExpectedNoticeTests(NoticeCase):
+    @unittest.expectedFailure
+    def test_one_notice_of_the_limit_for_the_episode_and_its_identity(self):
+        # Case (b) of #1259, marked as an expected failure: through three ticks stopped by the
+        # limit and the one that ends the episode, devloop writes a notice of the limit for the
+        # identity at each attempt refused, the opening and then an extension at the end of
+        # each wait (``NoticeTests``), not one for the episode. One notice for the episode and
+        # its identity, still to be decided apart, makes this test pass, and its decorator goes
+        # away.
+        self.assertEqual(len(self.episode()), 1, 'a notice of the limit for each attempt')
 
 
 if __name__ == '__main__':
