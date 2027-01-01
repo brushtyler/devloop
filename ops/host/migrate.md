@@ -6827,6 +6827,87 @@ versione di prima, che rimettono l'helper e la copia di prima, poi la sentinella
 pin della versione di prima. Uno `stream.cursor.next` rimasto nello `STATE_DIRECTORY` della
 sentinella non lo legge la copia di prima, e non ha effetto.
 
+## Lo spazio su disco delle preparazioni (#1255)
+
+Il 1 gennaio 2027 il filesystem dei worktree di un host è arrivato al 100%: due worktree di issue
+bloccate da un prerequisito tenevano ciascuno circa 1,3 GiB di `node_modules` che il `[prepare]
+cmd` reinstalla dal lockfile, mentre altre preparazioni cercavano spazio. Con #1255, spente per
+default
+([docs/devloop/reference.md](../../docs/devloop/reference.md#disk-space-of-the-preparations)):
+
+- **`[disk]`**, una tabella dell'overlay, con `guard = true` e i due valori obbligatori
+  `min_free_mib` e `reserve_mib`: prima di ogni `[prepare] cmd` il dispatcher prenota
+  `reserve_mib` MiB sul filesystem del worktree, solo se restano liberi `min_free_mib` MiB oltre
+  alle prenotazioni delle altre preparazioni (in `<STATE_DIR>/disk-reservations.json`, sotto un
+  `flock`). Senza spazio la preparazione aspetta nella stessa azione, senza esito, senza tentativi
+  spesi, senza chiudere issue o PR: nel log `prepare issue-<n> waits for disk space`;
+- **`[prepare] regenerable`**, un fatto del file del progetto: le sole directory di `[prepare]
+  outputs` che il comando ricostruisce dai soli `inputs`, come `node_modules/`. Quando lo spazio
+  manca, il dispatcher scrive prima il piano (`disk space: plan to recover`), poi toglie quelle
+  directory dai worktree `issue-<n>` di issue aperte bloccate da un prerequisito, senza azioni in
+  corso né turni aperti nel ledger, ricontrollati sotto l'esclusione dell'ammissione, e solo se git
+  non vi traccia file e ignora tutto il loro contenuto. Il turno successivo le reinstalla dal
+  lockfile. Tutto ciò che non è dichiarato resta, comprese le cache (`DEVLOOP_PREPARE_CACHE`).
+
+Senza le chiavi il codice si comporta come prima: nessun sudoers, unità, utente o parametro nuovo.
+Il codice fissato di prima rifiuta le due chiavi: si scrivono **dopo** il pin e si tolgono prima
+del pin di una copia di prima. devloop mergia la PR di #1255 come le altre, ma non fa il pin
+automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
+con un passo sull'host](#ogni-cambio-con-un-passo-sullhost)): qui è il passo 2.
+
+### Comandi
+
+Come root, **per ogni progetto dell'host** (uno con `SOURCE_REF` al tag successivo, con [la sua
+procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `PROJECT`, o
+`_default` senza `PROJECT`, e `<STATE_DIR>` il suo `state_dir`:
+
+1. **la manutenzione**: `devloop --project <progetto> maintenance start "Lo spazio su disco delle
+   preparazioni (#1255)"`, che ferma il servizio. Se non esce con codice 0, fermarsi;
+
+2. **il pin a mano**, con la manutenzione aperta: `devloop --project <progetto> pin origin/main`.
+   Il pin a mano fa riprendere il pin automatico. Un progetto senza un'indicazione dell'operatore
+   per le chiavi salta al passo 5;
+
+3. **le chiavi, solo se l'operatore le ha indicate** per questo progetto, con i valori che ha
+   indicato, ciascuna con una copia di sicurezza in `<lavoro>`: nel file del progetto
+   (`<STATE_DIR>/project.toml`) le directory rigenerabili, fra quelle già in `[prepare] outputs`;
+   nell'overlay (`<STATE_DIR>/config.local.toml`) la protezione. Per esempio, per un progetto
+   npm:
+
+   ```toml
+   # <STATE_DIR>/project.toml, nella tabella [prepare] che c'è già
+   regenerable = ["node_modules/"]
+   ```
+
+   ```toml
+   # <STATE_DIR>/config.local.toml
+   [disk]
+   guard = true
+   min_free_mib = 2048
+   reserve_mib = 1536
+   ```
+
+   `reserve_mib` è lo spazio di un'installazione del progetto (la dimensione di un
+   `node_modules/` appena installato, arrotondata per eccesso), `min_free_mib` quello che deve
+   restare libero all'host per tutto il resto;
+
+4. **la verifica della configurazione**: `devloop --project <progetto> status`, che legge
+   l'overlay e il file del progetto, esce con codice 0; con una chiave sbagliata dice quale;
+
+5. **la fine della manutenzione**: `devloop --project <progetto> maintenance end`, con la verifica
+   del loop partito (`systemctl is-active <SERVICE_NAME>`, le ultime righe di `run.log`; con una
+   chiave sbagliata devloop non parte, e `run.log` dice perché).
+
+Dopo, alla prossima preparazione con poco spazio, `run.log` ha le righe `disk space: plan to
+recover`, poi `disk space: removed issue-<n> node_modules/`, o `prepare issue-<n> waits for disk
+space`; il turno successivo di quell'issue ha di nuovo la riga `prepare issue-<n>: running
+[prepare] cmd`. Nei testi pubblicati si riportano gli esiti, senza percorsi dell'host (#583).
+
+**Rollback**: prima le chiavi, tolte o rimesse dalle copie di sicurezza (una copia di prima non
+conosce `[disk]` né `[prepare] regenerable` e devloop non partirebbe), poi il pin della versione di
+prima. Un `disk-reservations.json` rimasto nello `state_dir` non lo legge la copia di prima, e non
+ha effetto.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che

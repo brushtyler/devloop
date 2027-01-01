@@ -17,7 +17,7 @@ from .integrity import RULES as INTEGRITY_RULES
 from .integrity import Integrity
 from .integrity import Rule as IntegrityRule
 from .integrity import Threshold as IntegrityThreshold
-from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests
+from .localtests import CI_LOG_FORMATS, SELECTIONS, Prepare, Tests, prepared_output
 from .localtests import MODES as LOCAL_TESTS_MODES
 from .pathglob import GlobError
 from .pathglob import check as check_glob
@@ -405,6 +405,18 @@ class GCPolicy:
 
     def enabled(self):
         return self.pins or self.worktrees or self.logs
+
+
+@dataclass(frozen=True)
+class DiskPolicy:
+    """``[disk]`` (#1255), a key of the overlay: the guard of the disk space of the step that
+    prepares a worktree (``diskspace``). ``guard`` (off by default): before every run of
+    ``[prepare] cmd`` the dispatcher reserves ``reserve_mib`` MiB on the filesystem of the
+    worktree, and only while ``min_free_mib`` MiB stay free besides the reservations of the other
+    preparations; both are needed when ``guard`` is on. Off, nothing changes."""
+    guard: bool = False
+    min_free_mib: int = 0
+    reserve_mib: int = 0
 
 
 @dataclass(frozen=True)
@@ -1241,6 +1253,7 @@ class Config:
     ci: CIPolicy = field(default_factory=CIPolicy)
     # The cleanup of state_dir (#380).
     gc: GCPolicy = field(default_factory=GCPolicy)
+    disk: DiskPolicy = field(default_factory=DiskPolicy)
     # The system user of the agents and of the tests (#415).
     agent_user: AgentUserPolicy = field(default_factory=AgentUserPolicy)
     # Code paths and their documents, listed in the implement, fix and review prompts (#203).
@@ -2119,7 +2132,7 @@ def parse_tests(table):
     return Tests(source_prefixes=prefixes, dir_modules=tuple(pairs), **values)
 
 
-PREPARE_KEYS = ('cmd', 'inputs', 'outputs')
+PREPARE_KEYS = ('cmd', 'inputs', 'outputs', 'regenerable')
 # A segment of a relative path of ``[prepare]``: no "." nor "..", no shell or glob syntax but the
 # ``*`` of an output.
 _PREPARE_SEGMENT = re.compile(r'[\w.@+=,-]+', re.ASCII)
@@ -2144,8 +2157,10 @@ def _prepare_paths(table, key, segment, directories):
 def parse_prepare(table):
     """``[prepare]`` (#696), facts of the project, each optional: ``cmd``, the command that
     prepares a worktree (``localtests.Prepare``); ``inputs``, the files whose change runs it
-    again; ``outputs``, what it produces, ignored by git. Without ``cmd`` the other keys stop
-    devloop: they would prepare nothing. Anything else stops devloop."""
+    again; ``outputs``, what it produces, ignored by git; ``regenerable`` (#1255), the
+    directories of ``outputs`` it rebuilds from the ``inputs`` alone, each a directory ending in
+    ``/`` that one of ``outputs`` covers (``prepared_output``). Without ``cmd`` the other keys
+    stop devloop: they would prepare nothing. Anything else stops devloop."""
     if not isinstance(table, dict):
         raise ConfigError('prepare: expected a table')
     unknown = set(table) - set(PREPARE_KEYS)
@@ -2156,9 +2171,15 @@ def parse_prepare(table):
         raise ConfigError('prepare.cmd: expected a string')
     inputs = _prepare_paths(table, 'inputs', _PREPARE_SEGMENT, False)
     outputs = _prepare_paths(table, 'outputs', _OUTPUT_SEGMENT, True)
-    if (inputs or outputs) and not command.strip():
-        raise ConfigError('prepare: inputs and outputs need prepare.cmd')
-    return Prepare(command=command.strip(), inputs=inputs, outputs=outputs)
+    regenerable = _prepare_paths(table, 'regenerable', _OUTPUT_SEGMENT, True)
+    if (inputs or outputs or regenerable) and not command.strip():
+        raise ConfigError('prepare: inputs, outputs and regenerable need prepare.cmd')
+    for path in regenerable:
+        if not path.endswith('/') or not prepared_output(path, outputs):
+            raise ConfigError(f'prepare.regenerable: {path!r} is not a directory ending in "/" '
+                              'that prepare.outputs covers')
+    return Prepare(command=command.strip(), inputs=inputs, outputs=outputs,
+                   regenerable=regenerable)
 
 
 # The browsers of ``[playwright] browsers`` (#1065), as ``playwright install`` names those it puts
@@ -2419,6 +2440,30 @@ def parse_gc(table):
                 raise ConfigError(f'gc.{key}: expected a whole number of {what}, at least {low}')
             values[key] = value
     return GCPolicy(**values)
+
+
+def parse_disk(table):
+    """``[disk]`` (#1255): ``guard``, a boolean (default false); ``min_free_mib`` and
+    ``reserve_mib``, whole numbers of MiB of at least 1, both needed with ``guard`` on."""
+    if not isinstance(table, dict):
+        raise ConfigError('disk: expected a table')
+    unknown = set(table) - {f.name for f in dataclasses.fields(DiskPolicy)}
+    if unknown:
+        raise ConfigError(f'disk: unknown keys {sorted(unknown)}')
+    values = {}
+    if 'guard' in table:
+        if not isinstance(table['guard'], bool):
+            raise ConfigError('disk.guard: expected true or false')
+        values['guard'] = table['guard']
+    for key in ('min_free_mib', 'reserve_mib'):
+        if key in table:
+            value = table[key]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ConfigError(f'disk.{key}: expected a whole number of MiB, at least 1')
+            values[key] = value
+        elif values.get('guard'):
+            raise ConfigError(f'disk.{key}: needed with disk.guard = true')
+    return DiskPolicy(**values)
 
 
 _USER_NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
@@ -3400,6 +3445,7 @@ def parse_config(data, root=INSTALL_ROOT, project='', agent_test_cmd=None):
         operator_mentions=parse_operator_mentions(data),
         ci=parse_ci(data.get('ci', {})),
         gc=parse_gc(data.get('gc', {})),
+        disk=parse_disk(data.get('disk', {})),
         agent_user=parse_agent_user(data.get('agent_user', {})),
         delegations=delegations,
         docs=parse_docs(data),
@@ -3529,6 +3575,7 @@ OVERLAY_KEYS = {
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
+    'disk': dict.fromkeys(('guard', 'min_free_mib', 'reserve_mib')),
     'agent_user': dict.fromkeys(('name', 'check', 'cli_denied', 'turn_helper')),
     'docs': {'map': {'*': None}},
     'tests': {'selection': None, 'source_prefixes': None, 'dir_modules': {'*': None},

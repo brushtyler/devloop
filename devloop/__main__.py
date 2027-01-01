@@ -15,9 +15,9 @@ import time
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
-from . import (activity, agentdefault, agentlabels, apilimit, direction, events, follow,
-               github_measures, measures, notify, pin, quota, redact, report, rest, runloop,
-               sharednotice, statusjson, stopextend, stopnotice, testcost, token, tracking,
+from . import (activity, agentdefault, agentlabels, apilimit, direction, diskspace, events,
+               follow, github_measures, measures, notify, pin, quota, redact, report, rest,
+               runloop, sharednotice, statusjson, stopextend, stopnotice, testcost, token, tracking,
                unavailability, waits, watch)
 # ``agent_modes`` is in ``agents`` since #1012, for ``devloop status --json`` too; still here for
 # its readers.
@@ -793,6 +793,7 @@ def build(args):
                             choice_resume=ChoiceResume(state),
                             agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),
+                            disk_reservations=diskspace.Reservations(state),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
                             notifier=notifier,

@@ -184,6 +184,8 @@ and `interval_minutes` (default 60, the minimum time between two cleanups of the
 every tick with nothing running); a `pins`, `worktrees` or `logs` that is not a boolean, a
 `keep_pins` or `interval_minutes` that is not a whole number of at least 0, a `log_days` that is
 not a whole number of at least 1, or an unknown key, stops devloop at startup.
+`[disk]` (a key of the overlay, off by default, #1255) sets the guard of the
+[disk space of the preparations](#disk-space-of-the-preparations).
 `[agent_user]` sets the [agent user](#agent-user) (#415): `name` (default `""`, off), the system
 user the agent CLIs and the test command run as, and `check` (default `true`), the startup check
 that it cannot read `key_dir` nor `state_dir`, nor change the instructions, the configuration
@@ -1321,10 +1323,12 @@ Every key is optional:
 | `cmd` | The shell command that prepares a worktree, for example `npm ci --ignore-scripts --cache "$DEVLOOP_PREPARE_CACHE"` | Nothing runs, and nothing changes from before #696 |
 | `inputs` | Relative paths of files, such as the lock files (`package-lock.json`), whose content runs the step again | The step runs once per worktree |
 | `outputs` | Relative paths the step produces and git ignores: a directory ends in `/` and covers what is under it, a `*` matches within one segment (`packages/*/node_modules/`) | The check of the PR worktree after a review is the one of before #696 |
+| `regenerable` | The directories of `outputs` that `cmd` rebuilds from the `inputs` alone, such as `node_modules/` (#1255): the only ones the [recovery of disk space](#disk-space-of-the-preparations) may remove | Nothing is ever removed from a worktree to make room |
 
-`inputs` and `outputs` without `cmd`, an unknown key, a path that is absolute, holds `.` or `..`,
-or has characters other than letters, digits and `.@+=,-` (and the `*` of an output) stop devloop
-at startup. `[prepare]` is a trust key, recorded in the journal at every change, and never a
+`inputs`, `outputs` or `regenerable` without `cmd`, an unknown key, a path that is absolute, holds
+`.` or `..`, or has characters other than letters, digits and `.@+=,-` (and the `*` of an output),
+and an entry of `regenerable` that is not a directory ending in `/` covered by `outputs`, stop
+devloop at startup. `[prepare]` is a trust key, recorded in the journal at every change, and never a
 permission of the agents: the commands they may run are the installation's and the overlay's.
 
 **When it runs.** The dispatcher runs `cmd` in a worktree before its first agent turn, whatever
@@ -1366,6 +1370,62 @@ that lies under one of them is admitted; anything else still discards the verdic
 changed, under `outputs` too, a new file git does not ignore, an ignored file elsewhere. The
 diff and the commit never hold what git ignores, so admitting it hides no change of the reviewed
 tree.
+
+### Disk space of the preparations
+
+Every worktree keeps what its step installed, and the worktrees of open work stay until it ends:
+those of issues blocked by a prerequisite too, for days, while new preparations need room on the
+same filesystem (#1255). `[disk]`, a table of the [local overlay](guide.md#local-config-as-an-overlay)
+(a fact of the host, not of the project), guards that room. It is off by default:
+
+| Key | Value |
+|---|---|
+| `guard` | `true` turns the guard on (default `false`: nothing changes) |
+| `min_free_mib` | The MiB that must stay free on the filesystem of the worktrees, besides the reservations; needed with `guard` |
+| `reserve_mib` | The MiB one run of `[prepare] cmd` reserves, the size of one installation; needed with `guard` |
+
+A `guard` that is not a boolean, a value that is not a whole number of at least 1, a missing value
+with `guard = true`, or an unknown key stops devloop at startup. The real values are the operator's,
+with the step on the host of
+[ops/host/migrate.md](../../ops/host/migrate.md#lo-spazio-su-disco-delle-preparazioni-1255).
+
+**The reservation.** With the guard on, every run of `cmd` first reserves `reserve_mib` MiB on the
+filesystem of its worktree. The reservation is granted only while the free space less the
+reservations of the other preparations running there, those of the parallel actions, leaves
+`reserve_mib` and `min_free_mib`; the check and the record are one step under the exclusive
+`flock` of `state_dir/disk-reservations.lock`, in `state_dir/disk-reservations.json`, so that two
+actions never count the same free space. It is released when the step ends, passed, failed or
+timed out; the reservation of a process that is gone counts no longer. The reservations are those
+of one dispatcher: another project on the same filesystem counts only through the space it uses.
+A state of the reservations that cannot be read or written fails the step as any other failure
+of the dispatcher: the step never runs unguarded.
+
+**The recovery.** When the reservation is refused and `[prepare] regenerable` names directories,
+the dispatcher looks for room in the worktrees `issue-<n>` of the other issues, and logs its plan
+(`disk space: plan to recover …`), read only, before removing anything. A worktree is in the plan
+only when its issue is open and blocked by a prerequisite (its trusted "blocked by",
+[Dependencies](guide.md#dependencies-between-issues)), read fresh from GitHub, with no action
+running on it and no turn of it open in the ledger; and of it, only the directories of
+`regenerable` that are real directories (no link, at every segment), where git tracks no file
+and ignores everything (`git status --ignored` shows only `!!`). Everything else stays: the
+tracked files, a file git would add, the evidence, the other `outputs`, the project's cache of the
+step (`DEVLOOP_PREPARE_CACHE`), and every worktree whose state cannot be read; with a ledger that
+cannot be read, or parallel actions without the registry of the [continuous mode](guide.md#continuous-mode)
+(`devloop tick` with `max_parallel_actions` above 1), nothing is recovered. Each worktree of the
+plan, in turn and only until enough is recovered, is checked again inside the exclusion of the
+admission: no action runs there, none starts there until the removal ends (an action admitted
+meanwhile waits to start), its turns are still closed in the ledger and its issue still open and
+blocked. Its step is then due again, even after a removal that failed half way: its next turn
+installs the directories again from its lock files, as in a new worktree (`prepare issue-<n>:
+running [prepare] cmd`). Each removal is a line of the log (`disk space: removed issue-<n>
+node_modules/ (… MiB)`).
+
+**The wait.** When the space is still short, the step waits in the same action, and looks again
+every minute, the recovery included: `prepare issue-<n> waits for disk space: … no pass, no fail,
+no attempt spent`. No verification is recorded, no issue nor PR is closed or escalated: the end
+of another preparation, a recovery or the operator freeing space lets it go on. The cancellation
+of the turns of its thread ([when the second reviewer starts](#when-the-second-reviewer-starts))
+ends the wait, the step not run.
 
 ### Browsers of Playwright
 
