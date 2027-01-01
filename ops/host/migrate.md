@@ -6838,9 +6838,12 @@ default
 - **`[disk]`**, una tabella dell'overlay, con `guard = true` e i due valori obbligatori
   `min_free_mib` e `reserve_mib`: prima di ogni `[prepare] cmd` il dispatcher prenota
   `reserve_mib` MiB sul filesystem del worktree, solo se restano liberi `min_free_mib` MiB oltre
-  alle prenotazioni delle altre preparazioni (in `<STATE_DIR>/disk-reservations.json`, sotto un
-  `flock`). Senza spazio la preparazione aspetta nella stessa azione, senza esito, senza tentativi
-  spesi, senza chiudere issue o PR: nel log `prepare issue-<n> waits for disk space`;
+  alle prenotazioni delle altre preparazioni (in `<STATE_DIR>/disk-reservations-<owner>.json`,
+  sotto il `flock` di `disk-reservations.lock`). Con `registry_dir`, facoltativa, le prenotazioni
+  stanno invece in una directory condivisa dai progetti i cui worktree sono sullo stesso
+  filesystem, e ciascuno conta anche quelle degli altri. Senza spazio la preparazione aspetta nella
+  stessa azione, senza esito, senza tentativi spesi, senza chiudere issue o PR: nel log `prepare
+  issue-<n> waits for disk space`;
 - **`[prepare] regenerable`**, un fatto del file del progetto: le sole directory di `[prepare]
   outputs` che il comando ricostruisce dai soli `inputs`, come `node_modules/`. Quando lo spazio
   manca, il dispatcher scrive prima il piano (`disk space: plan to recover`), poi toglie quelle
@@ -6849,7 +6852,8 @@ default
   non vi traccia file e ignora tutto il loro contenuto. Il turno successivo le reinstalla dal
   lockfile. Tutto ciò che non è dichiarato resta, comprese le cache (`DEVLOOP_PREPARE_CACHE`).
 
-Senza le chiavi il codice si comporta come prima: nessun sudoers, unità, utente o parametro nuovo.
+Senza le chiavi il codice si comporta come prima: nessun sudoers, unità, utente o parametro nuovo;
+un gruppo e una directory nuovi solo per il registro condiviso fra più progetti (`registry_dir`).
 Il codice fissato di prima rifiuta le due chiavi: si scrivono **dopo** il pin e si tolgono prima
 del pin di una copia di prima. devloop mergia la PR di #1255 come le altre, ma non fa il pin
 automatico di quel commit né dei successivi finché l'operatore non fa il pin a mano ([Ogni cambio
@@ -6889,7 +6893,23 @@ procedura](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666)); `<progetto>` è `P
 
    `reserve_mib` è lo spazio di un'installazione del progetto (la dimensione di un
    `node_modules/` appena installato, arrotondata per eccesso), `min_free_mib` quello che deve
-   restare libero all'host per tutto il resto;
+   restare libero all'host per tutto il resto.
+
+   **Più progetti con la protezione e i worktree sullo stesso filesystem** (`df` sui loro
+   `<STATE_DIR>/worktrees` dà lo stesso filesystem): senza un registro condiviso ciascuno conta
+   solo le proprie prenotazioni. Una volta sola per l'host, prima del passo 3 del primo di quei
+   progetti, un gruppo con i soli utenti di sistema dei loro dispatcher (`DEVLOOP_USER`, mai gli
+   utenti degli agent) e la directory del registro, di root, scrivibile solo dal gruppo, con il
+   bit sticky perché nessuno tolga i file degli altri:
+
+   ```bash
+   groupadd --system devloop-disk
+   usermod -aG devloop-disk <DEVLOOP_USER>   # per ciascuno di quei progetti
+   install -d -o root -g devloop-disk -m 3770 /var/lib/devloop-disk
+   ```
+
+   e in ciascun overlay la stessa directory, nella tabella `[disk]` qui sopra:
+   `registry_dir = "/var/lib/devloop-disk"`. Il gruppo vale dal riavvio del servizio, al passo 5;
 
 4. **la verifica della configurazione**: `devloop --project <progetto> status`, che legge
    l'overlay e il file del progetto, esce con codice 0; con una chiave sbagliata dice quale;
@@ -6905,8 +6925,10 @@ space`; il turno successivo di quell'issue ha di nuovo la riga `prepare issue-<n
 
 **Rollback**: prima le chiavi, tolte o rimesse dalle copie di sicurezza (una copia di prima non
 conosce `[disk]` né `[prepare] regenerable` e devloop non partirebbe), poi il pin della versione di
-prima. Un `disk-reservations.json` rimasto nello `state_dir` non lo legge la copia di prima, e non
-ha effetto.
+prima. Un `disk-reservations-<owner>.json` rimasto nello `state_dir` o nel registro non lo legge
+la copia di prima, e non ha effetto; il gruppo e la directory del registro, se creati, si tolgono
+quando nessun overlay ha più `registry_dir` (`rm -r /var/lib/devloop-disk`, `groupdel
+devloop-disk`).
 
 ## Configurazione di ssdlc nel suo file di progetto
 

@@ -12,6 +12,7 @@ attempt. Off by default: nothing changes.
 """
 
 import dataclasses
+import json
 import os
 import subprocess
 import tempfile
@@ -24,11 +25,11 @@ from unittest import mock
 from devloop import config
 from devloop.agents import TurnCancelled
 from devloop.config import DiskPolicy
-from devloop.diskspace import MIB, Reservations, used_bytes
+from devloop.diskspace import MIB, Reservations, StateError, used_bytes
 from devloop.dispatcher import Dispatcher, Workers
 from devloop.localtests import Prepare
 from devloop.planning import Action
-from devloop.workspace import Workspace
+from devloop.workspace import Workspace, WorkspaceError
 
 from helpers import devloop_project
 from helpers.devloop_fakes import FakeGH
@@ -70,7 +71,13 @@ class ConfigTests(unittest.TestCase):
         cfg = config.parse_config(self.data(disk={'guard': True, 'min_free_mib': 2048,
                                                   'reserve_mib': 1536}))
         self.assertEqual(cfg.disk, DiskPolicy(True, 2048, 1536))
-        for bad, message in (({'guard': True}, 'disk.min_free_mib: needed'),
+        self.assertEqual(config.parse_config(self.data(disk={
+            'guard': True, 'min_free_mib': 1, 'reserve_mib': 1,
+            'registry_dir': '/var/lib/devloop-disk'})).disk.registry_dir, '/var/lib/devloop-disk')
+        for bad, message in (({'registry_dir': 'relative'}, 'disk.registry_dir: expected'),
+                             ({'registry_dir': '/a/../b'}, 'disk.registry_dir: expected'),
+                             ({'registry_dir': 1}, 'disk.registry_dir: expected'),
+                             ({'guard': True}, 'disk.min_free_mib: needed'),
                              ({'guard': True, 'min_free_mib': 1}, 'disk.reserve_mib: needed'),
                              ({'guard': 'yes'}, 'disk.guard: expected true or false'),
                              ({'min_free_mib': 0}, 'at least 1'),
@@ -108,11 +115,15 @@ class ReservationTests(unittest.TestCase):
         self.state = Path(tmp.name)
         self.free = 10 * MIB
 
-    def store(self, state=True, alive=lambda pid: True):
+    def store(self, state=True, alive=lambda pid: True, registry=None):
         # Two filesystems: the paths under /a and the others.
-        return Reservations(self.state if state else None, free=lambda path: self.free,
+        return Reservations(self.state if state is True else (state or None), registry=registry,
+                            free=lambda path: self.free,
                             device=lambda path: 1 if str(path).startswith('/a') else 2,
                             alive=alive)
+
+    def files(self, directory=None):
+        return sorted((directory or self.state).glob('disk-reservations-*.json'))
 
     def test_a_reservation_counts_those_of_the_other_preparations(self):
         for state in (True, False):
@@ -136,7 +147,75 @@ class ReservationTests(unittest.TestCase):
                 store.release(other)
                 store.release(other)  # twice: nothing
                 self.assertEqual(store.held(), {})
-        self.assertFalse((self.state / 'disk-reservations.json').exists())
+        self.assertEqual(self.files(), [])
+
+    def test_a_state_that_cannot_be_read_never_counts_as_no_reservation(self):
+        # The case of the review: 10 MiB free, 6 MiB reserved, 3 MiB to keep free. A second
+        # reservation is refused; with the state unreadable or not valid it must not be granted
+        # as if nothing were reserved, nor the first one lost.
+        first, _ = self.store().reserve('/a/issue-1', 6 * MIB, 3 * MIB)
+        self.assertIsNotNone(first)
+        self.assertIsNone(self.store().reserve('/a/issue-2', 6 * MIB, 3 * MIB)[0])
+        path, = self.files()
+        good = path.read_text(encoding='utf-8')
+        with mock.patch('devloop.diskspace._read_state', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                self.store().reserve('/a/issue-2', 6 * MIB, 3 * MIB)
+        self.assertEqual(path.read_text(encoding='utf-8'), good)
+
+        def state(**changes):
+            entry = dict({'device': 1, 'bytes': 6 * MIB, 'pid': os.getpid(), 'at': 0},
+                         **changes)
+            return json.dumps({'version': 1, 'reservations': {'k': entry}})
+        for name, text in (('truncated', good[:len(good) // 2]),
+                           ('not a table', '[]'),
+                           ('another version', '{"version": 2, "reservations": {}}'),
+                           ('reservations not a table', '{"version": 1, "reservations": []}'),
+                           ('bytes not a number', state(bytes='6')),
+                           ('a pid not valid', state(pid=0))):
+            with self.subTest(state=name):
+                path.write_text(text, encoding='utf-8')
+                with self.assertRaises(StateError):
+                    self.store().reserve('/a/issue-2', 6 * MIB, 3 * MIB)
+                with self.assertRaises(OSError):  # as _disk_room catches it
+                    self.store().release(first)
+                self.assertEqual(path.read_text(encoding='utf-8'), text)  # kept as it is
+        path.write_text(good, encoding='utf-8')
+        self.assertIn(first, self.store().held())
+        self.assertIsNone(self.store().reserve('/a/issue-2', 6 * MIB, 3 * MIB)[0])
+
+    def test_the_projects_that_share_the_registry_count_each_others_reservations(self):
+        # The case of the review: two projects, each with its state_dir, worktrees on the same
+        # filesystem with 10 MiB free, 3 MiB to keep free: of two reservations of 6 MiB only
+        # one passes when they share [disk] registry_dir.
+        registry = self.state / 'registry'
+        registry.mkdir()
+        one, two = self.state / 'one', self.state / 'two'
+        first, _ = self.store(one, registry=registry).reserve('/a/p1/issue-1', 6 * MIB, 3 * MIB)
+        self.assertIsNotNone(first)
+        key, short = self.store(two, registry=registry).reserve('/a/p2/issue-1', 6 * MIB,
+                                                               3 * MIB)
+        self.assertIsNone(key)
+        self.assertEqual(short.reserved, 6 * MIB)
+        # Each its own file, readable by the other's system user; none in the state_dirs.
+        self.assertEqual(len(self.files(registry)), 1)
+        self.assertEqual(self.files(registry)[0].stat().st_mode & 0o777, 0o644)
+        self.assertEqual((registry / 'disk-reservations.lock').stat().st_mode & 0o777, 0o644)
+        self.assertFalse(one.exists() or two.exists())
+        # Another filesystem does not count it; a process gone counts no longer, and its file
+        # is left to its owner.
+        other, _ = self.store(two, registry=registry).reserve('/b/p2/issue-1', 6 * MIB, 3 * MIB)
+        self.assertIsNotNone(other)
+        gone = self.store(two, registry=registry, alive=lambda pid: False)
+        self.assertIsNotNone(gone.reserve('/a/p2/issue-2', 6 * MIB, 3 * MIB)[0])
+        self.assertIn(first, self.store(one, registry=registry).held())
+        # Without a shared registry each project counts only its own: the default.
+        self.assertIsNotNone(self.store(one).reserve('/a/p1/issue-2', 6 * MIB, 3 * MIB)[0])
+        self.assertIsNotNone(self.store(two).reserve('/a/p2/issue-3', 6 * MIB, 3 * MIB)[0])
+        # A file of another project that is not valid stops the reservation, never ignored.
+        (registry / f'disk-reservations-{"0" * 16}.json').write_text('{', encoding='utf-8')
+        with self.assertRaises(StateError):
+            self.store(two, registry=registry).reserve('/a/p2/issue-4', MIB, MIB)
 
     def test_the_reservation_of_a_process_gone_counts_no_longer(self):
         gone = set()
@@ -500,6 +579,21 @@ class WaitTests(Fixture):
         self.assertIsNone(self.ws.prepared(self.paths[9]))
         self.assertEqual(self.reservations.held(), {})
 
+    def test_a_state_of_the_reservations_not_valid_stops_the_step_and_stays(self):
+        d = self.dispatcher(64 * MIB)
+        state = self.root / '.state'
+        d.disk_reservations = Reservations(state, free=lambda path: 64 * MIB,
+                                           device=lambda path: 1)
+        held, _ = d.disk_reservations.reserve(self.paths[6], MIB, 0)
+        path, = state.glob('disk-reservations-*.json')
+        path.write_text('{"version": 1, "reservations": {', encoding='utf-8')
+        with self.assertRaisesRegex(WorkspaceError, 'cannot be reserved'):
+            d._prepare(self.paths[9])
+        self.assertFalse((self.paths[9] / 'node_modules').exists())  # never run unguarded
+        self.assertIsNone(self.ws.prepared(self.paths[9]))
+        self.assertEqual(path.read_text(encoding='utf-8'), '{"version": 1, "reservations": {')
+        self.assertIsNotNone(held)
+
     def test_off_nothing_is_reserved_nor_recovered(self):
         d = self.dispatcher(0)
         d.cfg = dataclasses.replace(d.cfg, disk=DiskPolicy())
@@ -543,7 +637,7 @@ class StepOnTheHostTests(unittest.TestCase):
         section = section.split('\n## ', 1)[0]
         for part in ('### Comandi', 'pin origin/main', '[disk]', 'guard = true',
                      'min_free_mib', 'reserve_mib', 'regenerable = ["node_modules/"]',
-                     '**Rollback**', 'maintenance end'):
+                     '**Rollback**', 'maintenance end', 'registry_dir = '):
             self.assertIn(part, section)
         commands = section.split('### Comandi', 1)[1]
         self.assertLess(commands.index('pin origin/main'), commands.index('guard = true'))

@@ -793,7 +793,8 @@ def build(args):
                             choice_resume=ChoiceResume(state),
                             agent_defaults=agentdefault.Store(state),
                             test_cost=testcost.History(state),
-                            disk_reservations=diskspace.Reservations(state),
+                            disk_reservations=diskspace.Reservations(
+                                state, registry=cfg.disk.registry_dir or None),
                             housekeeping=Housekeeping(state, ws, gh, ledger=ledger,
                                                       log=tick_log),
                             notifier=notifier,

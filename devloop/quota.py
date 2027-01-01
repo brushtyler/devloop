@@ -287,17 +287,25 @@ class LockedState:
         self.path = Path(state_dir) / file
         self._lock_path = Path(state_dir) / lock
 
-    def _replace(self, payload):
+    def _replace(self, payload, mode=None):
+        """Write ``payload`` to the file atomically; with ``mode``, the file has that mode
+        before it replaces the old one (``diskspace.Reservations``, #1255)."""
         tmp = self.path.with_name(f'.{self.path.name}.{os.getpid()}.tmp')
         tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, self.path)
+
+    def _open_lock(self):
+        """The open file of the lock, whose ``flock`` the state is read and written under."""
+        return open(self._lock_path, 'w')
 
     @contextmanager
     def _locked(self):
         """The state read under the exclusive lock and written back atomically when
         changed."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._lock_path, 'w') as fh:
+        with self._open_lock() as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             data = self._read()
             before = json.dumps(data, sort_keys=True)

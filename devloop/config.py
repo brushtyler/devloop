@@ -413,10 +413,14 @@ class DiskPolicy:
     prepares a worktree (``diskspace``). ``guard`` (off by default): before every run of
     ``[prepare] cmd`` the dispatcher reserves ``reserve_mib`` MiB on the filesystem of the
     worktree, and only while ``min_free_mib`` MiB stay free besides the reservations of the other
-    preparations; both are needed when ``guard`` is on. Off, nothing changes."""
+    preparations; both are needed when ``guard`` is on. ``registry_dir``, an absolute directory
+    (default ``""``: ``state_dir``), the registry of the reservations shared by the projects of
+    the host whose worktrees share a filesystem, so that each counts the others' too
+    (``diskspace.Reservations``). Off, nothing changes."""
     guard: bool = False
     min_free_mib: int = 0
     reserve_mib: int = 0
+    registry_dir: str = ''
 
 
 @dataclass(frozen=True)
@@ -2444,7 +2448,8 @@ def parse_gc(table):
 
 def parse_disk(table):
     """``[disk]`` (#1255): ``guard``, a boolean (default false); ``min_free_mib`` and
-    ``reserve_mib``, whole numbers of MiB of at least 1, both needed with ``guard`` on."""
+    ``reserve_mib``, whole numbers of MiB of at least 1, both needed with ``guard`` on;
+    ``registry_dir``, an absolute path, the registry shared by the projects of the host."""
     if not isinstance(table, dict):
         raise ConfigError('disk: expected a table')
     unknown = set(table) - {f.name for f in dataclasses.fields(DiskPolicy)}
@@ -2463,6 +2468,12 @@ def parse_disk(table):
             values[key] = value
         elif values.get('guard'):
             raise ConfigError(f'disk.{key}: needed with disk.guard = true')
+    if 'registry_dir' in table:
+        value = table['registry_dir']
+        if (not isinstance(value, str) or not value.startswith('/') or '\0' in value
+                or '..' in value.split('/')):
+            raise ConfigError('disk.registry_dir: expected an absolute path without ".."')
+        values['registry_dir'] = value
     return DiskPolicy(**values)
 
 
@@ -3575,7 +3586,7 @@ OVERLAY_KEYS = {
     'ci': dict.fromkeys(('grace_minutes', 'required_timeout_minutes', 'final_workflow')),
     'gc': dict.fromkeys(('pins', 'keep_pins', 'worktrees', 'logs', 'log_days',
                          'interval_minutes')),
-    'disk': dict.fromkeys(('guard', 'min_free_mib', 'reserve_mib')),
+    'disk': dict.fromkeys(('guard', 'min_free_mib', 'reserve_mib', 'registry_dir')),
     'agent_user': dict.fromkeys(('name', 'check', 'cli_denied', 'turn_helper')),
     'docs': {'map': {'*': None}},
     'tests': {'selection': None, 'source_prefixes': None, 'dir_modules': {'*': None},

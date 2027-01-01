@@ -1383,9 +1383,11 @@ same filesystem (#1255). `[disk]`, a table of the [local overlay](guide.md#local
 | `guard` | `true` turns the guard on (default `false`: nothing changes) |
 | `min_free_mib` | The MiB that must stay free on the filesystem of the worktrees, besides the reservations; needed with `guard` |
 | `reserve_mib` | The MiB one run of `[prepare] cmd` reserves, the size of one installation; needed with `guard` |
+| `registry_dir` | An absolute directory, the registry of the reservations shared by the projects of the host whose worktrees are on the same filesystem (default `""`: the `state_dir`, the reservations of this project only) |
 
 A `guard` that is not a boolean, a value that is not a whole number of at least 1, a missing value
-with `guard = true`, or an unknown key stops devloop at startup. The real values are the operator's,
+with `guard = true`, a `registry_dir` that is not an absolute path or holds `..`, or an unknown key
+stops devloop at startup. The real values are the operator's,
 with the step on the host of
 [ops/host/migrate.md](../../ops/host/migrate.md#lo-spazio-su-disco-delle-preparazioni-1255).
 
@@ -1393,12 +1395,19 @@ with the step on the host of
 filesystem of its worktree. The reservation is granted only while the free space less the
 reservations of the other preparations running there, those of the parallel actions, leaves
 `reserve_mib` and `min_free_mib`; the check and the record are one step under the exclusive
-`flock` of `state_dir/disk-reservations.lock`, in `state_dir/disk-reservations.json`, so that two
-actions never count the same free space. It is released when the step ends, passed, failed or
-timed out; the reservation of a process that is gone counts no longer. The reservations are those
-of one dispatcher: another project on the same filesystem counts only through the space it uses.
-A state of the reservations that cannot be read or written fails the step as any other failure
-of the dispatcher: the step never runs unguarded.
+`flock` of `disk-reservations.lock` in the directory of the registry, so that two actions never
+count the same free space. Each dispatcher records its own reservations there, in
+`disk-reservations-<owner>.json` (`owner` named after its `state_dir`), a file only it writes and
+the others read (mode `0644`), and counts those of every other file of the registry on the same
+filesystem. The registry is the `state_dir`, so the reservations of one project, unless
+`registry_dir` names a directory shared by the projects whose worktrees share the filesystem:
+with the same `registry_dir` in their overlays, no two of them count the same free space either.
+Without it another project on the same filesystem counts only through the space it uses. It is
+released when the step ends, passed, failed or timed out; the reservation of a process that is
+gone counts no longer. A file of the registry that is there and cannot be read, or is not a valid
+state (its JSON, its version, each reservation), is never read as no reservation: the step fails
+as on any other failure of the dispatcher, without running unguarded, and the file stays as it
+is.
 
 **The recovery.** When the reservation is refused and `[prepare] regenerable` names directories,
 the dispatcher looks for room in the worktrees `issue-<n>` of the other issues, and logs its plan
