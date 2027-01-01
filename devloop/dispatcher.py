@@ -4851,7 +4851,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         kind ``prepare`` of ``attempt``, in the register of the fix ``where`` names, if any. A
         failure or a timeout raises ``PrepareFailed``, with the end of its
         output: a critical escalation to the operator (``prepare_failed``). With ``[disk]
-        guard`` the command waits for its disk space first (``_disk_room``, #1255)."""
+        guard`` the command waits for its disk space first (``_disk_room``, #1255): that wait,
+        ``disk_wait_ms``, joins its measures apart from its duration (#1257), and the record
+        keeps the kinds of the thresholds the run exceeded (``cost_warnings``), so that a wait
+        for capacity, a slow run and a failure stay apart in the record and in the history.
+        The step takes no share of the CPU (``_take_capacity``): a contention for the CPU shows
+        in its ``load_before`` and ``load_max`` and in the thresholds of ``[test_cost]``."""
         prepare = self.cfg.prepare
         if not prepare.command:
             return
@@ -4866,14 +4871,16 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         before = self.ws.tree(path) if record else None
         # With [disk] guard (#1255) the step runs only with its disk space reserved; its time
         # starts after the wait.
-        with self._disk_room(path):
+        with self._disk_room(path) as waited:
             started = time.monotonic()
             passed, tail = self.ws.run_prepare(path, prepare.command,
                                                self.cfg.test_timeout_seconds,
                                                self.ws.prepare_cache(self.cfg.repo))
             duration = int((time.monotonic() - started) * 1000)
         measures = self._measures(path)
-        self._test_cost(where, PREPARE, prepare.command, passed, duration, measures)
+        if isinstance(measures, dict):
+            measures = dict(measures, disk_wait_ms=int(waited * 1000))
+        warned = self._test_cost(where, PREPARE, prepare.command, passed, duration, measures)
         if record:
             after = self.ws.tree(path)
             changed = self.ws.tree_changes(path, before, after) if before != after else []
@@ -4886,7 +4893,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                      command=prepare.command, passed=passed,
                                      duration_ms=duration, tree_before=before, tree_after=after,
                                      register=fix_register(where), changed_by_tests=changed,
-                                     measures=measures)
+                                     measures=measures, cost_warnings=sorted(warned))
         if not passed:
             self.log(f'  prepare {name}: failed')
             raise PrepareFailed(f'the step that prepares the worktree {name} ([prepare] cmd) '
@@ -4906,10 +4913,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         no attempt spent, no issue nor PR closed. The cancellation of the turns of this thread
         (``_cancel_event``) ends the wait with ``TurnCancelled``. A state of the reservations
         that cannot be read or written is a ``WorkspaceError``: the step does not run without
-        its guard. Off, the block is empty."""
+        its guard. Off, the block is empty. It yields the seconds of the wait, 0 without one
+        (#1257)."""
         policy = self.cfg.disk
         if not policy.guard:
-            yield
+            yield 0
             return
         need, floor = policy.reserve_mib * DISK_MIB, policy.min_free_mib * DISK_MIB
         name = Path(path).name
@@ -4935,11 +4943,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                         'while it waited for disk space: no pass, no fail')
             else:
                 time.sleep(self.disk_retry_seconds)
+        waited = time.monotonic() - started
         if waits:
-            self.log(f'  prepare {name} starts after {int(time.monotonic() - started)} s of '
-                     'wait for disk space')
+            self.log(f'  prepare {name} starts after {int(waited)} s of wait for disk space')
         try:
-            yield
+            yield waited
         finally:
             try:
                 self.disk_reservations.release(key)
