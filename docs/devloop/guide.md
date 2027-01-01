@@ -2461,10 +2461,12 @@ the commit kept and goes to the operator as `untrusted`; an authorization of the
 that no longer holds drops it and stops the issue as at its start. A request changed during the
 wait drops the commit kept, as it refuses a retry, and the issue goes to the operator as an
 interrupted implementation (`interrupted`); in these cases the record of the turn, no longer
-kept, is then marked incomplete. Any other error of the publication resumed escalates as one of
-the implementation, with its step and key and the commit kept (`push_failed` for the push,
-`failure` otherwise): `/devloop retry` pushes that commit again, without a new turn. A fix or a
-sync stopped by a limit is kept and escalated as before.
+kept, is then marked incomplete. Any other error of the publication resumed, or of the reads of
+its checks of trust (an HTTP 502 reading the issue, for one), escalates as one of the
+implementation, with its step and key and the commit kept (`push_failed` for the push,
+`failure` otherwise): `/devloop retry` pushes that commit again, without a new turn; a limit
+again on those reads waits again, without an escalation. A fix or a sync stopped by a limit is
+kept and escalated as before.
 
 **Routing.** With `[merge].mode = "auto"` a non-critical escalation adds
 `agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`.

@@ -639,6 +639,23 @@ class PublicationCase(RolloutCase):
         self.assertEqual(self.gh.label_log[(100, CFG.labels.review)], [self.gh.labeler])
         self.assertNotIn(WORKING, self.gh.labels[TURN])
 
+    def history_fails(self, error):
+        """From 300 seconds, during the wait, the next read of the history of an issue raises
+        ``error``, once; the others answer. Returns the issues whose read raised it."""
+        failed = []
+
+        def arm():
+            history = self.gh.issue_history
+
+            def read(number):
+                if not failed:
+                    failed.append(number)
+                    raise error
+                return history(number)
+            self.gh.issue_history = read
+        self.clock.at(300, arm)
+        return failed
+
 
 class PublicationTests(PublicationCase):
     def test_after_the_wait_no_new_turn_and_nothing_twice(self):
@@ -728,6 +745,45 @@ class PublicationTests(PublicationCase):
         [record] = self.thread('turn')
         self.assertEqual(record['state'], 'closed')
         self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
+
+    def test_a_read_failed_before_the_resumed_push_is_a_retry_of_the_implementation(self):
+        """A GitHub error of the checks of trust that precede the resumed publication (an HTTP
+        502 reading the issue): the escalation is that of the implementation (``failure``, with
+        its step and key), the commit kept, and the retry publishes it, without a new turn."""
+        failed = self.history_fails(github.GitHubError('gh api issue history: HTTP 502'))
+        d = self.publishing()
+        self.assertEqual(failed, [TURN])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), ['failure'])
+        notice = read_marker(self.gh.thread[TURN][-1]['body'], 'notice')
+        pending = PendingPushes(self.a.state_dir).get(TURN)
+        self.assertNotIn('limited', pending.data)
+        self.assertEqual((notice['step'], notice['key']), ('implement', pending.key))
+        self.assertTrue(d._retryable(notice, False))
+        self.assertIsNotNone(d._arm_pending_push(TURN, notice['step'], notice['key']))
+        self.gh.labels[TURN] = set()
+        d._do_implement(TURN)
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual([created['head'] for created in self.gh.created],
+                         [f'agent/issue-{TURN}'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'closed')
+        self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
+
+    def test_a_limit_again_before_the_resumed_push_waits_again(self):
+        """The limit of the GitHub API again on the checks of trust that precede the resumed
+        publication: no escalation, the commit still kept for the resumption, and the tick
+        after publishes it once."""
+        refused = self.history_fails(
+            GitHubRateLimited('gh api issue history: refused', SECONDARY, 60))
+        d = self.publishing()
+        self.assertEqual(refused, [TURN])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), [])
+        self.assertTrue(PendingPushes(self.a.state_dir).get(TURN).data.get('limited'))
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        self.assert_published_once()
 
 
 class ExpectedPublicationTests(PublicationCase):

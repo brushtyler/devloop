@@ -694,20 +694,28 @@ class ActionsMixin:
             if isinstance(exc, PublicationConflict):
                 self.pending_pushes.drop(pending.number)
                 raise
-            if not pending.pr:
-                exc.key = pending.key
-                if rate_limited(exc) is not None:
-                    pending.data['limited'] = True
-                else:
-                    pending.data.pop('limited', None)
-                # Not written in state_dir, a restart would lose it: escalated as before.
-                exc.resumes = self.pending_pushes.put(pending) and 'limited' in pending.data
-            exc.kept_push = pending.commit
+            self._keep_failed(pending, exc)
             raise
         except Exception:
             self.pending_pushes.drop(pending.number)
             raise
         self.pending_pushes.drop(pending.number)
+
+    def _keep_failed(self, pending, exc):
+        """Keep ``pending`` after ``exc``, a transient error of the push or a GitHub error of
+        its publication (``_publication``) or of the checks before it resumes
+        (``_resume_limited``, #1262): the commit kept (``exc.kept_push``) and, for an
+        implementation, its key (``exc.key``), ``data['limited']`` after a limit of the GitHub
+        API and whether it resumes after the wait (``exc.resumes``)."""
+        if not pending.pr:
+            exc.key = pending.key
+            if rate_limited(exc) is not None:
+                pending.data['limited'] = True
+            else:
+                pending.data.pop('limited', None)
+            # Not written in state_dir, a restart would lose it: escalated as before.
+            exc.resumes = self.pending_pushes.put(pending) and 'limited' in pending.data
+        exc.kept_push = pending.commit
 
     def _push_step(self, pending, auth=None, before=None, resumed=False):
         """Push the commit of ``pending`` (``PendingPush``, #645), then publish what its step
@@ -991,24 +999,32 @@ class ActionsMixin:
         (``_issue_context``), drops it and raises ``UntrustedChange``. A request changed since
         the turn (``changed_input``, as for a retry) drops it, and False leaves the issue to the
         escalation of an interrupted implementation, as for any other issue in
-        ``agent:working`` without a PR. An error of the publication resumed carries the step of
-        the implementation (``exc.key``), so that its escalation is that of ``implement``, for a
-        retry (``_escalate_failure``)."""
+        ``agent:working`` without a PR. An error of the publication resumed, or a GitHub error
+        of the reads of those checks, keeps the commit and carries the step of the
+        implementation (``exc.key``, ``_keep_failed``), so that its escalation is that of
+        ``implement``, for a retry (``_escalate_failure``); a limit of the GitHub API again
+        waits again, without an escalation (``exc.resumes``)."""
         pending = self.pending_pushes.get(number)
         if pending is None or pending.pr or not pending.data.get('limited'):
             return False
-        unauthorized = self._unauthorized_ready(number)
-        if unauthorized:
-            self.pending_pushes.drop(number)
-            self._stop_unauthorized(number, unauthorized)
-            return True
         try:
-            issue, _ = self._issue_context(number)
+            unauthorized = self._unauthorized_ready(number)
+            if not unauthorized:
+                issue, _ = self._issue_context(number)
         except UntrustedChange:
             self.log(f'  the publication of {pending.commit[:12]} kept after a limit of the '
                      'GitHub API is dropped: the issue is no longer trusted')
             self.pending_pushes.drop(number)
             raise
+        except GitHubError as exc:
+            # A read of the checks of trust failed: nothing refused, the commit stays kept, as
+            # for an error of the publication (#1262), for the wait or a retry of the step.
+            self._keep_failed(pending, exc)
+            raise
+        if unauthorized:
+            self.pending_pushes.drop(number)
+            self._stop_unauthorized(number, unauthorized)
+            return True
         # The input as a retry reads it (``_current_key``), the base left out (``UNBOUND``), so
         # that it is not fetched.
         current = dict(pending.key, request=issue['request'])
