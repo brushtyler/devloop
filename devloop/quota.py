@@ -290,12 +290,12 @@ def open_shared_lock(path, mode=0o644):
     try:
         return os.open(path, flags)
     except FileNotFoundError:
-        pass
-    try:
-        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode)
-    except FileExistsError:
-        # Another dispatcher created it in between: it is theirs, opened as it is.
-        return os.open(path, flags)
+        # Missing: created here, exclusively, so that one made in between is never taken over.
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode)
+        except FileExistsError:
+            # Another dispatcher created it in between: it is theirs, opened as it is.
+            return os.open(path, flags)
     try:
         os.fchmod(fd, mode)
     except OSError:
