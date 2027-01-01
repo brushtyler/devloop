@@ -537,7 +537,10 @@ that are not available, a gap to correct in the text), follow these steps, in th
    (`agent:needs-supervisor`), remove that label too: a check of the new text answers the
    escalation, while a `/devloop accept-defaults` or a `/devloop decide` written for the old
    text is refused once the text changed after the check, and the issue stays where it was. An
-   `agent:needs-operator` stays the operator's: do not remove it.
+   `agent:needs-operator` stays the operator's: do not remove it. The removal stops a start
+   up to the takeover, not after it ([guide](../guide.md#removing-agentready-before-the-start),
+   #1249): when the issue took `agent:working` meanwhile, its turn is under way, and a change
+   of the text now escalates `untrusted`. Do not change the text then: wait for the turn to end.
 2. **Change the text**: the title or the body, only what the correction needs.
 3. **Verify the effective text**, read again from GitHub after the change (`gh issue view
    <ISSUE> --json title,body` with `--perm issues=read`, GitHub): it must be the change you

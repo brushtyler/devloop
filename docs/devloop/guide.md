@@ -692,6 +692,46 @@ An issue with [dependencies](#dependencies-between-issues) (#277) shows them bef
 ready issues it blocks) and `, dependency cycle #<n>, #<m>`, for example
 `ready 2. #124 priority=normal agent:ready=… labelled by brushtyler, blocked by #122: …`.
 
+### Removing `agent:ready` before the start
+
+Removing `agent:ready` from a queued issue stops its start up to the moment of the takeover
+(#1249). The tick plans the start on the labels it read, and the takeover reads the issue again
+from GitHub just before it adds `agent:working` and records the snapshot of the request. The
+issue does not start when:
+
+- `agent:ready` is gone (`issue #<n>: agent:ready was removed after the tick read it; it does
+  not start`). The removal is read before the trust of the text: a change of the title or of the
+  body made after it, even by an identity outside `trusted_users` such as the supervisor, adds
+  no `agent:needs-operator`;
+- with a supervisor's identity, the latest `labeled` event of `agent:ready` is no longer the one
+  the checks of the start read (`…: agent:ready was added again, by <login>, after the checks of
+  the start; …`), for example the operator's label replaced by the supervisor's: the reason and
+  the readiness gate of the supervisor, and the count of its authorizations, hold for the label
+  they read, and the next tick runs them all on the new one. The same comparison comes before
+  the count too, on the read the count already makes: a label replaced before it counts no
+  authorization and, at the daily cap, adds no comment and removes no label;
+- with the [readiness check](#readiness-check-before-implementation), the title or the body no
+  longer has the hash of the check that passed (`…: the title or the body changed after the
+  readiness check; …`).
+
+No turn runs and no label changes, and the queue goes on with the next issue, or with a later
+tick. The read again is the one the takeover already makes, so it costs no call more, and it
+applies the admission rules of the queue unchanged: who may add the label, the
+[authorization of the supervisor](#authorization-by-the-supervisor) and its count, the readiness
+check. While `agent:ready` is still the label the checks read, a change of the text by someone
+outside `trusted_users` escalates `untrusted` as before; so does, without a supervisor's
+identity, a latest `agent:ready` added by someone whose label does not admit the issue.
+
+The read narrows the window between the decision and `agent:working`, it does not close it: the
+read and the write are two calls to the API of GitHub, not one atomic step, and a removal between
+them still lets the issue start. Once `agent:working` is on, removing `agent:ready` no longer
+stops the turn under way: it counts only for the turns after it. Before changing the text of a
+queued issue, remove the label and check that the issue did not take `agent:working` meanwhile
+([the steps of the supervisor](roles/supervisor.md#changing-the-text-of-a-queued-issue-1242)).
+An implementation that starts again after waiting for its base branch or its prerequisites
+already holds `agent:working`, and so does not read `agent:ready` again; a retry, an extension of
+the budget or a conclave restart it after its escalation, without the label.
+
 ### Dependencies between issues
 
 devloop reads GitHub's native issue dependencies ("blocked by" / "blocking", #277) and applies

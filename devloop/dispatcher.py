@@ -259,7 +259,8 @@ from .context import (_cli_state_refused, _content_refused, _describe_bases, _fa
                       _render_issue_comments, both_labels_warning, delegated_decisions,
                       format_delegated_decisions, issue_decisions,
                       label_transition, refused_approvals, transition_labels)
-from .dispatch_actions import ActionsMixin, Models, PendingPushes, ready_approval, rerun_of
+from .dispatch_actions import (ActionsMixin, Models, PendingPushes, Withdrawn, ready_approval,
+                               rerun_of)
 from .dispatch_advisory import AdvisoryFailures, AdvisoryMixin, AdvisoryResults
 from .dispatch_base import (BaseInstructions, BaseMixin, InstructionsChanged, MainAlerts,
                             _of_check)
@@ -2131,15 +2132,17 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             admitters.discard(supervisor)
         return admitters
 
-    def _unauthorized_ready(self, number):
+    def _unauthorized_ready(self, number, history=None):
         """Why the latest ``agent:ready`` of issue ``number``, read now, does not admit it for
         lack of an authorization (``_needs_authorization``: the supervisor's reason on its own
         issue, #943), or ''. The latest ``labeled`` event decides even when devloop removed the
         label since, at the takeover: an implementation that waited for the base branch (#459)
-        starts again only while one holds too."""
+        starts again only while one holds too. ``history``: the issue's history already read
+        for it, if any (#1249)."""
         if not self._supervisor_login():
             return ''
-        history = self.gh.issue_history(number)
+        if history is None:
+            history = self.gh.issue_history(number)
         approved = ready_approval(history['labeled'], self.cfg.labels.ready,
                                   self._admitters(history['author']))
         if approved is None or not self._needs_authorization(approved[0], history['author']):
@@ -2162,10 +2165,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         self.gh.edit_labels(number, remove=[lb.working])
         self.log(f'  issue #{number}: {why}; it does not start again: {lb.working} removed')
 
-    def _supervisor_authorization(self, number):
+    def _supervisor_authorization(self, number, checked=None):
         """Count, at the start of issue ``number``, the authorization of the supervisor that
         admits it (#943, ADR 0013, point 1): its ``agent:ready``, the latest, on an issue it
-        opened (``_supervisor_authorizes``). Returns True when
+        opened (``_supervisor_authorizes``). ``checked``: for a queued start (#1249), the
+        history its checks read first; when the latest ``agent:ready`` read here is no longer
+        its own (``_replaced``), ``Withdrawn``, before any count, comment or label. Returns True
+        when
         the issue may start: no such authorization is involved, or the journal recorded it
         within the daily cap (``DelegationPolicy.authorizations_cap``, the rule of the caps of
         ADR 0013), once per issue and text, so a start again does not count twice.
@@ -2183,6 +2189,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         history = self.gh.issue_history(number)
         if not self._supervisor_authorizes(history['author']):
             return True
+        replaced = self._replaced(checked, history)
+        if replaced:
+            raise Withdrawn(replaced)
         approved = ready_approval(history['labeled'], lb.ready,
                                   self._admitters(history['author']))
         if approved is None or approved[0] != supervisor:
@@ -3815,9 +3824,11 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # Recorded for `devloop status` while it runs, removed afterwards even on error.
         running = (self.activity.action(action.kind, action.number) if self.activity
                    else nullcontext())
+        # A start the plan made from the reads of the tick reads its admission again (#1249).
+        extra = {'queued': True} if action.kind == 'implement' else {}
         with running:
             try:
-                handler(prs.get(action.number) or action.number)
+                handler(prs.get(action.number) or action.number, **extra)
             except (AgentError, GitHubError, WorkspaceError, UntrustedChange,
                     TurnNotClosed, ConditionalUnsaved) as exc:
                 self.log(f'  failed: {exc}')
@@ -4010,11 +4021,20 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         except GitHubError as gh_exc:
             self.log(f'  could not escalate: {gh_exc}')
 
-    def _issue_context(self, number):
+    def _issue_context(self, number, withdrawn=None):
         """The issue as model input. Title and body come from the same read as their edit
         history, and are refused if someone outside ``trusted_users`` changed them after the
-        ready label."""
+        ready label. ``withdrawn``: for a start the tick planned (#1249), a function of the
+        history and of the issue read now that says why the issue no longer holds the
+        admission of its checks, or '' (``_withdrawn``): asked before the trust of the text,
+        and ``Withdrawn`` when it says so, so that a start withdrawn escalates nothing."""
         history = self.gh.issue_history(number)
+        read = None
+        if withdrawn is not None:
+            read = self.gh.issue(number)
+            why = withdrawn(history, read)
+            if why:
+                raise Withdrawn(why)
         reason = self._untrusted_change(history)
         if reason:
             raise UntrustedChange(f'issue #{number}: {reason}')
@@ -4029,7 +4049,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         # ``delegated``: the delegated decisions of the assistant (#1063) as ``(comment, text)``,
         # as the readiness check reads them, for the implementer, which runs at the takeover;
         # ``delegated_review``: those written before the takeover, for the reviewers.
-        issue = dict(self.gh.issue(number), title=history['title'], body=history['body'],
+        issue = dict(read if read is not None else self.gh.issue(number),
+                     title=history['title'], body=history['body'],
                      labeled=history['labeled'], admitters=self._admitters(history['author']),
                      accepted=accepted, request=self._request_hash(history, listed),
                      thread=listed, decisions=self._issue_decisions(listed, history, taken=True),

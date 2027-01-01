@@ -309,6 +309,7 @@ class StalledTickTests(unittest.TestCase):
         runner = agents.AgentRunner(self.state / 'logs', 60, stall=watch,
                                     on_turn=lambda agent, path: current.turn(agent.key, path))
         self.gh = FakeGH()
+        self.gh.labels[5] = {'agent:ready'}  # as the snapshot read it: the takeover reads it again
         d = Dispatcher(cfg, self.gh, SlowWS(self.root / 'worktrees'), runner,
                        log=self.logs.append, activity=current)
         d.snapshot = lambda: Snapshot([], [ready(5)], [])

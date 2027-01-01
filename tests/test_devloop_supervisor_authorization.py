@@ -33,7 +33,7 @@ from devloop.dispatch_preflight import GAP_TEXTS
 from devloop.dispatcher import Dispatcher
 from devloop.journal import AUTHORIZATION
 from devloop.ledger import Ledger
-from devloop.planning import plan
+from devloop.planning import plan, preflight_state
 from test_devloop import implemented
 from test_devloop_coordinator import header
 from test_devloop_preflight import checked, gap
@@ -227,6 +227,42 @@ class AdmissionTests(OwnCase):
                 self.assertTrue(d._supervisor_authorization(7))
                 self.assertEqual(self.counted(d), [])
 
+    def test_a_label_replaced_by_the_supervisor_during_the_start_stops_it(self):
+        # #1249: the operator's agent:ready admits the issue, and its checks pass on it; the
+        # supervisor's replaces it while the start runs, after those checks. Its start, read
+        # again at the takeover, does not start: the checks of the next tick read the new
+        # label, which without a reason, or with a check that touches the trust policy, does
+        # not admit the issue.
+        for trust, reason in (('none', False), ('covered', True)):
+            with self.subTest(trust=trust, reason=reason):
+                d = self.make()
+                if reason:
+                    self.reason()
+                self.gh.ready('brushtyler')
+                self.assertTrue(self.check(d, trust)['ready'])
+                actions = plan(d.snapshot(), self.cfg)
+                self.assertEqual([(a.kind, a.number) for a in actions], [('implement', 7)])
+                settle = d._settle_choice
+
+                def replaced(number, settle=settle):
+                    self.gh.ready()
+                    return settle(number)
+                d._settle_choice = replaced
+                turns = len(self.runner.calls)
+                self.runner.outputs.append(implemented())  # the turn, should it start
+                self.assertIsNone(d._run_action(actions[0], {}))
+                self.assertEqual(len(self.runner.calls), turns)
+                self.assertEqual(self.gh.created, [])
+                self.assertEqual(self.gh.labels[7], {READY})
+                self.assertEqual(self.counted(d), [])
+                self.assertIn(f'  issue #7: {READY} was added again, by {SUPERVISOR_LOGIN}, '
+                              'after the checks of the start; it does not start', self.logs)
+                # The checks of the next start read the label of the supervisor.
+                if reason:
+                    self.assertNotEqual(preflight_state(d._preflight_view(7, ()))[0], 'ready')
+                else:
+                    self.assertIn('no reason of the supervisor', d._unauthorized_ready(7))
+
     def test_a_trusted_users_issue_needs_no_reason_nor_cap(self):
         d = self.make()
         self.gh.author = 'brushtyler'
@@ -376,6 +412,44 @@ class CapTests(OwnCase):
         self.assertEqual(self.planned(d), [])
         self.assertEqual(self.ticked(d), [])
         self.assertEqual(len(self.refusals()), 1)
+
+    def test_a_label_replaced_after_the_readiness_check_counts_and_refuses_nothing(self):
+        # #1249: the label replaced right after the read of the readiness check, before the
+        # count of the authorizations. The count and the refusal at the cap refer to the label
+        # the checks admitted: a newer one withdraws the start first, with no count, no comment
+        # and no label changed, below the cap and at it. Both ways: the operator's label
+        # replaced by the supervisor's, and the supervisor's, with its reason, by the
+        # operator's.
+        for first, then in (('brushtyler', SUPERVISOR_LOGIN), (SUPERVISOR_LOGIN, 'brushtyler')):
+            for filled in (0, 10):
+                with self.subTest(first=first, filled=filled):
+                    d = self.make()
+                    self.fill(d, filled)
+                    self.reason()
+                    self.gh.ready(first)
+                    self.assertTrue(self.check(d)['ready'])
+                    actions = plan(d.snapshot(), self.cfg)
+                    self.assertEqual([(a.kind, a.number) for a in actions], [('implement', 7)])
+                    view = d._preflight_view
+
+                    def replaced(*args, view=view, then=then, **kwargs):
+                        read = view(*args, **kwargs)
+                        self.gh.ready(then)
+                        return read
+                    d._preflight_view = replaced
+                    turns = len(self.runner.calls)
+                    self.runner.outputs.append(implemented())  # the turn, should it start
+                    self.assertIsNone(d._run_action(actions[0], {}))
+                    self.assertEqual(len(self.runner.calls), turns)
+                    self.assertEqual(self.gh.created, [])
+                    self.assertEqual(self.gh.labels[7], {READY})
+                    self.assertEqual(self.refusals(), [])
+                    self.assertEqual(len(d.ledger.journal.authorizations()), filled)
+                    self.assertNotIn(7, self.counted(d))
+                    self.assertFalse(any('authorized by the supervisor' in m
+                                         or 'daily cap' in m for m in self.logs))
+                    self.assertIn(f'  issue #7: {READY} was added again, by {then}, after the '
+                                  'checks of the start; it does not start', self.logs)
 
     def test_the_tenth_of_the_day_starts(self):
         d = self.make()
