@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from devloop import agents, ledger, markdown
 from devloop.agents import AgentError
 from devloop.dispatcher import Dispatcher
-from devloop.github import GitHub, GitHubError, normalize_checks
+from devloop.github import GitHub, GitHubError, GitHubRateLimited, normalize_checks
 from devloop.ledger import Ledger
 from devloop.localtests import module_command
 from devloop.planning import Snapshot
@@ -730,6 +730,73 @@ class LedgerMarkerTests(unittest.TestCase):
             forged = dict(base, state=state, outcome='success')
             self.assertIsNone(markdown.read_marker(ledger.render(forged), 'ledger'))
         self.assertTrue(markdown.carries_record(ledger.render(dict(base, state='open'))))
+
+
+def refused(error):
+    """A write of GitHub that raises ``error``."""
+    def write(*args, **kwargs):
+        raise error
+    return write
+
+
+LIMITED = GitHubRateLimited('gh api: API rate limit exceeded (HTTP 403)', 'primary', 900)
+
+
+class KeptRecordsTests(unittest.TestCase):
+    """The records of a turn that ended, refused by a limit of the GitHub API while ``keeping``
+    runs for its issue (#1262): kept, then written as they were."""
+
+    def setUp(self):
+        self.gh = LedgerGH()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ledger = Ledger(self.gh, state_dir=self.tmp.name)
+        self.entry = self.turn()
+
+    def turn(self):
+        return self.ledger.open_turn(7, kind='implement', agent=IMPL, identity=None,
+                                     mode='write', model='m1', effort='high', fallback_for=None,
+                                     label='issue-7-implement-1')
+
+    def verification(self):
+        return self.ledger.verification(7, kind='implement', attempt=1, command='t',
+                                        passed=True, duration_ms=5, tree_before='t1',
+                                        tree_after='t1')
+
+    def test_the_close_and_the_verification_refused_by_a_limit_are_kept_then_written(self):
+        edit, comment = self.gh.edit_comment, self.gh.comment
+        self.gh.edit_comment, self.gh.comment = refused(LIMITED), refused(LIMITED)
+        with self.ledger.keeping(7) as kept:
+            write = self.ledger.close_turn(self.entry, 'success')
+            entry = self.verification()
+        self.assertEqual(kept[0], write)
+        self.assertEqual((write['comment'], write['record']['state'],
+                          write['record']['outcome']), (self.entry.comment_id, 'closed', 'success'))
+        self.assertEqual(self.ledger.pending(), [7], 'the issue is no longer traced')
+        self.assertIs(entry.kept, kept[1])
+        self.assertTrue(self.ledger.bind_commit(entry, SHA2, 't1'))
+        self.assertEqual(kept[1]['record']['commit'], SHA2)
+        self.gh.edit_comment, self.gh.comment = edit, comment
+        for write in kept:
+            self.ledger.write_kept(7, write)
+        [turn] = self.gh.records(7, 'turn')
+        [verification] = self.gh.records(7, 'verification')
+        self.assertEqual((turn['state'], turn['outcome']), ('closed', 'success'))
+        self.assertEqual((verification['outcome'], verification['commit']), ('pass', SHA2))
+
+    def test_any_other_error_and_a_write_outside_the_block_raise_as_before(self):
+        other = self.turn()
+        self.gh.edit_comment = refused(GitHubError('gh api -X PATCH: HTTP 502'))
+        with self.ledger.keeping(7) as kept, self.assertRaises(GitHubError):
+            self.ledger.close_turn(self.entry, 'success')
+        self.gh.edit_comment, self.gh.comment = refused(LIMITED), refused(LIMITED)
+        with self.assertRaises(GitHubRateLimited):
+            self.ledger.close_turn(other, 'success')
+        with self.assertRaises(GitHubRateLimited):
+            self.verification()
+        with self.ledger.keeping(8), self.assertRaises(GitHubRateLimited):
+            self.verification()
+        self.assertEqual(kept, [])
 
 
 class LedgerAdapterTests(unittest.TestCase):

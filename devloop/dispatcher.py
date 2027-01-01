@@ -3977,6 +3977,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         the turns it names still block the work the PR gets no other advisory action
         (``_advisory_held``).
 
+        Nor is the publication of an implementation that a limit of the GitHub API stopped, its
+        commit kept (``exc.resumes``, #1262): it resumes after the wait, without a new turn.
+
         The escalation of a ``TurnBlocked`` records the ids of the turns it names (``turns``).
         A turn the budget envelope does not cover (``BudgetRefused``, #365, a ``TurnBlocked``
         with no turns) escalates the same way, with class ``budget``, its ``category`` and, on
@@ -3988,6 +3991,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             return
         if action.kind == 'advisory' and not isinstance(exc, TurnBlocked):
             self.log('  advisory review: no escalation, the PR is already the operator\'s')
+            return
+        if getattr(exc, 'resumes', False):
+            # The publication of an implementation stopped by a limit of the GitHub API, kept
+            # (#1262): it resumes after the wait (``_resume_limited``), without a new turn.
+            self.log(f'  no escalation: the publication of {exc.kept_push[:12]} resumes after '
+                     'the wait of the limit of the GitHub API, without a new turn')
             return
         lb, t = self.cfg.labels, TEXTS.texts(self.cfg.language)
         reason = t('step_failed', step=action.kind, failure=_failure_text(exc),
@@ -4697,22 +4706,26 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         exposes (#215); for an agy turn stopped on a denied permission, the permission and the
         command agy reports (#479); and any quota reading reported by the CLI (ADR 0010,
         section 4.4, #1091), also persisted in ``self.quota_state``. A failed write leaves the
-        turn open, and the next tick marks it incomplete. If its outcome cannot be written in
-        the journal (#362), with ``block_uncertain_turns`` no other turn of its work starts
-        (``_check_turns``): the next one of this step, a retry or a fallback, is refused and the
-        step escalates."""
+        turn open, and the next tick marks it incomplete; an edit refused by a limit of the
+        GitHub API during an implementation is kept instead (``Ledger.keeping``, #1262), for
+        the publication of its commit. If its outcome cannot be written in the journal (#362),
+        with ``block_uncertain_turns`` no other turn of its work starts (``_check_turns``): the
+        next one of this step, a retry or a fallback, is refused and the step escalates."""
         quota = self._record_quota(candidate)
         if entry is None:
             return
         denied = error if isinstance(error, PermissionDenied) else None
         try:
-            self.ledger.close_turn(entry, outcome, getattr(self.runner, 'last_report', None),
-                                   error, getattr(self.runner, 'last_command', None),
-                                   denied.command if denied else None,
-                                   (denied.permission or 'non riportato') if denied else None,
-                                   quota=quota)
+            kept = self.ledger.close_turn(
+                entry, outcome, getattr(self.runner, 'last_report', None), error,
+                getattr(self.runner, 'last_command', None), denied.command if denied else None,
+                (denied.permission or 'non riportato') if denied else None, quota=quota)
         except GitHubError as exc:
             self.log(f'  turn record on #{entry.number} not closed: {exc}')
+            return
+        if kept is not None:
+            self.log(f'  turn record on #{entry.number} not closed, refused by a limit of the '
+                     'GitHub API: kept, for the publication of the outcomes of the turn')
 
     def _local_tests(self, path):
         """``(command, record)`` of the local tests after a writing turn in ``path`` (#169):
@@ -4741,7 +4754,7 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         if self.ledger is not None and where is not None and retried is None:
             reused = self._reuse_tests(where, path, attempt, ' && '.join(commands))
             if reused is not None:
-                return True, '', reused
+                return True, '', self._verification_kept(reused)
         self._prepare(path, where, attempt)
         category = (RETRY if retried is not None
                     else FULL if commands == [self.cfg.test_cmd] else SELECTION)
@@ -4767,7 +4780,15 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                          measures=measures, environment=self._test_print(),
                                          devloop=devloop_version(), cost_warnings=warned,
                                          failed_suites=suites)
-        return passed, tail, entry
+        return passed, tail, self._verification_kept(entry)
+
+    def _verification_kept(self, entry):
+        """``entry``, a verification, logged when a limit of the GitHub API refused its record
+        and the ledger kept it (``Ledger.keeping``, #1262)."""
+        if getattr(entry, 'kept', None) is not None:
+            self.log(f'  verification record on #{entry.number} refused by a limit of the GitHub '
+                     'API: kept, for the publication of the outcomes of the turn')
+        return entry
 
     def _failed_suites(self, path):
         """The failed Jest suites of the latest run in ``path`` (#1201,
@@ -5562,7 +5583,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         automatically, and with ``block_uncertain_turns`` it blocks the work until a trusted
         user reconciles it (``_reconcile_turns``). The number stays traced until its records
         on GitHub are checked. The legacy turns are linked to the issue of their work
-        (``_link_legacy``)."""
+        (``_link_legacy``).
+
+        A turn whose close a limit of the GitHub API refused, kept with the publication of its
+        commit (``_kept_closes``, #1262), is not marked: the publication closes it when it
+        resumes, and its number stays traced until then, so that a publication dropped without
+        writing it leaves it to a later tick."""
         if self.ledger is None:
             return
         lb = self.cfg.labels
@@ -5597,17 +5623,31 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         for number in dict.fromkeys(numbers):
             if number in busy:
                 continue
+            kept = self._kept_closes(number)
             try:
                 for comment_id, record in open_turns(self.gh.issue_comments(number),
                                                      self._signed):
+                    if comment_id in kept:
+                        self.log(f'turn on #{number} left open by a limit of the GitHub API: '
+                                 'its close is kept with the publication of its commit')
+                        continue
                     self.log(f'incomplete turn on #{number}: {record["kind"]} by '
                              f'{record["agent"]}, started {record["started_at"]}, never closed')
                     if not dry_run:
                         self.ledger.flag_incomplete(number, comment_id, record)
-                if number in traced and not dry_run:
+                if number in traced and not dry_run and not kept:
                     self.ledger.settle(number)
             except GitHubError as exc:
                 self.log(f'  turn records of #{number} not checked: {exc}')
+
+    def _kept_closes(self, number):
+        """The comments of the turn records of issue ``number`` whose close is kept with the
+        push of its commit (#1262, ``Ledger.keeping``), still to write."""
+        pending = self.pending_pushes.get(number)
+        if pending is None or pending.pr:
+            return set()
+        return {write.get('comment') for write in pending.data.get('records') or ()
+                if isinstance(write, dict) and write.get('comment') is not None}
 
     def _reconcile_turns(self, snap, dry_run):
         """Apply the ``/devloop reconcile`` commands of trusted users (#362) to the uncertain
@@ -6592,7 +6632,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         return '\n'.join(lines)
 
     def _do_stale(self, number):
+        """An issue in ``agent:working`` without an open devloop PR: an interrupted
+        implementation, to the operator; unless the publication of its turn, stopped by a limit
+        of the GitHub API, resumes (``_resume_limited``, #1262)."""
         lb = self.cfg.labels
+        if self._resume_limited(number):
+            return
         self._escalate(number, TEXTS.texts(self.cfg.language)('interrupted'),
                        remove=[lb.working], cls='interrupted')
 

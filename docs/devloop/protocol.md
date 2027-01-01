@@ -2048,7 +2048,13 @@ their format does not change. The journal is append-only, one JSON event per lin
 - `outcome`, one per turn: `returned` (the CLI returned), `failed` (it failed, or its model was
   unavailable), `not_dispatched` (its record on GitHub could not be written: the CLI never
   started) or `uncertain`. The outcome is recorded before the record on GitHub is closed; if that
-  edit fails, the journal keeps the issue or PR for the next tick.
+  edit fails, the journal keeps the issue or PR for the next tick. An edit that a limit of the
+  GitHub API refuses while an implementation runs, and the `verification` of its tests refused
+  the same way, are kept with its commit among the pushes kept (#1262): the next tick leaves
+  that record open, and keeps the issue in the trace, until the publication of the commit,
+  after the wait, writes both, once each, the verification bound to the commit as after a
+  write that succeeded ([guide](guide.md#transient-errors-of-the-push)). A publication dropped
+  without writing them leaves the record to a later tick, which marks it incomplete.
 - `uncertain`: a turn left without an outcome, because the dispatcher stopped while it ran or the
   outcome could not be written. The next tick, with no action running on that issue or PR, records
   it so and logs `uncertain turn <id> on #<n>` (only logs it with `--dry-run`). The issue or PR

@@ -22,6 +22,11 @@ on the PR (review, fix, sync, CI):
   same, with ``reused`` naming that run (#863);
 - ``event``: what happens without a CLI, such as a CI round or a sync without conflicts.
 
+The close of a turn and a verification of their own that a limit of the GitHub API refuses
+while an implementation runs (``Ledger.keeping``, #1262) are kept, not lost: the dispatcher
+keeps them with the commit of the turn and writes them when its publication resumes, after the
+wait.
+
 The turns of a review round and its ``ci_round`` event share one comment, the round's register
 (#325): a ``round`` record whose ``records`` hold each turn and the event in a section of its
 own, with the same content and the same persistence as a record of their own (a turn's section
@@ -48,12 +53,13 @@ import json
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from .agents import TELEMETRY_FIELDS
 from .budget import observed
 from .generated import capped
-from .github import GitHubError
+from .github import GitHubError, rate_limited
 from .grade import describe_record as describe_grade
 from .i18n import ENGLISH, Catalog
 from .journal import (FAILED, LEGACY, MAX_BYTES, NOT_DISPATCHED, RETURNED, JournalError,
@@ -153,6 +159,9 @@ class Entry:
     turn: str = field(default=None, repr=False)  # a turn's id in the journal (#362)
     # With the budget on (#365): the outcome of the turn in the journal records its ``usage``.
     measure: bool = field(default=False, repr=False)
+    # A record a limit of the GitHub API refused, kept (#1262, ``Ledger.keeping``): the write
+    # ``{comment, record}`` to make later, which an edit of the entry updates.
+    kept: dict = field(default=None, repr=False)
 
 
 @dataclass
@@ -212,6 +221,8 @@ class Ledger:
         # Reviewers in parallel write the same register (#325): one write at a time, each on
         # the register as GitHub has it right before.
         self._registers = threading.Lock()
+        # The issues whose records refused by a limit of the GitHub API are kept (#1262).
+        self._keeping = {}
 
     # Turns left open -------------------------------------------------------
     def pending(self):
@@ -233,6 +244,10 @@ class Ledger:
 
     def _edit(self, entry, **changes):
         record = dict(entry.record, **changes)
+        if entry.kept is not None:  # not written yet (#1262): the write kept is updated
+            entry.kept['record'] = record
+            entry.record = record
+            return
         if entry.section is not None:
             self._edit_section(entry, changes)
             entry.record = record
@@ -241,6 +256,41 @@ class Ledger:
             raise GitHubError(f'ledger record on #{entry.number}: comment id unknown, not edited')
         self.gh.edit_comment(entry.comment_id, self._render(record))
         entry.record = record
+
+    # Records kept after a limit of the GitHub API (#1262) -------------------
+    @contextmanager
+    def keeping(self, number):
+        """While the block runs, the close of a turn record of its own on issue ``number`` and a
+        verification of its own there, when a limit of the GitHub API refuses them
+        (``github.rate_limited``), are kept in the list it yields, in order, as writes
+        ``{comment, record}`` (``comment`` None for a record to post), instead of being lost:
+        the outcomes of a turn that ended, which the publication of its commit writes after the
+        wait (``write_kept``). Any other error, a section of a register and a write outside the
+        block raise as before. Every write is JSON."""
+        kept = []
+        self._keeping[number] = kept
+        try:
+            yield kept
+        finally:
+            self._keeping.pop(number, None)
+
+    def _keep(self, number, comment_id, record, exc):
+        """The write of ``record`` kept for ``number`` (``keeping``), or None when ``exc`` is no
+        limit of the GitHub API or nothing keeps the writes of ``number``."""
+        kept = self._keeping.get(number)
+        if kept is None or rate_limited(exc) is None:
+            return None
+        write = {'comment': comment_id, 'record': record}
+        kept.append(write)
+        return write
+
+    def write_kept(self, number, write):
+        """Make ``write``, kept on issue ``number`` (``keeping``): the edit of its comment, or
+        the record posted. Raises ``GitHubError`` as any write."""
+        if write['comment'] is None:
+            self.gh.comment(number, self._render(write['record']))
+        else:
+            self.gh.edit_comment(write['comment'], self._render(write['record']))
 
     # Round registers (#325) ------------------------------------------------
     def _register(self, number, round_no, comment_id=None):
@@ -472,7 +522,9 @@ class Ledger:
         The journal records the outcome first (``returned`` for ``success``, ``failed``
         otherwise); if it cannot, the record stays open and the turn becomes ``uncertain`` at
         the next tick. If the edit of the record fails, the journal keeps the issue or PR for
-        the next tick to check (``Ledger.pending``)."""
+        the next tick to check (``Ledger.pending``). An edit refused by a limit of the GitHub
+        API while ``keeping`` runs for the issue is kept (#1262): the write kept is returned,
+        None otherwise."""
         fields, models = report or (dict.fromkeys(TELEMETRY_FIELDS), None)
         duration = (int((self._monotonic() - entry.started) * 1000)
                     if entry.started is not None else None)
@@ -486,15 +538,21 @@ class Ledger:
         if entry.turn is not None:
             self.journal.outcome(entry.turn, JOURNAL_OUTCOME[outcome], error,
                                  usage=observed(fields) if entry.measure else None)
-        try:
-            self._edit(entry, state='closed', ended_at=self._now(), duration_ms=duration,
+        changes.update(state='closed', ended_at=self._now(), duration_ms=duration,
                        outcome=outcome, error=(str(error)[:300] if error else None),
                        telemetry={k: fields.get(k) for k in TELEMETRY_FIELDS},
-                       model_real=list(models) if models else None, **changes)
-        except GitHubError:
+                       model_real=list(models) if models else None)
+        try:
+            self._edit(entry, **changes)
+        except GitHubError as exc:
             if entry.turn is not None:
                 self.journal.unsettled(entry.number)
-            raise
+            kept = (self._keep(entry.number, entry.comment_id, dict(entry.record, **changes), exc)
+                    if entry.section is None and entry.comment_id is not None else None)
+            if kept is None:
+                raise
+            return kept
+        return None
 
     def verification(self, number, *, kind, attempt, command, passed, duration_ms, tree_before,
                      tree_after, register=None, retried=None, changed_by_tests=None,
@@ -546,9 +604,15 @@ class Ledger:
             if len(kept) < len(changed_by_tests):
                 record['changed_by_tests_omitted'] = len(changed_by_tests) - len(kept)
         record.update(suites_fields(failed_suites))
-        if register is None:
+        if register is not None:
+            return self._section(number, record, None, register)
+        try:
             return self._post(number, record)
-        return self._section(number, record, None, register)
+        except GitHubError as exc:
+            kept = self._keep(number, None, record, exc)
+            if kept is None:
+                raise
+            return Entry(number, None, record, kept=kept)
 
     def bind_commit(self, entry, commit, commit_tree):
         """Bind a passing verification to ``commit`` if its tree is the one tested, before and

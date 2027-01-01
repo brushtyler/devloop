@@ -4074,7 +4074,10 @@ token nor the paths of the host. A refusal for a limit is not a transient error:
 repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
 run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
 next round, without counting a failed round and without moving its state past the latest
-complete round ([guide](guide.md#continuous-loop)). The wait in `devloop watch` is always the one
+complete round ([guide](guide.md#continuous-loop)). An implementation whose turn ended when the
+limit stops its publication is not escalated: its commit, and the records of its turn refused
+by the limit, are kept, and the first tick after the wait publishes them, without a new turn
+(#1262, [guide](guide.md#transient-errors-of-the-push)). The wait in `devloop watch` is always the one
 of the `state_dir` of the project, the same as the loop's: `--state` moves only its cursor, the
 state of its rounds. A file that cannot be read holds nothing; one that cannot
 be written is logged, and the refusal fails as a call without the wait.

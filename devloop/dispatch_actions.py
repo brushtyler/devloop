@@ -41,7 +41,7 @@ from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format
 from .generated import generated_record, render_generated
 from .github import (FAILED_CONCLUSIONS, GitHubError, GitHubUncertain, LogUnreadable,
                      artifact_quota_hit, artifact_quota_refused, infrastructure_reason,
-                     job_id)
+                     job_id, rate_limited)
 from .grade import agent_record, conflict_text
 from .i18n import ENGLISH, ITALIAN, Catalog
 from .journal import JournalError, pick_ci_log_wait
@@ -77,7 +77,7 @@ from .review import (CI_DETAIL_BUDGET, FINDINGS_ONLY, ci_failure_detail, ci_fail
 from .reviewerchoice import MARKER_FIELD as REVIEWER_CHOICE_FIELD
 from .review import TEXTS as REVIEW_TEXTS
 from .supervision import (CI_INFRASTRUCTURE, ESCALATE, PREREQUISITE, RETRY, SYNC_FAILED,
-                          TOOL_FAILURE)
+                          TOOL_FAILURE, changed_input)
 from .turnunit import TurnNotClosed
 from .visual import ATTACH, IMAGE_INPUT
 from .visual import FIX as VISUAL_FIX
@@ -678,7 +678,12 @@ class ActionsMixin:
         key of an implementation (``exc.key``), so that the escalation records the step to
         retry, in its class: ``push_failed`` for the push, ``failure`` otherwise. Any other
         outcome drops it: published, stopped by a check, refused (a rule of the branch, a
-        ``PublicationConflict``); a stop of the process leaves it, as a restart finds it."""
+        ``PublicationConflict``); a stop of the process leaves it, as a restart finds it.
+
+        An implementation stopped by a limit of the GitHub API (``github.rate_limited``, #1262)
+        is kept with ``data['limited']``, and its error says it resumes (``exc.resumes``): no
+        escalation, and after the wait the check of an issue in ``agent:working`` without a PR
+        resumes it (``_resume_limited``), without a new turn."""
         pending.armed = False
         if not self.pending_pushes.put(pending):
             self.log(f'  the push of {pending.commit[:12]} kept is not written in state_dir: '
@@ -691,6 +696,12 @@ class ActionsMixin:
                 raise
             if not pending.pr:
                 exc.key = pending.key
+                if rate_limited(exc) is not None:
+                    pending.data['limited'] = True
+                else:
+                    pending.data.pop('limited', None)
+                # Not written in state_dir, a restart would lose it: escalated as before.
+                exc.resumes = self.pending_pushes.put(pending) and 'limited' in pending.data
             exc.kept_push = pending.commit
             raise
         except Exception:
@@ -704,6 +715,8 @@ class ActionsMixin:
         (``_publication``, #1160). ``before``: the checks before the push (a veto, protected
         paths), whose GitHub errors keep it too; when one returns true it stopped the step, and
         nothing is pushed. Its veto check (``_push_vetoed``) runs again before a second attempt.
+        The records of the turn a limit of the GitHub API refused are written first, after the
+        lease (``_write_kept``, #1262).
         ``resumed``: the push a retry repeats, for which an implementation first looks for the
         PR its branch may have got already (``_open_pr``). An implementation reads its branch on
         the remote (``_lease``) before its first check, or, resumed, after the PRs: the lease of
@@ -718,6 +731,7 @@ class ActionsMixin:
                 if auth is None:
                     auth = self._git_auth(pending.agent, IMPLEMENT)
                 lease = self._lease(pending, auth)
+            self._write_kept(pending)
             if before is not None and before():
                 return None
             found = self._open_pr(pending) if implementation and resumed else None
@@ -745,6 +759,21 @@ class ActionsMixin:
                 return None
             self._confirm_pushed(pending)
             return self._after_push(pending)
+
+    def _write_kept(self, pending):
+        """Write the records of the turn of ``pending`` that a limit of the GitHub API refused
+        after it ended (``data['records']``, ``Ledger.keeping``, #1262): the close of the turn
+        record and its verification, in order, before the checks and the push, so that the
+        outcomes of the turn are recorded whatever the publication does next. Each leaves
+        ``pending`` once written, so that a resumption writes none twice."""
+        records = pending.data.get('records')
+        while records and self.ledger is not None:
+            self.ledger.write_kept(pending.number, records[0])
+            records.pop(0)
+            if not self.pending_pushes.put(pending):
+                self.log(f'  a record of the turn of {pending.commit[:12]} is written, but still '
+                         'kept in state_dir: a restart writes it again')
+        pending.data.pop('records', None)
 
     def _confirm_pushed(self, pending):
         """Keep with ``pending`` that its commit reached the branch (``data['pushed']``,
@@ -950,6 +979,33 @@ class ActionsMixin:
                                before=lambda: (self._push_vetoed(pending)
                                                or self._push_protected(pending)))
 
+    def _resume_limited(self, number):
+        """Resume the publication of the implementation of issue ``number`` that a limit of the
+        GitHub API stopped after its turn ended (#1262, ``data['limited']``), without a new turn
+        and without an escalation: the push kept, with the records of the turn still to write,
+        goes through ``_resume_push`` and its checks, the veto, the protected paths, the branch
+        and the PR. True when it resumed. A request changed since the turn (``changed_input``,
+        as for a retry) drops it, and False leaves the issue to the escalation of an
+        interrupted implementation, as for any other issue in ``agent:working`` without a
+        PR."""
+        pending = self.pending_pushes.get(number)
+        if pending is None or pending.pr or not pending.data.get('limited'):
+            return False
+        # The input as a retry reads it (``_current_key``), the base left out (``UNBOUND``), so
+        # that it is not fetched.
+        current = dict(pending.key, request=self._request_hash(self.gh.issue_history(number),
+                                                              self.gh.issue_comments(number)))
+        changed = changed_input(current, pending.key)
+        if changed:
+            self.log(f'  the publication of {pending.commit[:12]} kept after a limit of the '
+                     f'GitHub API is dropped: its input changed ({", ".join(changed)})')
+            self.pending_pushes.drop(number)
+            return False
+        self.log(f'  the publication of {pending.commit[:12]} stopped by a limit of the GitHub '
+                 'API resumes, without a new turn')
+        self._resume_push(pending)
+        return True
+
     def _do_implement(self, number):
         cfg, lb = self.cfg, self.cfg.labels
         # The supervisor's agent:ready on an issue it opened admits it only with its reason for
@@ -1102,13 +1158,17 @@ class ActionsMixin:
                              # #1068: what the readiness check cites for the implementer.
                              preflight_references=format_preflight_references(
                                  readiness and readiness['record']))
+        # The records of the turn that a limit of the GitHub API refuses once it ended, the close
+        # of the turn and the verification, kept with the commit for its publication (#1262).
+        keeping = self.ledger.keeping(number) if self.ledger is not None else nullcontext([])
         try:
             # With the model and effort of the grade of the issue (ADR 0010, Q10-6).
-            result, failure, used, tested, local = self._write_turn(
-                agent.at_grade(grade_record['grade']), prompt, 'implement', path,
-                f'issue-{number}-implement',
-                where=(number, 'implement'), base_check=True,
-                **({'visual': visual} if visual else {}), grade=grade_record)
+            with keeping as kept:
+                result, failure, used, tested, local = self._write_turn(
+                    agent.at_grade(grade_record['grade']), prompt, 'implement', path,
+                    f'issue-{number}-implement',
+                    where=(number, 'implement'), base_check=True,
+                    **({'visual': visual} if visual else {}), grade=grade_record)
         except (AgentError, BudgetRefused) as exc:
             # A turn the budget refused (#411) keeps its input too: the escalation that the
             # supervisor may answer with an extension is bound to it, as a retry is.
@@ -1154,11 +1214,13 @@ class ActionsMixin:
         # The PR is prepared before the push, without reading GitHub, and kept with the commit
         # when the push fails twice for a transient error of the remote (#645), or a GitHub
         # error stops its publication (#1160): a retry pushes it again and opens the PR, without
-        # a new turn, after a restart too.
+        # a new turn, after a restart too; so are the records of the turn a limit of the GitHub
+        # API refused (#1262), written first.
         pending = PendingPush(
             'implement', number, key, name, str(path), commit, branch, agent.key,
             {'conclave': decision, 'checked': [branch_base],
              'operator_step': result.get('operator_step') or '',
+             **({'records': kept} if kept else {}),
              'pr': self._pr_request(number, agent, used, result, local, decision, attempt,
                                     generated, chosen_from, visual=recorded, grade=grade_record)},
             replace=True)
