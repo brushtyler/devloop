@@ -53,16 +53,24 @@ def alive(pid):
     return True
 
 
+def _gone_or_raise(exc):
+    """The ``onerror`` of ``os.walk`` in ``used_bytes``: a directory gone holds nothing, any
+    other error of reading it raises."""
+    if not isinstance(exc, FileNotFoundError):
+        raise exc
+
+
 def used_bytes(path):
     """The bytes the directory ``path`` holds on disk, its allocated blocks, links never
-    followed; what cannot be read counts as 0."""
+    followed. An entry gone while it is read holds nothing; any other error of reading raises
+    OSError, so that a size is never smaller than what the directory holds."""
     total = 0
-    for top, dirs, files in os.walk(path, followlinks=False):
+    for top, dirs, files in os.walk(path, onerror=_gone_or_raise, followlinks=False):
         for name in dirs + files:
             try:
                 total += os.lstat(os.path.join(top, name)).st_blocks * 512
-            except OSError:
-                pass
+            except FileNotFoundError:
+                continue  # removed since it was listed: it holds no block
     return total
 
 

@@ -4986,8 +4986,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         ``issue-<n>`` but ``current`` and that of its action, whose issue is open and blocked
         by a prerequisite with no action running and no turn open in the ledger there
         (``_reclaimable``), with its ``[prepare] regenerable`` directories that may go
-        (``Workspace.regenerable_dirs``) and what they hold. A candidate whose state cannot be
-        read is left out; with parallel actions and no registry of them, or a ledger that
+        (``Workspace.regenerable_dirs``) and what they hold (``diskspace.used_bytes``). A
+        candidate whose state or whose directories cannot be read is left out; with parallel actions and no registry of them, or a ledger that
         cannot be read, the plan is empty."""
         regenerable = self.cfg.prepare.regenerable
         if not regenerable:
@@ -5015,13 +5015,13 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             try:
                 if not self._reclaimable(number, open_turns):
                     continue
-                dirs = self.ws.regenerable_dirs(path, regenerable)
-            except (GitHubError, WorkspaceError) as exc:
+                dirs = [(rel, used_bytes(Path(path) / rel))
+                        for rel in self.ws.regenerable_dirs(path, regenerable)]
+            except (GitHubError, WorkspaceError, OSError) as exc:
                 self.log(f'  disk space: {name} stays, its state cannot be read: {exc}')
                 continue
             if dirs:
-                plan.append((number, name, path,
-                             [(rel, used_bytes(Path(path) / rel)) for rel in dirs]))
+                plan.append((number, name, path, dirs))
         return plan
 
     def _reclaim(self, current, missing):

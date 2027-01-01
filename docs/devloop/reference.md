@@ -1409,7 +1409,8 @@ running on it and no turn of it open in the ledger; and of it, only the director
 `regenerable` that are real directories (no link, at every segment), where git tracks no file
 and ignores everything (`git status --ignored` shows only `!!`). Everything else stays: the
 tracked files, a file git would add, the evidence, the other `outputs`, the project's cache of the
-step (`DEVLOOP_PREPARE_CACHE`), and every worktree whose state cannot be read; with a ledger that
+step (`DEVLOOP_PREPARE_CACHE`), and every worktree whose state, or the size of whose directories,
+cannot be read (a size is never guessed smaller than what a directory holds); with a ledger that
 cannot be read, or parallel actions without the registry of the [continuous mode](guide.md#continuous-mode)
 (`devloop tick` with `max_parallel_actions` above 1), nothing is recovered. Each worktree of the
 plan, in turn and only until enough is recovered, is checked again inside the exclusion of the

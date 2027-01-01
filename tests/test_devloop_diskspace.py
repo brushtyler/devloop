@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from devloop import config
 from devloop.agents import TurnCancelled
@@ -409,6 +410,54 @@ class RecoveryTests(Fixture):
         self.assertEqual(d._reclaim_plan(self.paths[9]), [])
         self.assertTrue(any('open turns of the ledger cannot be read' in line
                             for line in self.logs))
+
+    def test_a_directory_whose_size_cannot_be_read_stays_out_of_the_plan(self):
+        d = self.dispatcher(0)
+        lstat = os.lstat
+
+        def denied(path, *args, **kwargs):
+            # Only what lies within: the directory itself is still seen as one.
+            if str(path).startswith(str(self.paths[511] / 'node_modules') + os.sep):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return lstat(path, *args, **kwargs)
+        with mock.patch('devloop.diskspace.os.lstat', denied):
+            self.assertEqual(d._reclaim_plan(self.paths[9]), [])
+        self.assertTrue(any(line.startswith('  disk space: issue-511 stays, its state cannot '
+                                            'be read:') and 'Permission denied' in line
+                            for line in self.logs))
+        self.assertTrue((self.paths[511] / 'node_modules' / 'blob.bin').is_file())
+
+
+class UsedBytesTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_what_is_gone_holds_nothing_and_other_errors_raise(self):
+        fill(self.root / 'deps' / 'a', MIB)
+        fill(self.root / 'deps' / 'b', MIB)
+        self.assertGreaterEqual(used_bytes(self.root / 'deps'), 2 * MIB)
+        self.assertEqual(used_bytes(self.root / 'missing'), 0)
+        lstat = os.lstat
+
+        def gone(path, *args, **kwargs):
+            if Path(path).parent.name == 'b':
+                raise FileNotFoundError(2, 'No such file or directory', str(path))
+            return lstat(path, *args, **kwargs)
+        with mock.patch('devloop.diskspace.os.lstat', gone):
+            size = used_bytes(self.root / 'deps')
+        self.assertGreaterEqual(size, MIB)
+        self.assertLess(size, 2 * MIB)
+
+        def denied(path, *args, **kwargs):
+            raise PermissionError(13, 'Permission denied', str(path))
+        with mock.patch('devloop.diskspace.os.lstat', denied):
+            with self.assertRaises(PermissionError):
+                used_bytes(self.root / 'deps')
+        with mock.patch('os.scandir', side_effect=PermissionError(13, 'Permission denied')):
+            with self.assertRaises(PermissionError):
+                used_bytes(self.root / 'deps')
 
 
 class WaitTests(Fixture):
