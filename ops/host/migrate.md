@@ -6881,9 +6881,10 @@ percorsi, utenti o progetti dell'host (#583).
    ```
 
 3. **i test del collaudo**, dal worktree del candidato, un modulo alla volta, senza rete e senza
-   root: ognuno esce con codice 0 e la sua ultima riga comincia con `OK` (`OK (expected
-   failures=1)` per `test_devloop_api_limit_rollout.py`, con il difetto del caso (b) qui sotto,
-   e `OK (expected failures=2)` in un candidato senza la correzione del caso (a), #1262;
+   root: ognuno esce con codice 0 e la sua ultima riga comincia con `OK` (`OK` per
+   `test_devloop_api_limit_rollout.py`, con le correzioni dei casi (a) e (b) qui sotto, #1262 e
+   #1263, e `OK (expected failures=1)` o `OK (expected failures=2)` in un candidato senza una
+   delle due correzioni o senza entrambe;
    `OK (expected failures=1)` per `test_devloop_api_limit_projects.py`, il cui
    `ExpectedTests` segna la chiamata che il secondo progetto manda ancora durante l'attesa del
    primo, #1246):
@@ -6905,18 +6906,18 @@ percorsi, utenti o progetti dell'host (#583).
    quota, che ferma il loop con codice 4 senza attese. I suoi `BrokenTests` verificano che quei
    controlli falliscono se si toglie la conservazione dei checkpoint o dei cursori, o se l'errore
    definitivo diventa un'attesa. Due casi simulati dello stesso modulo hanno segnato un difetto
-   ciascuno, con un test atteso in fallimento, senza squalificare il candidato: (a) un turno
+   ciascuno, con un test atteso in fallimento che non squalificava il candidato e che si è
+   corretto in un'issue di seguito, togliendo il suo decoratore: (a) un turno
    dell'implementer concluso, con gli esiti pronti, che riceve il limite mentre li pubblica: dopo
    l'attesa nessun nuovo turno e nulla due volte (`PublicationTests`); prima di #1262 gli esiti
    non si pubblicavano, né la PR né la chiusura del record del turno, e l'issue andava
    all'operatore come implementazione interrotta, mentre con #1262 la ripresa li pubblica una
    volta, anche dopo un riavvio, e `ExpectedPublicationTests` passa senza decoratore; (b) lo
-   stesso episodio di tre tick
-   fermati e del tick riuscito: una riga lo apre e una lo chiude per l'identità, nessuna per le
-   chiamate non mandate durante l'attesa (`NoticeTests`), ma ogni tick rifiutato di nuovo alla
-   fine dell'attesa scrive la sua riga di estensione, un avviso per tentativo e non uno per
-   l'episodio (`ExpectedNoticeTests`), ancora atteso in fallimento. Ciascuno si corregge in
-   un'issue di seguito, che toglie il suo decoratore. Gli altri moduli sono quelli delle tre PR e di #1247.
+   stesso episodio di tre tick fermati e del tick riuscito: una riga lo apre e una lo chiude per
+   l'identità, nessuna per le chiamate non mandate durante l'attesa, e ogni tick rifiutato di
+   nuovo alla fine dell'attesa scrive una riga di diagnostica, non un avviso (`NoticeTests`),
+   quindi un solo avviso del limite per l'episodio e l'identità (`ExpectedNoticeTests`, corretto
+   da #1263). Gli altri moduli sono quelli delle tre PR e di #1247.
 
 4. **la versione condivisa** del comando `devloop` e delle unità della manutenzione ([Le versioni
    dei file condivisi dell'host (#916)](#le-versioni-dei-file-condivisi-dellhost-916)): i primi tre

@@ -4525,9 +4525,10 @@ minutes. A stop ends the wait at once, as any other. During it the reader of Git
 reads nothing either, and its reads stopped by the limit count as no failed read. To tell a limit
 from another failure in `run.log`: a line `refused by the <kind> limit of the GitHub API; no
 call of <identity> until the end of the wait, opened: …` opens the episode, once, with its end
-and whether GitHub declared it; `extended` when the first call after the wait was refused again;
-`lengthened` when a call sent before the wait was refused with a later end declared by GitHub;
-`calls resumed after …` ends it. A refusal of a permission is a failed tick as before. A tick
+and whether GitHub declared it: the only notice of the episode for the identity (#1263). Lines
+of `diagnostics of the episode, no notice` follow it: `wait extended` when the first call after
+the wait was refused again, `wait lengthened` when a call sent before the wait was refused with
+a later end declared by GitHub, each with the new end; `calls resumed after …` ends it. A refusal of a permission is a failed tick as before. A tick
 stopped in the middle of a paginated read (the conversation of a PR, say) decides nothing on it;
 the next tick, or the first after a restart, asks the same read (for the updates of the choices
 of the agents, the `since` kept in `state_dir/agent-choice-resume.json` from before the first
@@ -6031,7 +6032,8 @@ API](reference.md#the-limit-of-the-github-api)) needs no step on the files of `s
   the first and 5 after the second, and the third failed tick in a row stops the loop at once
   with code 4 and an alert ([Continuous loop](#continuous-loop)). To keep such ticks from stopping the loop, start it
   again on the earlier copy after the end of the wait, which `run.log` records in its line
-  `refused by the <kind> limit of the GitHub API; … until <end>`.
+  `refused by the <kind> limit of the GitHub API; … until <end>`, or, after an extension, in the
+  latest line `diagnostics of the episode, no notice: … until <end>`.
 - **What to check.** In the log of the earlier copy, no line that names `api-limit`; in the
   first round of `devloop watch` that does not fail, the commands written during the wait; the
   holds in force ([Holding a merge](#holding-a-merge)) as before the rollback.

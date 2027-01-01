@@ -106,9 +106,8 @@ class CandidateGuideTests(OpsTestCase):
             with self.subTest(module=module):
                 text = (ROOT / 'tests' / module).read_text(encoding='utf-8')
                 expected = text.count('@unittest.expectedFailure')
-                self.assertGreater(expected, 0)
-                self.assertIn(f"`OK (expected failures={expected})` per `{module}`",
-                              ' '.join(self.text.split()))
+                last = f'`OK (expected failures={expected})`' if expected else '`OK`'
+                self.assertIn(f"{last} per `{module}`", ' '.join(self.text.split()))
 
     def test_the_commands_run_as_they_are_on_a_candidate(self):
         """Every command is valid Bash with the parameters given; those of git and of the

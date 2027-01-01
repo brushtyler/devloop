@@ -22,7 +22,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
-from .apilimit import LENGTHENED
+from .apilimit import LENGTHENED, OPENED
 from .apipages import Pages
 from .ports import summarize_checks
 
@@ -778,9 +778,15 @@ class GitHub:
         if change is None and held is not None and hold.until > held.until:
             change = LENGTHENED
         done.limited = hold
-        if change is not None:
+        # One notice for the episode and its identity, at its opening, with the end expected
+        # (#1263); an extension or a lengthening of the same episode is a line of diagnostics,
+        # no notice.
+        if change == OPENED:
             self.log(f'gh {call}: refused by the {kind} limit of the GitHub API; no call of '
                      f'{self.limit.key} until the end of the wait, {change}: {hold.describe()}')
+        elif change is not None:
+            self.log(f'gh {call}: diagnostics of the episode, no notice: refused again by the '
+                     f'{kind} limit of the GitHub API, wait {change}: {hold.describe()}')
 
     def _exhausted_reset(self):
         """The end of the wait of a primary limit whose answer declared none (#1159): the

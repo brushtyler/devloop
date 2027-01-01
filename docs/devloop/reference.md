@@ -1270,6 +1270,37 @@ waits that reached their limit and the workers join the [measures](#cost-of-the-
 the command. The slot is of one dispatcher, a project: no state is shared between the projects of
 a host.
 
+`[prepare] cmd` takes no share of the CPU (#1257): two preparations of distinct projects may run
+at the same time, and their contention for the CPU shows only in their measures, the load per CPU
+before, at most and after, and in the thresholds of `[test_cost]` they exceed (`load`, `growth`),
+which the `verification` record of the step keeps as `cost_warnings`. Its wait for
+[disk space](#disk-space-of-the-preparations) is `disk_wait_ms`, apart from its duration, and a
+failure is its outcome: a wait for capacity, a slow run and a failure stay apart.
+
+Whether deferring one of them during the contention shortens the delay was measured offline
+(`tests/test_devloop_prepare_contention.py`): two dispatchers run the same two steps, bound by the
+CPU, the same work `W` each, on one CPU they share with `b` other processes, once at the same time
+and once with the second deferred by `[disk] guard` with room for one step. At the same time both
+end at `W(2+b)`, no wait recorded; deferred the first ends at `W(1+b)`, the second waits as long
+as the first runs (`disk_wait_ms`) and ends at `2W(1+b)`. With `W` of 50 ticks:
+
+| `b` | At the same time: ends, sum | Deferred: ends, sum | Thresholds at the same time / deferred |
+|---|---|---|---|
+| 0 | 100 and 101, 201 | 51 and 101-105, 152-156 (about -24%) | `growth`, `load` / none |
+| 2 | 197-201 and 200-201, about 400 | 149-150 and 300-304, about 452 (about +13%) | `load` / `load` |
+
+The last end never comes sooner deferred, and later by `bW`; the overall delay, the sum of the
+ends, is shorter deferred only while `b < 1`, by up to a quarter with the two steps alone on the
+CPU. On a host already loaded by other work, as that of #1257, whose load per CPU was 2.83 and
+3.72 before the two steps, deferring one of them lengthens both the overall delay and the last
+end: devloop defers no `[prepare] cmd` for the CPU. On a loaded CPU the contention of the two
+steps may not even exceed `growth` against a history of the same load: there `load` is the
+sign. Limits: the CPU of the experiment is a model of fair shares (`SharedCPU`), with a work of
+the same size for both; the same test runs the two steps as real commands pinned to one CPU and
+checks only what does not depend on the other load of the host (the waits apart), and a run of
+those on a development host, with two more processes on the CPU, gave the same ratios. A step
+bound by the disk or by the network, or two steps of very different sizes, are not measured.
+
 #### Reused verifications
 
 A verification already green is not run again (#863). Before running the local tests of a step
@@ -1438,7 +1469,9 @@ every minute, the recovery included: `prepare issue-<n> waits for disk space: �
 no attempt spent`. No verification is recorded, no issue nor PR is closed or escalated: the end
 of another preparation, a recovery or the operator freeing space lets it go on. The cancellation
 of the turns of its thread ([when the second reviewer starts](#when-the-second-reviewer-starts))
-ends the wait, the step not run.
+ends the wait, the step not run. Once the step runs, its wait joins its
+[measures](#cost-of-the-local-tests) as `disk_wait_ms`, apart from its duration (#1257): a
+preparation that waited for the space of another project is not read as a slow one.
 
 ### Browsers of Playwright
 
@@ -1483,7 +1516,8 @@ supervisor's ([runbook](roles/supervisor.md#tasks)).
 | Duration | Of the run, as before |
 | Sampled memory peak | The sum of the RSS of the processes of the command's tree, sampled every 250 ms, as a percentage of the RAM. A sampled peak: a short process, or a peak between two samples, may be missed, and memory shared between processes may count twice. Its coverage says how much was seen: `complete`, `partial` (a process of the tree could not be read), `none` (no sample, such as a command shorter than 250 ms) |
 | Load | The one-minute load average divided by the CPUs available, before (right before the start, after any wait for the CPU), after and the highest sampled during the run |
-| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner |
+| Wait for the CPU | How long the command waited for the slot of the dispatcher before its start, apart from its duration, and how many of its waits reached their limit (#1200, [the CPU of the host](#the-cpu-of-the-host)); 0 for the parallel runner; not reported for `[prepare] cmd`, which takes no share of the CPU |
+| Wait for disk space | Of `[prepare] cmd` only (`disk_wait_ms`, #1257): how long it waited for its [disk space](#disk-space-of-the-preparations) before its start, apart from its duration; 0 without `[disk] guard`; not reported for a test command |
 | Workers | The `-j` given to the parallel runner, none for another command: in the history only, not in the `verification` record |
 | Memory available | `MemAvailable` as a percentage of the RAM, before and after |
 | Timeout | The command reached `test_timeout_seconds` and its process group was killed |
@@ -4068,9 +4102,14 @@ first pause. A refusal that arrives while the wait runs (a call sent before it b
 wait as it is, or makes it longer when GitHub declares a later end (`lengthened`), without
 reading `GET /rate_limit`. A read repeated after a transient error asks for the wait again
 after its pause: one opened meanwhile, by another client, stops it unsent. `run.log` (stderr
-for `devloop watch`) records the opening and each extension, with the call, the kind, the end and whether
-GitHub declared it, and the end of the episode, each once, by the client that made it; never the
-token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
+for `devloop watch`) has one notice of the limit for each episode and identity (#1263): the
+opening, `refused by the <kind> limit of the GitHub API; no call of <identity> until the end of
+the wait, opened: …`, with the call, the kind, the end expected and whether GitHub declared it.
+Each extension and lengthening of the same episode is a line of diagnostics, not a notice and
+with no other message to the operator: `diagnostics of the episode, no notice: refused again by
+the <kind> limit of the GitHub API, wait extended: …` (or `lengthened`), with the new end. The
+end of the episode is recorded once too (`calls resumed after …`). Each line is written by the
+client that made the change; never the token nor the paths of the host. A refusal for a limit is not a transient error: the read is not
 repeated after the pauses of the transient errors. The wait does not count as a failure: `devloop
 run` starts its next tick at its end, without counting a failed tick, and `devloop watch` its
 next round, without counting a failed round and without moving its state past the latest

@@ -1086,8 +1086,10 @@ class DispatcherAlertTests(unittest.TestCase):
         d = self.make(None, ws=ws, led=True)
         d._run_tests((7, 'implement'), Path('/wt/issue-7'), 1, CFG.test_cmd)
         (record,) = self.gh.records(7, 'verification')
-        # The wait for the CPU joins the measures of the command (#1200): none here.
-        self.assertEqual(record['measures'], {k: dict(measured, wait_ms=0, wait_expired=0)[k]
+        # The wait for the CPU joins the measures of the command (#1200): none here. Only the
+        # step that prepares waits for disk space (#1257): not reported for a test command.
+        self.assertEqual(record['measures'], {k: dict(measured, wait_ms=0, wait_expired=0,
+                                                      disk_wait_ms=None)[k]
                                               for k in ledger.MEASURES})
         body = self.gh.thread[7][-1]['body']
         self.assertIn('42.5', body)

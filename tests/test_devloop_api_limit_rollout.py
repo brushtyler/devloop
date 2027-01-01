@@ -28,8 +28,9 @@ failure while it is missing, the one asked by an issue of its own (``Expected…
   the agent and nothing twice (``PublicationTests``), and the outcomes are published once
   (``ExpectedPublicationTests``, #1262);
 - (b) the notices of an episode: one line opens it and one ends it for the identity, none for
-  the calls not sent during the wait (``NoticeTests``); each tick refused again at the end of a
-  wait writes a line of its own, not one for the episode (``ExpectedNoticeTests``)."""
+  the calls not sent during the wait, and a line of diagnostics for each tick refused again at
+  the end of a wait (``NoticeTests``): one notice for the episode (``ExpectedNoticeTests``, no
+  longer an expected failure since #1263)."""
 
 import contextlib
 import dataclasses
@@ -717,28 +718,26 @@ class NoticeCase(Scenarios):
 
 class NoticeTests(NoticeCase):
     def test_one_opening_of_the_episode_for_its_identity(self):
-        """What holds today: one line opens the episode of the identity, one ends it; the
-        calls not sent during the wait, of any process, write none. Each tick refused again
-        at the end of a wait extends the episode, with a line of its own, as the reference
-        documents («The limit of the GitHub API»)."""
+        """One line opens the episode of the identity, one ends it; the calls not sent during
+        the wait, of any process, write none. Each tick refused again at the end of a wait
+        extends the episode with a line of diagnostics, no notice, as the reference documents
+        («The limit of the GitHub API», #1263)."""
         notices = self.episode()
         self.assertEqual([line for line in notices if f'{apilimit.OPENED}: ' in line],
                          notices[:1])
-        self.assertEqual(len([line for line in notices if f'{apilimit.EXTENDED}: ' in line]),
-                         2)
-        self.assertEqual(len(notices), 3)
+        extensions = self.a.lines(f'wait {apilimit.EXTENDED}: ')
+        self.assertEqual(len(extensions), 2)
+        for line in extensions:
+            self.assertIn('diagnostics of the episode, no notice', line)
         self.assertEqual(len(self.a.lines('calls resumed')), 1)
 
 
 class ExpectedNoticeTests(NoticeCase):
-    @unittest.expectedFailure
     def test_one_notice_of_the_limit_for_the_episode_and_its_identity(self):
-        # Case (b) of #1259, marked as an expected failure: through three ticks stopped by the
-        # limit and the one that ends the episode, devloop writes a notice of the limit for the
-        # identity at each attempt refused, the opening and then an extension at the end of
-        # each wait (``NoticeTests``), not one for the episode. One notice for the episode and
-        # its identity, still to be decided apart, makes this test pass, and its decorator goes
-        # away.
+        # Case (b) of #1259, corrected by #1263: through three ticks stopped by the limit and
+        # the one that ends the episode, devloop writes one notice of the limit for the
+        # identity, at the opening of the episode; the extensions at the end of each wait are
+        # diagnostics (``NoticeTests``).
         self.assertEqual(len(self.episode()), 1, 'a notice of the limit for each attempt')
 
 
