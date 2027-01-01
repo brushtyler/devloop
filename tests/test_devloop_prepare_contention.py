@@ -192,7 +192,8 @@ class ContentionTests(unittest.TestCase):
 
 
 def pinned_cpu():
-    """The CPU both steps of the experiment run on, or None: no affinity on this system."""
+    """The CPU both steps of the experiment run on, or None: no affinity on this system, and
+    the steps run unpinned."""
     try:
         return min(os.sched_getaffinity(0))
     except (AttributeError, OSError, ValueError):
@@ -457,16 +458,16 @@ class CpuContentionExperimentTests(TwoSteps):
 
 class RealCpuContentionTests(TwoSteps):
     """The same two steps as real commands, bound by the CPU, pinned to one CPU so that they
-    contend for it whatever the CPUs of the host, run and measured as ``Workspace.run_prepare``
-    runs them. The other load of the host on that CPU is not known, so only what does not
-    depend on it is checked: the delays are those of the modelled CPU."""
+    contend for it whatever the CPUs of the host (unpinned on a system without CPU affinity),
+    run and measured as ``Workspace.run_prepare`` runs them. The other load of the host on that
+    CPU is not known, so only what does not depend on it is checked: the delays are those of
+    the modelled CPU."""
 
     def test_two_real_steps_on_one_cpu_record_their_wait_apart(self):
+        # Without CPU affinity the steps run unpinned: what is checked holds either way.
         cpu = pinned_cpu()
-        if cpu is None:
-            self.skipTest('no CPU affinity on this system')
-        script = (f'import os; os.sched_setaffinity(0, {{{cpu}}}); '
-                  '[sum(range(100000)) for _ in range(100)]')
+        pin = '' if cpu is None else f'import os; os.sched_setaffinity(0, {{{cpu}}}); '
+        script = pin + '[sum(range(100000)) for _ in range(100)]'
         step = dataclasses.replace(STEP, command=f'{sys.executable} -c "{script}"')
         created = []
 
