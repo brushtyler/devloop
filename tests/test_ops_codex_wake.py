@@ -1032,6 +1032,91 @@ esac''')
         self.assertIn('supervisore ok', wd.stdout)
         self.assertNotIn("avviso all'operatore:", wd.stdout)
 
+    def test_fad_synthetic_mailbox_trial_single_delivery_busy_preserved_and_rearm(self):
+        """The delivery trial of FAD (#1254, ops/host/migrate.md, section 3), on synthetic
+        messages: with the wait armed and the pane busy no key is sent and the messages stay;
+        with the pane free, exactly one delivery for both; a message written during the turn is
+        returned at once by the re-arm, without keys; after the supervisor archives them, the
+        re-arm renews the heartbeat and the watchdog sees the supervisor healthy."""
+        proj = self.make_project('fad')
+        session = proj['session']
+        box = proj['coord'] / 'to-supervisor'
+        beat = proj['coord'] / 'heartbeat/supervisor'
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        beat_wait = proj['coord'] / 'heartbeat/supervisor.wait'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        # The turn ends with the wait armed; the pane is still busy.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(_lock_held(beat_lock))
+        first_beat = int(beat.read_text().split()[0])
+        self.set_pane(session, 'Working (3s • Esc to interrupt)\n')
+
+        # Full mailbox, busy session: two synthetic messages, no key, both kept.
+        first = box / '20270101T100000Z-prova1254a.txt'
+        second = box / '20270101T100001Z-prova1254b.txt'
+        first.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        second.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        time.sleep(1.5)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(first.exists() and second.exists())
+        self.assertFalse(failed_marker.exists())
+
+        # Free session: a single delivery for both messages, which stay in the mailbox.
+        self.set_pane(session, '› \n? for shortcuts\n')
+        self.wait_delivered(proj, 'synthetic messages delivered once the pane is free')
+        keys = self.sent_keys(session)
+        self.assertEqual(len(keys), 2, keys)
+        self.assertTrue(keys[0].startswith('LITERAL:[devloop-wake progetto=fad]'), keys)
+        self.assertIn('casella: 2 messaggi', keys[0])
+        self.assertEqual(keys[1], 'KEY:Enter')
+        wake = (proj['mine'] / 'last-wake.txt').read_text()
+        self.assertIn(first.name, wake)
+        self.assertIn(second.name, wake)
+        self.until(lambda: delivered.exists() and not beat_wait.exists(), 'delivery recorded')
+        self.assertIn(' tmux', delivery_ok.read_text())
+        self.assertFalse(failed_marker.exists())
+        self.assertTrue(first.exists() and second.exists())
+        time.sleep(1)
+        self.assertEqual(len(self.sent_keys(session)), 2, self.sent_keys(session))
+
+        # During the turn a third message arrives: the re-arm returns it at once, without keys.
+        self.clear_keys(session)
+        (box / 'done' / first.name).write_bytes(first.read_bytes())
+        first.unlink()
+        (box / 'done' / second.name).write_bytes(second.read_bytes())
+        second.unlink()
+        third = box / '20270101T100100Z-prova1254c.txt'
+        third.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'casella: 1 messaggi in {box}: {third.name}', done.stdout)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(third.exists())
+        self.assertFalse(_lock_held(beat_lock))
+
+        # The supervisor archives it, ends the turn and re-arms: heartbeat renewed, lock held.
+        (box / 'done' / third.name).write_bytes(third.read_bytes())
+        third.unlink()
+        time.sleep(1.1)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '3600',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'attesa: armata per la sessione {session}', done.stdout)
+        self.assertTrue(_lock_held(beat_lock))
+        self.assertTrue(beat_wait.exists())
+        self.assertFalse(delivered.exists())
+        self.assertGreater(int(beat.read_text().split()[0]), first_beat)
+        self.assertEqual(self.sent_keys(session), [])
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn('supervisore ok', wd.stdout)
+        self.assertNotIn("avviso all'operatore:", wd.stdout)
+
     def test_wake_stuck_in_codex_input_draft_retries_enter_or_fails_and_recovers(self):
         """Reproduces #1121 (draft/bozza bug): when Codex leaves a wake in the input draft instead
         of starting a turn, role-wait.sh must retry Enter safely (never into an approval dialog),
@@ -2541,6 +2626,64 @@ class CodexWakeDocsTests(unittest.TestCase):
         for phrase in ('--start-id <id>', 'bozza-non-inviata', 'turno-non-avviato', 'paste-burst'):
             with self.subTest(runbook_phrase=phrase):
                 self.assertIn(phrase, runbook)
+
+    def test_migration_guide_covers_issue_1254_fad_check_trial_and_rollback(self):
+        """#1254: the section of FAD reuses #1114 and gives the read-only check of the source,
+        of the installed copies and of the shared version, the expected difference of the
+        dry-run, the trial with synthetic messages and the rollback to the previous pin, with no
+        value of the host; the simulated trial it names exists."""
+        step = ROOT_STEPS.section(
+            '## Il risveglio nativo del supervisore Codex di FAD da v0.8.0 (#1254)')
+        self.assertIn(
+            '(#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114)', step)
+        commands = ROOT_STEPS.commands(step, inline=False)
+        for cmd in (
+            "grep -x 'SOURCE_REF=v0.8.0' <parametri>",
+            'git -C <checkout> merge-base --is-ancestor '
+            "afeab6525fb11a5aece91c74b1df1b2d8040bec8 'v0.8.0'",
+            "grep -c -e '--deliver' <SUPERVISOR_OPS_DIR>/host/role-wait.sh",
+            "git -C <checkout> show 'v0.8.0:ops/host/role-wait.sh' | cmp - "
+            '<SUPERVISOR_OPS_DIR>/host/role-wait.sh',
+            "git -C <checkout> show 'v0.8.0:ops/host/role-watchdog.sh' | cmp - "
+            '<WATCHDOG_OPS_DIR>/host/role-watchdog.sh',
+            "grep -m 1 '^# devloop-shared-version: ' <DEVLOOP_COMMAND>",
+            'sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+            'sudo bash <checkout del tag>/ops/host/mailbox.sh --params <parametri> list --box supervisor',
+            'systemctl start devloop-role-watchdog@<progetto>.service',
+            'devloop --project <progetto> pin v0.8.0',
+        ):
+            with self.subTest(command=cmd):
+                self.assertIn(cmd, commands)
+        # The synthetic message goes through the script of the mailboxes, from stdin.
+        self.assertTrue(any(
+            cmd.startswith("printf 'Prova sintetica di consegna (#1254)")
+            and cmd.endswith('| sudo bash <checkout del tag>/ops/host/mailbox.sh '
+                             '--params <parametri> send --to supervisor')
+            for cmd in commands), commands)
+        # The preparation applies nothing: no setup without --dry-run, no pin to the new tag.
+        for cmd in commands:
+            with self.subTest(applied=cmd):
+                if '/ops/host/setup-' in cmd:
+                    self.assertTrue(cmd.endswith('--dry-run'), cmd)
+                self.assertNotIn('--replace-newer', cmd)
+                self.assertNotIn('pin <tag nuovo>', cmd)
+
+        flat = ' '.join(step.split())
+        for phrase in (
+            'FAD', '85e03c1d2406', '#1102', 'v0.9.0', '86a5811f8f67', 'put_shared_template',
+            '[dry-run] scriverebbe', '#1050', 'casella piena, sessione libera: una sola consegna',
+            'sessione occupata: i messaggi restano', 'riarmo dopo la fine del turno',
+            'casella vuota', 'WAKE_ANSWER_TIMEOUT', 'Ripristino al pin precedente',
+            'issuecomment-8281420789', 'tests/test_ops_codex_wake.py',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+        for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/', '/run/'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, step)
+        self.assertTrue(hasattr(
+            CodexWakeDeliveryTests,
+            'test_fad_synthetic_mailbox_trial_single_delivery_busy_preserved_and_rearm'))
 
     def test_migration_guide_covers_issue_1170_stdout_wait_and_exact_rearm(self):
         """#1170: the section start-role.sh names in its re-arm exists, gives the exact re-arm

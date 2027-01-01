@@ -6827,6 +6827,165 @@ versione di prima, che rimettono l'helper e la copia di prima, poi la sentinella
 pin della versione di prima. Uno `stream.cursor.next` rimasto nello `STATE_DIRECTORY` della
 sentinella non lo legge la copia di prima, e non ha effetto.
 
+## Il risveglio nativo del supervisore Codex di FAD da v0.8.0 (#1254)
+
+Il progetto **FAD** ha `SOURCE_REF=v0.8.0` e il pin `85e03c1d2406`, cioè `v0.8.0`, che precede il
+merge `afeab6525fb11a5aece91c74b1df1b2d8040bec8` della PR #1102 (#1101), presente dal tag `v0.9.0`.
+La sua copia di `SUPERVISOR_OPS_DIR/host/role-wait.sh` non ha `--deliver tmux`: quando il turno del
+supervisore Codex finisce, i messaggi arrivati nella casella dopo aspettano la sveglia successiva,
+e il watchdog considera ancora valido il battito precedente fino alla sua scadenza. Il dispatcher
+resta attivo, e le richieste proseguono attraverso la casella. La correzione è quella di #1101, e
+la procedura è quella a richiesta di [Distribuzione del risveglio dei supervisori Codex ai progetti
+su v0.8.0 (#1114)](#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114),
+applicata al **solo FAD**, con le verifiche, la prova e il ripristino qui sotto.
+
+Questa sezione prepara l'adozione e non cambia nulla sull'host: nessun codice, unità, utente,
+sudoers, ACL, parametro o chiave nuova dell'overlay. La scelta del tag qualificato, la manutenzione,
+il pin e l'applicazione seguono a parte, con le loro autorizzazioni. Restano com'erano l'identità
+del supervisore (il suo utente e la sua app), i suoi permessi, i criteri di ammissione e la
+gestione attuale delle sessioni degli altri progetti e ruoli: nessun altro progetto è toccato, e le
+sue sessioni non si fermano. Nei testi pubblicati si usano i soli nomi dei parametri (`<parametri>`
+di FAD, `<checkout>`, `<checkout del tag>`, `<tag nuovo>`, `<COORDINATION_DIR>`,
+`SUPERVISOR_OPS_DIR`, `WATCHDOG_OPS_DIR`, `DEVLOOP_COMMAND`, `<SERVICE_NAME>`, `<sessione>`), mai i
+valori dell'host (#583); `<progetto>` è il `PROJECT` di FAD.
+
+### 1. Verifica in sola lettura
+
+Come root, senza manutenzione e senza fermare nulla, dal checkout dell'operatore aggiornato (`git
+-C <checkout> fetch origin --tags`):
+
+```bash
+grep -x 'SOURCE_REF=v0.8.0' <parametri>
+devloop --project <progetto> status
+git -C <checkout> rev-parse --short=12 'v0.8.0^{commit}'
+git -C <checkout> merge-base --is-ancestor afeab6525fb11a5aece91c74b1df1b2d8040bec8 'v0.8.0'
+grep -c -e '--deliver' <SUPERVISOR_OPS_DIR>/host/role-wait.sh
+git -C <checkout> show 'v0.8.0:ops/host/role-wait.sh' | cmp - <SUPERVISOR_OPS_DIR>/host/role-wait.sh
+git -C <checkout> show 'v0.8.0:ops/lib.sh' | cmp - <SUPERVISOR_OPS_DIR>/lib.sh
+git -C <checkout> show 'v0.8.0:ops/host/role-watchdog.sh' | cmp - <WATCHDOG_OPS_DIR>/host/role-watchdog.sh
+git -C <checkout> show 'v0.8.0:ops/lib.sh' | cmp - <WATCHDOG_OPS_DIR>/lib.sh
+grep -m 1 '^# devloop-shared-version: ' <DEVLOOP_COMMAND>
+git -C <checkout> show '<tag nuovo>:ops/host/devloop-command' | grep -m 1 '^# devloop-shared-version: '
+```
+
+Esito atteso, senza il quale ci si ferma e si riporta all'operatore:
+
+- **la sorgente**: la riga `SOURCE_REF=v0.8.0` c'è; `devloop status` mostra la copia fissata a
+  `85e03c1d2406`, e `rev-parse` stampa lo stesso commit;
+- **il pin senza #1102**: `merge-base --is-ancestor` esce con codice 1: `v0.8.0` non contiene il
+  merge della PR #1102;
+- **le copie installate del supervisore e del watchdog**: `grep -c` stampa `0`, e i quattro `cmp`
+  escono con codice 0: le copie di root sono quelle di `v0.8.0`, senza il risveglio nativo. Una
+  copia diversa da `v0.8.0` vuol dire che qualcuno l'ha cambiata a mano o da un altro checkout: la
+  prova non parte finché l'operatore non lo chiarisce;
+- **la compatibilità con i componenti condivisi**: la versione `# devloop-shared-version: N` di
+  `DEVLOOP_COMMAND` e quella di `<tag nuovo>` dicono cosa farà `put_shared_template` di
+  `ops/lib.sh` (#916). Con la versione del tag uguale o più recente, il setup la scrive; con quella
+  dell'host più recente, la lascia com'è con `ATTENZIONE`, anche nel `--dry-run`, ed è l'esito
+  giusto, perché il comando condiviso serve anche gli altri progetti dell'host. Per FAD non si usa
+  mai `--replace-newer`: il downgrade del comando condiviso varrebbe per tutti i progetti.
+
+Sul `<commit candidato>` del tag si ripetono poi tutti i controlli del passo 1 di `#1114`
+(l'inclusione di #1102, la compatibilità con #1113 e la condizione #1112 se il candidato porta
+#1110). L'evidenza preliminare della decisione delegata sull'issue
+([commento](https://github.com/brushtyler/devloop/issues/1254#issuecomment-8281420789)) riguarda
+il candidato `v0.10.0`, commit `86a5811f8f67`: il dry-run di supervisore e watchdog è riuscito con
+codice 0, e la versione condivisa del comando è 8 sia sull'host sia nel candidato. `v0.10.0`
+contiene i merge di #1102, #1113 e #1110, quindi per lui vale la condizione #1112 di `#1114`.
+
+### 2. La differenza del dry-run
+
+Con il worktree `<checkout del tag>` fermo su `<tag nuovo>` (passo 1 di `#1114`), i tre dry-run
+del passo 2.3 di `#1114`, in sola lettura:
+
+```bash
+sudo bash <checkout del tag>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dry-run
+```
+
+La differenza effettiva sono le righe `[dry-run] scriverebbe …` e `[dry-run]` dei comandi, che si
+confrontano con quelle attese fra `v0.8.0` e `<tag nuovo>`, per `setup-supervisor.sh`:
+
+- **le copie di root**, il centro del passo: `SUPERVISOR_OPS_DIR/lib.sh`,
+  `SUPERVISOR_OPS_DIR/host/role-wait.sh` (con `--deliver tmux`), `SUPERVISOR_OPS_DIR/host/mailbox.sh`,
+  `SUPERVISOR_OPS_DIR/roles/supervisor.md`, `WATCHDOG_OPS_DIR/lib.sh`,
+  `WATCHDOG_OPS_DIR/host/role-watchdog.sh` e `WATCHDOG_OPS_DIR/host/role-sentinel.sh`;
+- **le unità del watchdog, della sentinella e della pulizia di done/** con le loro drop-in, e le
+  sessioni all'avvio e il riavvio periodico (#926, #950) con le istruzioni persistenti del ruolo
+  (#949) e la fiducia nella copia dei runbook (#1013), che le sezioni introdotte dopo `v0.8.0`
+  spiegano; le righe `systemctl enable --now` di watchdog e sentinella ci sono a ogni esecuzione;
+- **il sudoers del supervisore**: fra `v0.8.0` e `v0.10.0` cambia solo per la regola di #1050
+  (l'utente di devloop mittente di `to-operator/`, con `mailbox.sh send --to operator` della copia
+  di root, e nient'altro). È l'unico permesso nuovo, del tag e non di #1254: non cambia i permessi
+  del supervisore, e l'operatore lo autorizza con il rollout, o sceglie un tag senza.
+
+Non devono comparire scritture di utenti, gruppi, ACL, key_dir, chiavi delle app o dell'overlay:
+l'identità e i permessi del supervisore restano quelli di prima. Un'azione fuori da questo elenco,
+o un percorso, un utente o un servizio che non è di `<parametri>`, ferma la preparazione. Sull'issue
+si riporta l'elenco delle righe con i soli nomi dei parametri, senza i valori dell'host.
+
+### 3. La prova di consegna su FAD
+
+Dopo l'aggiornamento del passo 2 di `#1114` e il riavvio con `--verify-delivery` del passo 3.1, con
+il supervisore che ha riarmato l'attesa (`heartbeat/supervisor.wait` dichiara `tmux` e
+`heartbeat/supervisor.lock` è tenuto). I messaggi sono sintetici, senza richieste vere, e il
+supervisore li archivia senza agire:
+
+```bash
+printf 'Prova sintetica di consegna (#1254): nessuna azione, archiviare con done.\n' \
+    | sudo bash <checkout del tag>/ops/host/mailbox.sh --params <parametri> send --to supervisor
+sudo bash <checkout del tag>/ops/host/mailbox.sh --params <parametri> list --box supervisor
+```
+
+- **casella piena, sessione libera: una sola consegna**. Entro pochi secondi `last-wake.txt` dello
+  stato del risveglio del supervisore riporta `casella: 1 messaggi` con l'id stampato da `send`,
+  `heartbeat/supervisor.delivery-ok` è aggiornato con `tmux` e `heartbeat/supervisor.delivery-failed`
+  resta assente; la sessione riceve una sola riga `[devloop-wake progetto=<progetto>]` per quel
+  messaggio, e nessun'altra finché il supervisore non riarma;
+- **sessione occupata: i messaggi restano**. Un secondo messaggio sintetico mandato mentre il
+  supervisore è ancora nel turno della prima consegna non si perde: resta in
+  `<COORDINATION_DIR>/to-supervisor/` finché il supervisore non lo legge, e al riarmo l'attesa lo
+  restituisce subito, senza tasti nella sessione; con l'attesa armata e il pannello occupato la
+  sveglia aspetta il pannello libero e non scrive nella sessione. `role-wait.sh` non consuma mai i
+  messaggi: li sposta in `done/` solo il supervisore, con `mailbox.sh done`;
+- **riarmo dopo la fine del turno**: archiviati i messaggi in `done/`, il supervisore rinnova
+  `heartbeat/supervisor`, rimuove `heartbeat/supervisor.delivered` e riarma il lock
+  (`heartbeat/supervisor.lock`, o `rest/supervisor.lock` a riposo) entro `WAKE_ANSWER_TIMEOUT`
+  (900 s); il watchdog dice `supervisore ok` o `a riposo`;
+- **casella vuota**: la scadenza del periodo del passo 3.3 di `#1114`, alla prima scadenza reale o
+  con una prova a periodo breve in una finestra concordata con l'operatore, con la riga `periodo:
+  … senza eventi del supervisore: il controllo periodico` e lo stesso riarmo.
+
+Poi il watchdog e il dispatcher come al passo 3.4 di `#1114`:
+
+```bash
+systemctl start devloop-role-watchdog@<progetto>.service
+journalctl -u devloop-role-watchdog@<progetto> -n 5 --no-pager
+sudo bash <checkout del tag>/ops/host/check-host.sh --params <parametri> --no-apps
+systemctl is-active <SERVICE_NAME>
+```
+
+Se una consegna fallisce, si lascia aperta la sessione per la diagnosi, non si scrive nella sessione
+del ruolo e si riportano all'operatore l'esito e le righe del pannello, senza i valori dell'host.
+Le stesse prove, su fixture sintetiche e senza l'host, sono quelle di
+`tests/test_ops_codex_wake.py` (la consegna singola, la sessione occupata, la scadenza a casella
+vuota e il riarmo), con quella della sequenza di questa sezione (#1254).
+
+### 4. Ripristino al pin precedente
+
+Se la verifica, l'aggiornamento o la prova falliscono, FAD torna a `v0.8.0` con il ripristino del
+passo 4 di `#1114`, nella stessa manutenzione (o riaperta), fino a:
+
+```bash
+devloop --project <progetto> pin v0.8.0
+```
+
+cioè di nuovo `85e03c1d2406`, con `SOURCE_REF=v0.8.0` in `<parametri>`, le copie di root di
+`v0.8.0` (i `cmp` del passo 1 tornano a uscire con codice 0), i file ausiliari di #1101 e #1098
+tolti, e i file condivisi dell'host rimessi dal checkout più nuovo con `--replace-newer` solo se il
+setup da `v0.8.0` li ha riscritti. Le sessioni degli altri progetti non si toccano.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
