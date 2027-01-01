@@ -54,6 +54,7 @@ from devloop.ledger import Ledger, entries, open_turns
 from devloop.markdown import read_marker
 from devloop.planning import Snapshot
 from devloop.watch import load_state
+from devloop.workspace import TransientPushError
 
 from helpers.devloop_fakes import PORT_METHODS
 from test_devloop_api_limit_projects import SLUG, WAIT, Installation, ProjectsCase, issue
@@ -679,6 +680,54 @@ class PublicationTests(PublicationCase):
         self.assertEqual(self.run_loop([d.tick]), 0)
         [record] = self.thread('turn')
         self.assertEqual(record['state'], 'incomplete')
+
+    def test_an_untrusted_edit_during_the_wait_stops_the_publication(self):
+        """A text edited by an untrusted author during the wait, then put back as it was: the
+        hash of the request is the same, but the authorization of ``agent:ready`` no longer
+        holds (``_issue_context``, as for an implementation): nothing published, the commit
+        dropped, the issue to the operator as ``untrusted``."""
+        self.clock.at(300, lambda: setattr(self.gh, 'edits', ('2026-11-13T11:00:00Z',
+                                                              'stranger')))
+        d = self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), ['untrusted'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        self.assertEqual(self.gh.labels[TURN], {CFG.labels.needs_operator})
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'incomplete')
+
+    def test_a_push_failed_after_the_wait_is_a_retry_of_the_implementation(self):
+        """The resumed publication meets a transient error of the push: the escalation is that
+        of the implementation (``push_failed``, with its step and key), the commit kept, and the
+        retry pushes it and opens the PR, without a new turn."""
+        push, failed = Dispatcher._push, []
+
+        def transient(d, *args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise TransientPushError('remote: HTTP 503')
+            return push(d, *args, **kwargs)
+        with mock.patch.object(Dispatcher, '_push', transient):
+            d = self.publishing()
+            self.assertEqual(self.gh.created, [])
+            self.assertEqual(self.notices(), ['push_failed'])
+            notice = read_marker(self.gh.thread[TURN][-1]['body'], 'notice')
+            pending = PendingPushes(self.a.state_dir).get(TURN)
+            self.assertEqual((notice['step'], notice['key']), ('implement', pending.key))
+            self.assertTrue(d._retryable(notice, False))
+            # The retry of the operator (``_apply_retry``) on the step and key recorded.
+            self.assertIsNotNone(d._arm_pending_push(TURN, notice['step'], notice['key']))
+            self.gh.labels[TURN] = set()
+            d._do_implement(TURN)
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual([created['head'] for created in self.gh.created],
+                         [f'agent/issue-{TURN}'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'closed')
+        self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
 
 
 class ExpectedPublicationTests(PublicationCase):

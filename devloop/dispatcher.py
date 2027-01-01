@@ -3979,6 +3979,9 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
 
         Nor is the publication of an implementation that a limit of the GitHub API stopped, its
         commit kept (``exc.resumes``, #1262): it resumes after the wait, without a new turn.
+        When it resumes, in the check of an issue in ``agent:working`` without a PR
+        (``stale``), any other error of its publication escalates as one of ``implement``, with
+        the key of the implementation (``exc.key``), so that a retry pushes its commit again.
 
         The escalation of a ``TurnBlocked`` records the ids of the turns it names (``turns``).
         A turn the budget envelope does not cover (``BudgetRefused``, #365, a ``TurnBlocked``
@@ -3998,6 +4001,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             self.log(f'  no escalation: the publication of {exc.kept_push[:12]} resumes after '
                      'the wait of the limit of the GitHub API, without a new turn')
             return
+        key = getattr(exc, 'key', None)
+        if action.kind == 'stale' and isinstance(key, dict) and key.get('step') == 'implement':
+            # The publication of an implementation resumed after a limit of the GitHub API
+            # (``_resume_limited``, #1262): its error is of the implementation, whose step and
+            # key its escalation records, for a retry of the commit kept.
+            action = replace(action, kind='implement')
         lb, t = self.cfg.labels, TEXTS.texts(self.cfg.language)
         reason = t('step_failed', step=action.kind, failure=_failure_text(exc),
                    hint=self._log_hint(exc))

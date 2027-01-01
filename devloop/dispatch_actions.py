@@ -29,7 +29,7 @@ from .choice import (CHOICE_FIELD, IMPLEMENTER, REVIEWERS, TURN, ReviewContext,
 from .choice import check as check_choice
 from .agentchoice import in_effect, pr_changes
 from .dispatch_base import BaseBroken, BaseInstructions, HostTests, InstructionsChanged
-from .dispatch_supervision import CI_ARTIFACT_QUOTA, CI_LOG_MISSING
+from .dispatch_supervision import CI_ARTIFACT_QUOTA, CI_LOG_MISSING, UntrustedChange
 from .context import (MAX_CITED_LOGS, _cli_state_refused, _failure_text, _format_conflicts,
                       _format_findings, _review_failure, _start_failure, _template,
                       _trusted_comments, _worktree_config_refused, _worktree_left, cited_runs,
@@ -984,17 +984,34 @@ class ActionsMixin:
         GitHub API stopped after its turn ended (#1262, ``data['limited']``), without a new turn
         and without an escalation: the push kept, with the records of the turn still to write,
         goes through ``_resume_push`` and its checks, the veto, the protected paths, the branch
-        and the PR. True when it resumed. A request changed since the turn (``changed_input``,
-        as for a retry) drops it, and False leaves the issue to the escalation of an
-        interrupted implementation, as for any other issue in ``agent:working`` without a
-        PR."""
+        and the PR. True when it resumed. The checks of trust of an implementation run first,
+        on the issue read now: an ``agent:ready`` of the supervisor no longer authorized
+        (``_unauthorized_ready``, #943) drops it and stops the issue as ``_do_implement`` does;
+        a text changed by an untrusted author after ``agent:ready``, even put back as it was
+        (``_issue_context``), drops it and raises ``UntrustedChange``. A request changed since
+        the turn (``changed_input``, as for a retry) drops it, and False leaves the issue to the
+        escalation of an interrupted implementation, as for any other issue in
+        ``agent:working`` without a PR. An error of the publication resumed carries the step of
+        the implementation (``exc.key``), so that its escalation is that of ``implement``, for a
+        retry (``_escalate_failure``)."""
         pending = self.pending_pushes.get(number)
         if pending is None or pending.pr or not pending.data.get('limited'):
             return False
+        unauthorized = self._unauthorized_ready(number)
+        if unauthorized:
+            self.pending_pushes.drop(number)
+            self._stop_unauthorized(number, unauthorized)
+            return True
+        try:
+            issue, _ = self._issue_context(number)
+        except UntrustedChange:
+            self.log(f'  the publication of {pending.commit[:12]} kept after a limit of the '
+                     'GitHub API is dropped: the issue is no longer trusted')
+            self.pending_pushes.drop(number)
+            raise
         # The input as a retry reads it (``_current_key``), the base left out (``UNBOUND``), so
         # that it is not fetched.
-        current = dict(pending.key, request=self._request_hash(self.gh.issue_history(number),
-                                                              self.gh.issue_comments(number)))
+        current = dict(pending.key, request=issue['request'])
         changed = changed_input(current, pending.key)
         if changed:
             self.log(f'  the publication of {pending.commit[:12]} kept after a limit of the '

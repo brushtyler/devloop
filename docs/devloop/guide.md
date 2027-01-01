@@ -2453,11 +2453,18 @@ that ended and writes the record of its verification: those two records are kept
 commit instead of being lost, and the publication writes them first, once each, before its
 checks and its push. After the wait, the first tick that finds the issue in `agent:working`
 without a PR resumes the publication instead of escalating an interrupted implementation:
-without a new turn of the agent, with every check of a retry (the request, the veto, the
-protected paths, the branch and its PRs), after a restart too. A request changed during the
+without a new turn of the agent, with the checks of trust of an implementation (the text
+changed by an untrusted author after `agent:ready`, even when put back as it was, and the
+authorization of the supervisor) and every check of a retry (the request, the veto, the
+protected paths, the branch and its PRs), after a restart too. A text no longer trusted drops
+the commit kept and goes to the operator as `untrusted`; an authorization of the supervisor
+that no longer holds drops it and stops the issue as at its start. A request changed during the
 wait drops the commit kept, as it refuses a retry, and the issue goes to the operator as an
-interrupted implementation (`interrupted`); the record of the turn, no longer kept, is then
-marked incomplete. A fix or a sync stopped by a limit is kept and escalated as before.
+interrupted implementation (`interrupted`); in these cases the record of the turn, no longer
+kept, is then marked incomplete. Any other error of the publication resumed escalates as one of
+the implementation, with its step and key and the commit kept (`push_failed` for the push,
+`failure` otherwise): `/devloop retry` pushes that commit again, without a new turn. A fix or a
+sync stopped by a limit is kept and escalated as before.
 
 **Routing.** With `[merge].mode = "auto"` a non-critical escalation adds
 `agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`.
