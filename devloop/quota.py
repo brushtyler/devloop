@@ -277,6 +277,33 @@ def _valid_groups(raw):
     return found
 
 
+def open_shared_lock(path, mode=0o644):
+    """The descriptor of the lock ``path`` shared by the devloop users of the host, read-only
+    (all ``flock`` needs) and never through a symlink: the repository lock (ADR 0006, R8) and
+    the registry of the disk reservations (``diskspace.Reservations``, #1255). A lock that
+    exists is opened as it is, without ``O_CREAT``: devloop neither creates nor replaces it, and
+    leaves its owner and its mode alone; in a sticky directory writable by a group, Linux with
+    ``fs.protected_regular=2`` refuses ``O_CREAT`` on a file of another user even when it
+    exists. Only a missing one is created, with ``O_EXCL``, and given ``mode`` whatever the
+    umask: the other devloop users open it too. ``OSError`` when it cannot be opened."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        return os.open(path, flags)
+    except FileNotFoundError:
+        pass
+    try:
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+        # Another dispatcher created it in between: it is theirs, opened as it is.
+        return os.open(path, flags)
+    try:
+        os.fchmod(fd, mode)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 class LockedState:
     """A JSON file of ``state_dir`` read (``_read`` of the subclass) under the exclusive
     ``flock`` of its lock file, and written back (``_write``) atomically when changed: the

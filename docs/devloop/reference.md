@@ -1399,7 +1399,10 @@ reservations of the other preparations running there, those of the parallel acti
 count the same free space. Each dispatcher records its own reservations there, in
 `disk-reservations-<owner>.json` (`owner` named after its `state_dir`), a file only it writes and
 the others read (mode `0644`), and counts those of every other file of the registry on the same
-filesystem. The registry is the `state_dir`, so the reservations of one project, unless
+filesystem. The lock is opened read-only, never through a symlink, and, as the repository lock,
+without `O_CREAT` when it exists: in the shared registry, a sticky directory writable by a group,
+Linux with `fs.protected_regular=2` refuses `O_CREAT` on the lock another project's user created.
+Only a missing one is created, with `O_EXCL` and mode `0644`. The registry is the `state_dir`, so the reservations of one project, unless
 `registry_dir` names a directory shared by the projects whose worktrees share the filesystem:
 with the same `registry_dir` in their overlays, no two of them count the same free space either.
 Without it another project on the same filesystem counts only through the space it uses. It is

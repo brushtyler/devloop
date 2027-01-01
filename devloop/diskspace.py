@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .quota import LockedState
+from .quota import LockedState, open_shared_lock
 
 # In the directory of the registry: the file of each dispatcher, named after its state_dir, and
 # the lock they all take.
@@ -203,18 +203,10 @@ class Reservations(LockedState):
 
     def _open_lock(self):
         """The lock of the registry, opened for reading, which is all ``flock`` needs: the
-        dispatcher of another project may have created it. The one this dispatcher creates is
-        readable by the others (``MODE``), whatever its umask."""
-        fd = os.open(self._lock_path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     MODE)
-        try:
-            info = os.fstat(fd)
-            if info.st_uid == os.geteuid() and info.st_mode & 0o777 != MODE:
-                os.fchmod(fd, MODE)
-        except OSError:
-            os.close(fd)
-            raise
-        return os.fdopen(fd, 'rb')
+        dispatcher of another project may have created it, and one that exists is opened
+        without ``O_CREAT`` (``quota.open_shared_lock``, as the repository lock). The one this
+        dispatcher creates is readable by the others (``MODE``), whatever its umask."""
+        return os.fdopen(open_shared_lock(self._lock_path, MODE), 'rb')
 
     @contextmanager
     def _locked(self):

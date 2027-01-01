@@ -217,6 +217,32 @@ class ReservationTests(unittest.TestCase):
         with self.assertRaises(StateError):
             self.store(two, registry=registry).reserve('/a/p2/issue-4', MIB, MIB)
 
+    def test_the_lock_of_the_registry_made_by_another_user_is_opened_without_o_creat(self):
+        # R3-1: in the registry of the runbook, a sticky directory writable by a group, Linux
+        # with fs.protected_regular=2 refuses O_CREAT on the lock another dispatcher's user
+        # created, even when it exists. Simulated: any O_CREAT on an existing file is refused.
+        registry = self.state / 'registry'
+        registry.mkdir()
+        lock = registry / 'disk-reservations.lock'
+        lock.write_text('')
+        lock.chmod(0o640)
+        inode = lock.stat().st_ino
+        real, calls = os.open, []
+
+        def protected(path, flags, *args, **kwargs):
+            calls.append(flags)
+            if flags & os.O_CREAT and os.path.exists(path):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real(path, flags, *args, **kwargs)
+        store = self.store(self.state / 'two', registry=registry)
+        with mock.patch('os.open', protected):
+            key, _ = store.reserve('/a/p2/issue-1', 6 * MIB, 3 * MIB)
+        self.assertIsNotNone(key)
+        self.assertFalse(calls[0] & os.O_CREAT)
+        self.assertTrue(calls[0] & os.O_NOFOLLOW)
+        # Left as it is: neither replaced nor given another mode.
+        self.assertEqual((lock.stat().st_ino, lock.stat().st_mode & 0o777), (inode, 0o640))
+
     def test_the_reservation_of_a_process_gone_counts_no_longer(self):
         gone = set()
         store = self.store(alive=lambda pid: pid not in gone)
