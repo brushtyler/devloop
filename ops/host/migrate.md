@@ -6827,6 +6827,120 @@ versione di prima, che rimettono l'helper e la copia di prima, poi la sentinella
 pin della versione di prima. Uno `stream.cursor.next` rimasto nello `STATE_DIRECTORY` della
 sentinella non lo legge la copia di prima, e non ha effetto.
 
+## Qualificare un candidato dell'attesa sul limite dell'API (#1259)
+
+Procedura a richiesta, in sola lettura, per qualificare un commit candidato prima di farne il tag
+che porta a un progetto con la sorgente a un tag (`SOURCE_REF`) l'attesa sul limite dell'API di
+GitHub: l'attesa condivisa dai processi di un progetto (PR #1164), i checkpoint delle letture
+paginate (PR #1222) e il riuso delle letture di un tick (PR #1229), dopo i dispatcher della stessa
+installazione usciti con codice 4 per la quota dell'API esaurita, condivisa dai progetti serviti
+(#1158). Il riferimento comune minimo è `37c9d438e5d9`, il primo commit di `main` che contiene
+le tre PR; un candidato successivo si qualifica con gli stessi passi. Come procedura a richiesta,
+se questo titolo compare nell'elenco stampato prima del passo 1 della procedura del tag, al suo
+passo 3 si salta.
+
+La procedura non ferma servizi, non apre la manutenzione, non cambia parametri, overlay, limiti o
+policy, non crea tag e non fa pin, e non tocca lo `state_dir` di nessun progetto: ogni progetto
+resta sul proprio. La scelta e la creazione del tag, i passi sull'host, la manutenzione e il pin
+restano all'operatore e all'agent dell'host, con [Un progetto con la sorgente a un tag nuovo
+(#666)](#un-progetto-con-la-sorgente-a-un-tag-nuovo-666): i passi sull'host di ogni progetto sono
+quelli, con le sezioni che si ricavano dall'elenco stampato prima del suo passo 1. Se il collaudo
+trova un difetto, il candidato non si qualifica: il difetto si descrive in un'issue di seguito, e
+sull'host non si cambia nulla.
+
+Si usano i soli nomi dei parametri: `<checkout>` è il checkout dell'operatore di
+`brushtyler/devloop`, aggiornato con `git -C <checkout> fetch origin --tags`; `<candidato>` il
+commit candidato, uno SHA completo; `<checkout del candidato>` un worktree di `<checkout>` fermo su
+`<candidato>`; `<parametri>` il file di parametri di un progetto da portare al tag;
+`<DEVLOOP_COMMAND>` e `<SYSTEMD_DIR>` i valori di `DEVLOOP_COMMAND` e `SYSTEMD_DIR` che gli script
+ricavano da `<parametri>` (`ops/params.env.example`). Nei
+testi pubblicati si riportano gli esiti, i codici di uscita e i numeri delle versioni, senza
+percorsi, utenti o progetti dell'host (#583).
+
+### Comandi
+
+1. **il worktree del candidato**, creato la prima volta e poi riusato; `status` non stampa nulla:
+
+   ```bash
+   git -C <checkout> worktree add --detach <checkout del candidato> '<candidato>'   # la prima volta
+   git -C <checkout del candidato> checkout --detach '<candidato>'                  # le volte successive
+   git -C <checkout del candidato> status --porcelain
+   ```
+
+2. **le PR richieste**: ognuno dei comandi esce con codice 0. I primi tre confermano i merge di PR
+   #1164, #1222 e #1229 nel candidato, il quarto che il candidato ha il collaudo di #1259. Un
+   codice diverso da 0 vuol dire che il candidato non si qualifica: ci si ferma e lo si dice
+   all'operatore:
+
+   ```bash
+   git -C <checkout> merge-base --is-ancestor e13af519cff39d81004c56bf78f29f09c457985f '<candidato>'
+   git -C <checkout> merge-base --is-ancestor 1221e9011300f72dd983b6a39da2c9eec1138b50 '<candidato>'
+   git -C <checkout> merge-base --is-ancestor f5aa1934a2b866ddd7c11423a0b7541a19d9062a '<candidato>'
+   git -C <checkout> cat-file -e '<candidato>:tests/test_devloop_api_limit_rollout.py'
+   ```
+
+3. **i test del collaudo**, dal worktree del candidato, un modulo alla volta, senza rete e senza
+   root: ognuno esce con codice 0 e la sua ultima riga comincia con `OK` (`OK (expected
+   failures=1)` per `test_devloop_api_limit_projects.py`, il cui `ExpectedTests` segna la chiamata
+   che il secondo progetto manda ancora durante l'attesa del primo, #1246):
+
+   ```bash
+   cd <checkout del candidato>
+   python3 -m unittest discover -s tests -p 'test_devloop_api_limit_rollout.py'
+   python3 -m unittest discover -s tests -p 'test_devloop_api_limit_projects.py'
+   python3 -m unittest discover -s tests -p 'test_devloop_api_limit.py'
+   python3 -m unittest discover -s tests -p 'test_devloop_api_pages.py'
+   python3 -m unittest discover -s tests -p 'test_devloop_tick_reads.py'
+   ```
+
+   Il primo modulo è il collaudo del loop: due progetti della stessa installazione, ciascuno con il
+   suo `state_dir`; tre tick fermati dal limite (403 con la quota a zero), poi un tick riuscito,
+   che riprende la lettura dal suo checkpoint, ritrova il turno rimasto aperto e confronta gli
+   eventi con il cursore; ogni commento, label, record ed evento una volta sola; l'arresto del
+   servizio durante l'attesa, con il riavvio che aspetta il resto; un errore definitivo, non di
+   quota, che ferma il loop con codice 4 senza attese. I suoi `BrokenTests` verificano che quei
+   controlli falliscono se si toglie la conservazione dei checkpoint o dei cursori, o se l'errore
+   definitivo diventa un'attesa. Gli altri moduli sono quelli delle tre PR e di #1247.
+
+4. **la versione condivisa** del comando `devloop` e delle unità della manutenzione ([Le versioni
+   dei file condivisi dell'host (#916)](#le-versioni-dei-file-condivisi-dellhost-916)): i primi tre
+   comandi la stampano per il candidato, gli altri tre per i file installati:
+
+   ```bash
+   git -C <checkout> show '<candidato>:ops/host/devloop-command' | grep -m 1 '^# devloop-shared-version: '
+   git -C <checkout> show '<candidato>:ops/host/devloop-maintenance@.service' | grep -m 1 '^# devloop-shared-version: '
+   git -C <checkout> show '<candidato>:ops/host/devloop-maintenance@.timer' | grep -m 1 '^# devloop-shared-version: '
+   grep -m 1 '^# devloop-shared-version: ' <DEVLOOP_COMMAND>
+   grep -m 1 '^# devloop-shared-version: ' <SYSTEMD_DIR>/devloop-maintenance@.service
+   grep -m 1 '^# devloop-shared-version: ' <SYSTEMD_DIR>/devloop-maintenance@.timer
+   ```
+
+   Con la versione del candidato uguale o più recente, il setup del tag riscrive il file se è
+   diverso, e tutti i progetti dell'host usano quello; con una installata più recente lo lascia
+   com'è con una riga `ATTENZIONE`, e il progetto usa il comando più nuovo (#916). Un file
+   installato senza la riga, o un candidato senza, vuol dire che l'host o il candidato sono di
+   prima di #916: ci si ferma e si chiede all'operatore;
+
+5. **il dry-run del setup** del progetto, dal worktree del candidato, come root: con `--dry-run`
+   gli script stampano le azioni senza farle. `setup-supervisor.sh` solo per un progetto con il
+   supervisore:
+
+   ```bash
+   sudo bash <checkout del candidato>/ops/host/setup-devloop.sh --params <parametri> --dry-run
+   sudo bash <checkout del candidato>/ops/host/setup-supervisor.sh --params <parametri> --dry-run
+   ```
+
+   Ognuno esce con codice 0, senza nessun `ERRORE`; le sole righe `ATTENZIONE` sui file condivisi
+   sono quelle che il passo 4 spiega. Le azioni sono quelle che il passo 3 della procedura del tag
+   farà con le sezioni del suo elenco; un percorso, un utente o un servizio che non è di
+   `<parametri>` vuol dire che l'host non corrisponde ai parametri: ci si ferma e si chiede
+   all'operatore.
+
+Con tutti i passi riusciti il candidato è qualificato: l'operatore può farne il tag ([Releases of
+devloop](../../docs/devloop/guide.md#releases-of-devloop)) e portarlo a ogni progetto con la
+procedura del tag. Il worktree del candidato, se non serve più, si toglie con `git -C <checkout>
+worktree remove <checkout del candidato>`.
+
 ## Configurazione di ssdlc nel suo file di progetto
 
 Con l'ADR 0006, R3, `devloop/config.toml` non contiene più i fatti di ssdlc né le restrizioni che
