@@ -15,7 +15,10 @@ a later head no longer has (``_integrity_check`` of the dispatcher). A hit that 
 (assertions removed, Java tests removed) carries the lines of the base it removes, each named by
 its text, its rank among the lines of the base file with that text and the digest of that file
 (``Hit.removed``, ``identify``): a withdrawn finding covers those lines on the same base, and a
-later head is a new hit only for the lines it removes beyond them (``beyond``, #986).
+later head is a new hit only for the lines it removes beyond them (``beyond``, #986). When the
+merge base changes (the base branch merged into the PR), a line it covers on the former base is
+carried to the new one only when the alignment of the two texts of the file names it uniquely
+(``carry``, #1215).
 
 An intended hit is closed ``withdrawn`` with a citation (``parse_citation``): a reviewer in its
 assessment of the finding, or the supervisor with ``/devloop finding``. The dispatcher checks that
@@ -28,6 +31,7 @@ test paths, rules and thresholds with ``[integrity]`` (``Integrity``, ``config.p
 """
 
 import dataclasses
+import difflib
 import fnmatch
 import hashlib
 import re
@@ -168,23 +172,20 @@ def identify(hit, base):
     (``base_digest``). Two lines of the base with the same text are thus two lines; and a rank
     names a line only in the base it was taken in: a base whose file changed (the base branch
     merged into the PR) has every line as another one, which no finding covers yet, since its
-    ranks can name other lines with as many of the same text. Without ``base``, or when
+    ranks can name other lines with as many of the same text; only ``carry`` takes a covered
+    line to the new base, when the alignment names it uniquely (#1215). Without ``base``, or when
     ``base`` does not hold a line where the diff says, the hit keeps no lines, and its finding
     covers it by its fingerprint only, as one written before #986."""
     if not hit.removed:
         return hit
     if base is None:
         return dataclasses.replace(hit, removed=())
-    ranks, numbers = {}, Counter()
-    for n, text in enumerate(base.split('\n'), start=1):
-        digest = line_digest(text)
-        ranks[n] = (digest, numbers[digest])
-        numbers[digest] += 1
-    tag, named = base_digest(base), []
+    lines = [line_digest(text) for text in base.split('\n')]
+    names, named = _names(lines, base_digest(base)), []
     for line, digest in hit.removed:
-        if ranks.get(line, ('',))[0] != digest:
+        if not 0 < line <= len(lines) or lines[line - 1] != digest:
             return dataclasses.replace(hit, removed=())
-        named.append((line, f'{digest}:{ranks[line][1]}@{tag}'))
+        named.append((line, names[line - 1]))
     return dataclasses.replace(hit, removed=tuple(named))
 
 
@@ -193,6 +194,116 @@ def base_digest(base):
     it is (SHA-256, 12 hex characters): the base an identity of ``identify`` is taken in, so
     that a withdrawal covers its lines on the same base only (#986)."""
     return hashlib.sha256(base.encode()).hexdigest()[:12]
+
+
+def _aligned(old, new):
+    """``{i: j}``: the lines of ``old`` (a list of digests) that the alignment of ``difflib``
+    keeps unchanged in ``new``, by their index, with their index in ``new``."""
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    return {block.a + k: block.b + k for block in matcher.get_matching_blocks()
+            for k in range(block.size)}
+
+
+def _names(digests, tag):
+    ranks, names = Counter(), []
+    for digest in digests:
+        names.append(f'{digest}:{ranks[digest]}@{tag}')
+        ranks[digest] += 1
+    return names
+
+
+def _window(lines, at, size):
+    """The lines within ``size`` of ``at``, None past the ends of the file."""
+    return tuple(lines[n] if 0 <= n < len(lines) else None
+                 for n in range(at - size, at + size + 1))
+
+
+def _matches(lines, window, size):
+    return [n for n in range(len(lines))
+            if lines[n] == window[size] and _window(lines, n, size) == window]
+
+
+def _reach(old, i, new, j, step):
+    """How many lines, from the line ``i`` of ``old`` and the line ``j`` of ``new`` towards
+    ``step`` (-1 before, 1 after), are the same in both, the end of both files counting as one
+    more line the same."""
+    reach = 0
+    while True:
+        reach += 1
+        a, b = i + step * reach, j + step * reach
+        a = old[a] if 0 <= a < len(old) else None
+        b = new[b] if 0 <= b < len(new) else None
+        if a != b:
+            return reach - 1
+        if a is None:
+            return reach
+
+
+def _beaten(reach, other):
+    """Whether the context ``other`` (the lines the same before and after a rival pair) keeps
+    ``reach``, that of the pair to tell apart, from being the one: it is not fewer on one side
+    and no more on the other."""
+    return other[0] > reach[0] or other[1] > reach[1] or other == reach
+
+
+def _told_apart(old, i, new, j):
+    """Whether the line ``j`` of ``new`` and the line ``i`` of ``old`` (lists of digests) are
+    the one pair of lines that match by their context (#1215), on both sides: the line before
+    and the line after ``j`` are the same as around ``i``; of every other line of ``new`` with
+    the same three lines, the lines the same as around ``i``, before and after it, are no more
+    than around ``j`` on either side, and fewer on one; and of every other line of ``old`` with
+    the same three lines, the lines the same as around ``j`` are no more than around ``i`` on
+    either side, and fewer on one. A line alone in its file with its text is thus still named
+    by its neighbours; another test ``new`` adds with the same neighbours, a blank line and the
+    end of its block say, gives way to the lines farther away that differ (its
+    initialisation); while a block of the same text copied next to it, which matches the former
+    file farther on one side and less on the other, or a context ``new`` changed, is not. Nor
+    is a line ``new`` keeps of two of ``old`` with the same text and neighbours, when it
+    matches one farther before it and the other farther after it: the new base may have
+    dropped either, so which one it kept cannot be told."""
+    near = _window(old, i, 1)
+    if _window(new, j, 1) != near:
+        return False
+    reach = (_reach(old, i, new, j, -1), _reach(old, i, new, j, 1))
+    for k in _matches(new, near, 1):
+        if k != j and _beaten(reach, (_reach(old, i, new, k, -1), _reach(old, i, new, k, 1))):
+            return False
+    for k in _matches(old, near, 1):
+        if k != i and _beaten(reach, (_reach(old, k, new, j, -1), _reach(old, k, new, j, 1))):
+            return False
+    return True
+
+
+def carry(identities, old, new):
+    """``{identity: identity}`` (#1215): the identities (``identify``) of ``identities`` taken in
+    ``old``, the text of a file at a former merge base of the PR, that name a line ``new``, the
+    text of that file at the merge base now, keeps unchanged, with their identity in ``new``. A
+    line is carried only when its match is unique in ``new`` and in ``old``: the alignment of
+    the two texts from their start and the one from their end keep it at the same line of
+    ``new``, and the smallest context the same around both lines that tells each apart from the
+    lines of the same text in its file, at least the line before and the one after it
+    (``_told_apart``), exists: the same line in another test ``new`` adds, with other
+    neighbours, near or farther away, does not stop it.
+    A line ``new`` changed or dropped, one the alignments place apart, one whose context
+    ``new`` changed or repeats (a block of the same text added next to it, say), or one of two
+    of ``old`` that ``new`` reduced to one without telling which it kept, is not carried: its
+    removal is a new hit, as before. An identity of another base than ``old`` is never
+    carried."""
+    a = [line_digest(t) for t in old.split('\n')]
+    b = [line_digest(t) for t in new.split('\n')]
+    forward = _aligned(a, b)
+    backward = {len(a) - 1 - i: len(b) - 1 - j
+                for i, j in _aligned(a[::-1], b[::-1]).items()}
+    at = {name: i for i, name in enumerate(_names(a, base_digest(old)))}
+    names, carried = _names(b, base_digest(new)), {}
+    for identity in identities:
+        i = at.get(identity)
+        j = forward.get(i)
+        if i is None or j is None or backward.get(i) != j:
+            continue
+        if _told_apart(a, i, b, j):
+            carried[identity] = names[j]
+    return carried
 
 
 def beyond(hit, covered):
