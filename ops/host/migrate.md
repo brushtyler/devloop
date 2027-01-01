@@ -6904,8 +6904,46 @@ sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> -
 sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dry-run
 ```
 
-La differenza effettiva sono le righe `[dry-run] scriverebbe …` e `[dry-run]` dei comandi, che si
-confrontano con quelle attese fra `v0.8.0` e `<tag nuovo>`, per `setup-supervisor.sh`:
+La differenza effettiva sono le righe `[dry-run] scriverebbe …`, `[dry-run]` dei comandi e
+`ATTENZIONE` di ciascun output, che si confrontano con quelle attese fra `v0.8.0` e `<tag nuovo>`,
+qui per `v0.10.0`. Ogni elenco vale per l'output dello script che nomina. `setup-project.sh` esegue
+con `--dry-run`, nell'ordine, `setup-devloop.sh`, `setup-agent-user.sh` e `setup-supervisor.sh`: il
+suo output è quello dei tre, e ogni sua parte si confronta con l'elenco del suo script; le righe
+finali dei passi a mano rimasti non sono azioni.
+
+Per `setup-devloop.sh` (il primo dry-run, e la prima parte di `setup-project.sh`):
+
+- **l'avviatore**: la riga `[dry-run] installerebbe LAUNCHER_DIR/devloop-pinned …` c'è a ogni
+  esecuzione, con il `SOURCE_REF` di `<parametri>`: `v0.8.0` prima del passo 2.2 di `#1114`,
+  `<tag nuovo>` dopo;
+- **i file del progetto**, che cambiano fra i modelli di `v0.8.0` e di `v0.10.0`: il file del
+  progetto del comando devloop `DEVLOOP_PROJECTS_DIR/params-<progetto>.env`, senza
+  `COORDINATOR_USER`, e la mappa delle sostituzioni `<STATE_DIR>/redactions.json` (#583), senza i
+  parametri del coordinatore (ADR 0013, passo 5);
+- **l'unità del dispatcher** `SYSTEMD_DIR/devloop@.service`, comune ai progetti dell'host e senza
+  versione: con quella di `v0.8.0` la riga `scriverebbe` aggiunge solo `NotifyAccess=main` (#978)
+  con il suo commento, seguita da `systemctl daemon-reload`, e non cambia nulla per un dispatcher
+  che non la usa; già portata al tag da un altro progetto, `è già aggiornato`. Un'altra
+  differenza, per esempio l'unità più recente di un altro progetto, ferma la preparazione;
+- **gli aggiornamenti condizionali dei componenti condivisi** (#916): `DEVLOOP_COMMAND`,
+  `SYSTEMD_DIR/devloop-maintenance@.service` e `SYSTEMD_DIR/devloop-maintenance@.timer`, che
+  `put_shared_template` decide dalla versione installata. Con la stessa del tag (8 per il comando
+  e 1 per le due unità, in `v0.10.0`), `è già aggiornato`, o `scriverebbe` se il contenuto è
+  diverso; con una più recente, `ATTENZIONE` e il file resta com'è, come al passo 1; senza una
+  versione leggibile (i file di `v0.8.0`), `ATTENZIONE` anche lì, e ci si ferma per l'operatore,
+  perché per FAD non si usa `--replace-newer`.
+
+Restano com'erano in `v0.8.0`, e non compaiono fra le scritture: `TMPFILES_FILE`, l'unità
+dell'avviso `SYSTEMD_DIR/devloop-failed@.service`, la drop-in `project.conf` di `<SERVICE_NAME>`,
+l'overlay `config.local.toml` (dell'operatore, che il setup non tocca) e `.claude/settings.json`
+dell'utente di devloop; e nemmeno `systemctl enable --now` del timer della manutenzione, abilitato
+già da `v0.8.0` (#705).
+
+Per `setup-agent-user.sh` (la seconda parte di `setup-project.sh`): nessuna azione nuova. Lo script,
+`ops/host/sudoers-agent` e i modelli che installa sono gli stessi in `v0.8.0` e in `v0.10.0`: una
+sua riga che scrive un file, un sudoers o un'ACL è fuori elenco.
+
+Per `setup-supervisor.sh` (il secondo dry-run, e l'ultima parte di `setup-project.sh`):
 
 - **le copie di root**, il centro del passo: `SUPERVISOR_OPS_DIR/lib.sh`,
   `SUPERVISOR_OPS_DIR/host/role-wait.sh` (con `--deliver tmux`), `SUPERVISOR_OPS_DIR/host/mailbox.sh`,
@@ -6913,16 +6951,18 @@ confrontano con quelle attese fra `v0.8.0` e `<tag nuovo>`, per `setup-superviso
   `WATCHDOG_OPS_DIR/host/role-watchdog.sh` e `WATCHDOG_OPS_DIR/host/role-sentinel.sh`;
 - **le unità del watchdog, della sentinella e della pulizia di done/** con le loro drop-in, e le
   sessioni all'avvio e il riavvio periodico (#926, #950) con le istruzioni persistenti del ruolo
-  (#949) e la fiducia nella copia dei runbook (#1013), che le sezioni introdotte dopo `v0.8.0`
-  spiegano; le righe `systemctl enable --now` di watchdog e sentinella ci sono a ogni esecuzione;
+  (#949) e la fiducia di Claude Code nel clone (#925) e nella copia dei runbook (#1013), che le
+  sezioni introdotte dopo `v0.8.0` spiegano, con i loro `systemctl daemon-reload`; le righe
+  `systemctl enable --now` di watchdog e sentinella ci sono a ogni esecuzione;
 - **il sudoers del supervisore**: fra `v0.8.0` e `v0.10.0` cambia solo per la regola di #1050
   (l'utente di devloop mittente di `to-operator/`, con `mailbox.sh send --to operator` della copia
   di root, e nient'altro). È l'unico permesso nuovo, del tag e non di #1254: non cambia i permessi
   del supervisore, e l'operatore lo autorizza con il rollout, o sceglie un tag senza.
 
 Non devono comparire scritture di utenti, gruppi, ACL, key_dir, chiavi delle app o dell'overlay:
-l'identità e i permessi del supervisore restano quelli di prima. Un'azione fuori da questo elenco,
-o un percorso, un utente o un servizio che non è di `<parametri>`, ferma la preparazione. Sull'issue
+l'identità e i permessi del supervisore restano quelli di prima. Un'azione fuori dall'elenco del
+suo script, o un percorso, un utente o un servizio che non è di `<parametri>`, ferma la
+preparazione. Sull'issue
 si riporta l'elenco delle righe con i soli nomi dei parametri, senza i valori dell'host.
 
 ### 3. La prova di consegna su FAD

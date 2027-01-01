@@ -16,6 +16,7 @@ Not part of the split of the tests of ``ops/`` (#977, ``NOT_SPLIT`` of
 import datetime
 import fcntl
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -2709,6 +2710,73 @@ class CodexWakeDocsTests(unittest.TestCase):
         for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, step)
+
+
+class FadDryRunDifferenceTests(OpsTestCase):
+    """#1254: the expected difference of the dry-runs in step 2 of the section of FAD names, for
+    each script setup-project.sh runs, what that script writes: an update of setup-devloop.sh the
+    list leaves out (the unit of the dispatcher, for one) fails here."""
+
+    HEADING = '## Il risveglio nativo del supervisore Codex di FAD da v0.8.0 (#1254)'
+
+    def part(self, script):
+        """The text of step 2 for ``script``, from its «Per `script`» to the next one."""
+        step = ROOT_STEPS.section(self.HEADING)
+        start = step.index(f'Per `{script}`')
+        ends = [i for i in (step.find('\nPer `', start), step.find('\n### 3.', start)) if i > 0]
+        return ' '.join(step[start:min(ends)].split())
+
+    def test_each_script_setup_project_runs_has_its_list(self):
+        scripts = re.search(r'^SCRIPTS=\(([^)]*)\)$',
+                            (OPS / 'host/setup-project.sh').read_text(), re.M).group(1).split()
+        self.assertEqual(scripts, ['setup-devloop.sh', 'setup-agent-user.sh', 'setup-supervisor.sh'])
+        flat = ' '.join(ROOT_STEPS.section(self.HEADING).split())
+        self.assertIn("nell'ordine, `setup-devloop.sh`, `setup-agent-user.sh` e "
+                      '`setup-supervisor.sh`', flat)
+        for script in scripts:
+            with self.subTest(script=script):
+                self.assertTrue(self.part(script))
+
+    def test_every_file_setup_devloop_writes_is_in_its_list(self):
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_WATCHDOG,
+                                              FAKE_SENTINEL, FAKE_DEVLOOP))
+        params = self.project_params(PROJECT='fad', DEVLOOP_USER=FAKE_DEVLOOP,
+                                     AGENT_USER=FAKE_AGENT, SUPERVISOR_USER=FAKE_SUPERVISOR)
+        values = self.resolved(params, 'DEVLOOP_COMMAND', 'TMPFILES_FILE')
+        done = self.run_script('host/setup-devloop.sh', '--dry-run', '--params', str(params))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        names = {values['DEVLOOP_COMMAND']: 'DEVLOOP_COMMAND',
+                 values['TMPFILES_FILE']: 'TMPFILES_FILE'}
+        written = {names.get(dest) or Path(dest).name.replace('fad', '<progetto>')
+                   for dest in re.findall(r'^  \[dry-run\] scriverebbe (\S+) \(mode',
+                                          done.stdout, re.M)}
+        self.assertLessEqual(
+            {'devloop@.service', 'params-<progetto>.env', 'redactions.json', 'DEVLOOP_COMMAND',
+             'devloop-maintenance@.service', 'devloop-maintenance@.timer',
+             'devloop-failed@.service', 'project.conf', 'TMPFILES_FILE'}, written)
+        part = self.part('setup-devloop.sh')
+        for token in sorted(written):
+            with self.subTest(written=token):
+                self.assertRegex(part, '[`/]' + re.escape(token) + '`')
+
+        # What changes from the models of v0.8.0 is among the expected lines, with the
+        # conditional updates of the shared files; what stays as it was comes after.
+        expected, unchanged = part.split("Restano com'erano")
+        for token in ('installerebbe LAUNCHER_DIR/devloop-pinned', 'params-<progetto>.env',
+                      'COORDINATOR_USER', 'redactions.json', 'devloop@.service',
+                      'NotifyAccess=main', 'systemctl daemon-reload', 'put_shared_template',
+                      'DEVLOOP_COMMAND', 'devloop-maintenance@.service',
+                      'devloop-maintenance@.timer', 'ATTENZIONE', '`è già aggiornato`'):
+            with self.subTest(expected=token):
+                self.assertIn(token, expected)
+        for token in ('TMPFILES_FILE', 'devloop-failed@.service', 'project.conf',
+                      'config.local.toml', 'settings.json', 'systemctl enable --now'):
+            with self.subTest(unchanged=token):
+                self.assertIn(token, unchanged)
+        # The changes the list names are those of the models of this checkout.
+        self.assertIn('NotifyAccess=main\n', (OPS / 'host/devloop@.service').read_text())
+        self.assertNotIn('COORDINATOR_USER', (OPS / 'host/devloop-command-project').read_text())
+        self.assertNotIn('COORDINATOR', self.redactions(params))
 
 
 # Do not let unittest re-run the imported classes from the split modules.
