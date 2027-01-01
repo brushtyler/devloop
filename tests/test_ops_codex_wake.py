@@ -16,6 +16,7 @@ Not part of the split of the tests of ``ops/`` (#977, ``NOT_SPLIT`` of
 import datetime
 import fcntl
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -1027,6 +1028,91 @@ esac''')
         self.assertIn(session, beat_session.read_text())
 
         # Watchdog sees healthy supervisor with live wait and no anomaly.
+        wd = self.run_watchdog(proj)
+        self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
+        self.assertIn('supervisore ok', wd.stdout)
+        self.assertNotIn("avviso all'operatore:", wd.stdout)
+
+    def test_fad_synthetic_mailbox_trial_single_delivery_busy_preserved_and_rearm(self):
+        """The delivery trial of FAD (#1254, ops/host/migrate.md, section 3), on synthetic
+        messages: with the wait armed and the pane busy no key is sent and the messages stay;
+        with the pane free, exactly one delivery for both; a message written during the turn is
+        returned at once by the re-arm, without keys; after the supervisor archives them, the
+        re-arm renews the heartbeat and the watchdog sees the supervisor healthy."""
+        proj = self.make_project('fad')
+        session = proj['session']
+        box = proj['coord'] / 'to-supervisor'
+        beat = proj['coord'] / 'heartbeat/supervisor'
+        beat_lock = proj['coord'] / 'heartbeat/supervisor.lock'
+        beat_wait = proj['coord'] / 'heartbeat/supervisor.wait'
+        delivered = proj['coord'] / 'heartbeat/supervisor.delivered'
+        delivery_ok = proj['coord'] / 'heartbeat/supervisor.delivery-ok'
+        failed_marker = proj['coord'] / 'heartbeat/supervisor.delivery-failed'
+
+        # The turn ends with the wait armed; the pane is still busy.
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0',
+                             '--delivery-timeout', '10', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(_lock_held(beat_lock))
+        first_beat = int(beat.read_text().split()[0])
+        self.set_pane(session, 'Working (3s • Esc to interrupt)\n')
+
+        # Full mailbox, busy session: two synthetic messages, no key, both kept.
+        first = box / '20270101T100000Z-prova1254a.txt'
+        second = box / '20270101T100001Z-prova1254b.txt'
+        first.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        second.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        time.sleep(1.5)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(first.exists() and second.exists())
+        self.assertFalse(failed_marker.exists())
+
+        # Free session: a single delivery for both messages, which stay in the mailbox.
+        self.set_pane(session, '› \n? for shortcuts\n')
+        self.wait_delivered(proj, 'synthetic messages delivered once the pane is free')
+        keys = self.sent_keys(session)
+        self.assertEqual(len(keys), 2, keys)
+        self.assertTrue(keys[0].startswith('LITERAL:[devloop-wake progetto=fad]'), keys)
+        self.assertIn('casella: 2 messaggi', keys[0])
+        self.assertEqual(keys[1], 'KEY:Enter')
+        wake = (proj['mine'] / 'last-wake.txt').read_text()
+        self.assertIn(first.name, wake)
+        self.assertIn(second.name, wake)
+        self.until(lambda: delivered.exists() and not beat_wait.exists(), 'delivery recorded')
+        self.assertIn(' tmux', delivery_ok.read_text())
+        self.assertFalse(failed_marker.exists())
+        self.assertTrue(first.exists() and second.exists())
+        time.sleep(1)
+        self.assertEqual(len(self.sent_keys(session)), 2, self.sent_keys(session))
+
+        # During the turn a third message arrives: the re-arm returns it at once, without keys.
+        self.clear_keys(session)
+        (box / 'done' / first.name).write_bytes(first.read_bytes())
+        first.unlink()
+        (box / 'done' / second.name).write_bytes(second.read_bytes())
+        second.unlink()
+        third = box / '20270101T100100Z-prova1254c.txt'
+        third.write_text('Prova sintetica di consegna (#1254): nessuna azione.\n')
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'casella: 1 messaggi in {box}: {third.name}', done.stdout)
+        self.assertEqual(self.sent_keys(session), [])
+        self.assertTrue(third.exists())
+        self.assertFalse(_lock_held(beat_lock))
+
+        # The supervisor archives it, ends the turn and re-arms: heartbeat renewed, lock held.
+        (box / 'done' / third.name).write_bytes(third.read_bytes())
+        third.unlink()
+        time.sleep(1.1)
+        done = self.run_wait(proj, '--deliver', 'tmux', '--coalesce', '0', '--period', '3600',
+                             role_session=session)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'attesa: armata per la sessione {session}', done.stdout)
+        self.assertTrue(_lock_held(beat_lock))
+        self.assertTrue(beat_wait.exists())
+        self.assertFalse(delivered.exists())
+        self.assertGreater(int(beat.read_text().split()[0]), first_beat)
+        self.assertEqual(self.sent_keys(session), [])
         wd = self.run_watchdog(proj)
         self.assertEqual(wd.returncode, 0, wd.stdout + wd.stderr)
         self.assertIn('supervisore ok', wd.stdout)
@@ -2542,6 +2628,64 @@ class CodexWakeDocsTests(unittest.TestCase):
             with self.subTest(runbook_phrase=phrase):
                 self.assertIn(phrase, runbook)
 
+    def test_migration_guide_covers_issue_1254_fad_check_trial_and_rollback(self):
+        """#1254: the section of FAD reuses #1114 and gives the read-only check of the source,
+        of the installed copies and of the shared version, the expected difference of the
+        dry-run, the trial with synthetic messages and the rollback to the previous pin, with no
+        value of the host; the simulated trial it names exists."""
+        step = ROOT_STEPS.section(
+            '## Il risveglio nativo del supervisore Codex di FAD da v0.8.0 (#1254)')
+        self.assertIn(
+            '(#distribuzione-del-risveglio-dei-supervisori-codex-ai-progetti-su-v080-1114)', step)
+        commands = ROOT_STEPS.commands(step, inline=False)
+        for cmd in (
+            "grep -x 'SOURCE_REF=v0.8.0' <parametri>",
+            'git -C <checkout> merge-base --is-ancestor '
+            "afeab6525fb11a5aece91c74b1df1b2d8040bec8 'v0.8.0'",
+            "grep -c -e '--deliver' <SUPERVISOR_OPS_DIR>/host/role-wait.sh",
+            "git -C <checkout> show 'v0.8.0:ops/host/role-wait.sh' | cmp - "
+            '<SUPERVISOR_OPS_DIR>/host/role-wait.sh',
+            "git -C <checkout> show 'v0.8.0:ops/host/role-watchdog.sh' | cmp - "
+            '<WATCHDOG_OPS_DIR>/host/role-watchdog.sh',
+            "grep -m 1 '^# devloop-shared-version: ' <DEVLOOP_COMMAND>",
+            'sudo bash <checkout del tag>/ops/host/setup-supervisor.sh --params <parametri> --dry-run',
+            'sudo bash <checkout del tag>/ops/host/mailbox.sh --params <parametri> list --box supervisor',
+            'systemctl start devloop-role-watchdog@<progetto>.service',
+            'devloop --project <progetto> pin v0.8.0',
+        ):
+            with self.subTest(command=cmd):
+                self.assertIn(cmd, commands)
+        # The synthetic message goes through the script of the mailboxes, from stdin.
+        self.assertTrue(any(
+            cmd.startswith("printf 'Prova sintetica di consegna (#1254)")
+            and cmd.endswith('| sudo bash <checkout del tag>/ops/host/mailbox.sh '
+                             '--params <parametri> send --to supervisor')
+            for cmd in commands), commands)
+        # The preparation applies nothing: no setup without --dry-run, no pin to the new tag.
+        for cmd in commands:
+            with self.subTest(applied=cmd):
+                if '/ops/host/setup-' in cmd:
+                    self.assertTrue(cmd.endswith('--dry-run'), cmd)
+                self.assertNotIn('--replace-newer', cmd)
+                self.assertNotIn('pin <tag nuovo>', cmd)
+
+        flat = ' '.join(step.split())
+        for phrase in (
+            'FAD', '85e03c1d2406', '#1102', 'v0.9.0', '86a5811f8f67', 'put_shared_template',
+            '[dry-run] scriverebbe', '#1050', 'casella piena, sessione libera: una sola consegna',
+            'sessione occupata: i messaggi restano', 'riarmo dopo la fine del turno',
+            'casella vuota', 'WAKE_ANSWER_TIMEOUT', 'Ripristino al pin precedente',
+            'issuecomment-8281420789', 'tests/test_ops_codex_wake.py',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
+        for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/', '/run/'):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, step)
+        self.assertTrue(hasattr(
+            CodexWakeDeliveryTests,
+            'test_fad_synthetic_mailbox_trial_single_delivery_busy_preserved_and_rearm'))
+
     def test_migration_guide_covers_issue_1170_stdout_wait_and_exact_rearm(self):
         """#1170: the section start-role.sh names in its re-arm exists, gives the exact re-arm
         for the local log, keeps the tmux collaudo of #1121, and has no value of the host."""
@@ -2566,6 +2710,114 @@ class CodexWakeDocsTests(unittest.TestCase):
         for forbidden in ('/home/', '/var/lib/', '/etc/', '/root/', '/usr/local/'):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, step)
+
+
+class FadDryRunDifferenceTests(OpsTestCase):
+    """#1254: the expected difference of the dry-runs in step 2 of the section of FAD names, for
+    each script setup-project.sh runs, what that script writes: an update of setup-devloop.sh the
+    list leaves out (the unit of the dispatcher, for one) fails here."""
+
+    HEADING = '## Il risveglio nativo del supervisore Codex di FAD da v0.8.0 (#1254)'
+
+    def part(self, script):
+        """The text of step 2 for ``script``, from its «Per `script`» to the next one."""
+        step = ROOT_STEPS.section(self.HEADING)
+        start = step.index(f'Per `{script}`')
+        ends = [i for i in (step.find('\nPer `', start), step.find('\n### 3.', start)) if i > 0]
+        return ' '.join(step[start:min(ends)].split())
+
+    def test_each_script_setup_project_runs_has_its_list(self):
+        scripts = re.search(r'^SCRIPTS=\(([^)]*)\)$',
+                            (OPS / 'host/setup-project.sh').read_text(), re.M).group(1).split()
+        self.assertEqual(scripts, ['setup-devloop.sh', 'setup-agent-user.sh', 'setup-supervisor.sh'])
+        flat = ' '.join(ROOT_STEPS.section(self.HEADING).split())
+        self.assertIn("nell'ordine, `setup-devloop.sh`, `setup-agent-user.sh` e "
+                      '`setup-supervisor.sh`', flat)
+        for script in scripts:
+            with self.subTest(script=script):
+                self.assertTrue(self.part(script))
+
+    def test_every_file_setup_devloop_writes_is_in_its_list(self):
+        self.fake_host('classic sudo', users=(FAKE_AGENT, FAKE_SUPERVISOR, FAKE_WATCHDOG,
+                                              FAKE_SENTINEL, FAKE_DEVLOOP))
+        params = self.project_params(PROJECT='fad', DEVLOOP_USER=FAKE_DEVLOOP,
+                                     AGENT_USER=FAKE_AGENT, SUPERVISOR_USER=FAKE_SUPERVISOR)
+        values = self.resolved(params, 'DEVLOOP_COMMAND', 'TMPFILES_FILE')
+        done = self.run_script('host/setup-devloop.sh', '--dry-run', '--params', str(params))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        names = {values['DEVLOOP_COMMAND']: 'DEVLOOP_COMMAND',
+                 values['TMPFILES_FILE']: 'TMPFILES_FILE'}
+        written = {names.get(dest) or Path(dest).name.replace('fad', '<progetto>')
+                   for dest in re.findall(r'^  \[dry-run\] scriverebbe (\S+) \(mode',
+                                          done.stdout, re.M)}
+        self.assertLessEqual(
+            {'devloop@.service', 'params-<progetto>.env', 'redactions.json', 'DEVLOOP_COMMAND',
+             'devloop-maintenance@.service', 'devloop-maintenance@.timer',
+             'devloop-failed@.service', 'project.conf', 'TMPFILES_FILE'}, written)
+        part = self.part('setup-devloop.sh')
+        for token in sorted(written):
+            with self.subTest(written=token):
+                self.assertRegex(part, '[`/]' + re.escape(token) + '`')
+
+        # What changes from the models of v0.8.0 is among the expected lines, with the
+        # conditional updates of the shared files; what stays as it was comes after.
+        expected, unchanged = part.split("Restano com'erano")
+        for token in ('installerebbe LAUNCHER_DIR/devloop-pinned', 'params-<progetto>.env',
+                      'COORDINATOR_USER', 'redactions.json', 'devloop@.service',
+                      'NotifyAccess=main', 'systemctl daemon-reload', 'put_shared_template',
+                      'DEVLOOP_COMMAND', 'devloop-maintenance@.service',
+                      'devloop-maintenance@.timer', 'ATTENZIONE', '`è già aggiornato`'):
+            with self.subTest(expected=token):
+                self.assertIn(token, expected)
+        for token in ('TMPFILES_FILE', 'devloop-failed@.service', 'project.conf',
+                      'config.local.toml', 'settings.json', 'systemctl enable --now'):
+            with self.subTest(unchanged=token):
+                self.assertIn(token, unchanged)
+        # The changes the list names are those of the models of this checkout.
+        self.assertIn('NotifyAccess=main\n', (OPS / 'host/devloop@.service').read_text())
+        self.assertNotIn('COORDINATOR_USER', (OPS / 'host/devloop-command-project').read_text())
+        self.assertNotIn('COORDINATOR', self.redactions(params))
+
+    def test_candidate_37c9d438_variations_are_expected_and_authorized_before_the_pin(self):
+        """The real dry-run on the candidate 37c9d438e5d9 (PR #1258, comment 8283321860) has
+        three variations beyond v0.10.0: the shared version of the command from 8 to 9, the
+        traverse ACL of the sentinel on heartbeat/ (#1217) and the single rule of the sudoers
+        for the mailbox to the operator. Each is in the list of its script, the reserved step
+        authorizes them before the pin, and any other write stays outside the list."""
+        devloop_part = self.part('setup-devloop.sh')
+        expected = devloop_part.split("Restano com'erano")[0]
+        for token in ('37c9d438e5d9', '`# devloop-shared-version: 9`', '#1171',
+                      '(#le-versioni-dei-file-condivisi-dellhost-916)', 'senza `--replace-newer`'):
+            with self.subTest(setup_devloop=token):
+                self.assertIn(token, expected)
+
+        supervisor_part = self.part('setup-supervisor.sh')
+        for token in ('37c9d438e5d9', '#1050', "un'unica aggiunta",
+                      '`mailbox.sh send --to operator`', '`--condition` di #1120',
+                      '`setfacl -m u:<SENTINEL_USER>:--x` su `COORDINATION_DIR/heartbeat`',
+                      '(#il-monitor-del-supervisore-durante-le-domande-interattive-1217)',
+                      'prima del pin', 'la manutenzione, la scelta del tag e il pin',
+                      'Resta fuori elenco ogni altra scrittura di utenti, gruppi, ACL, sudoers'):
+            with self.subTest(setup_supervisor=token):
+                self.assertIn(token, supervisor_part)
+        flat = ' '.join(ROOT_STEPS.section(self.HEADING).split())
+        self.assertIn('issuecomment-8283321860', flat)
+
+        # The three variations are those of the models of this checkout, which contains the
+        # candidate: the command at version 9 or later, the traverse ACL of the sentinel on
+        # heartbeat/, and in the sudoers of the supervisor the rule of the mailbox alone.
+        version = re.search(r'^# devloop-shared-version: (\d+)$',
+                            (OPS / 'host/devloop-command').read_text(), re.M)
+        self.assertGreaterEqual(int(version.group(1)), 9)
+        acls = re.search(r'^sentinel_acls\(\) \{\n(.*?)^\}', (OPS / 'lib.sh').read_text(),
+                         re.M | re.S).group(1)
+        self.assertIn('"$COORDINATION_DIR/$COORDINATION_HEARTBEAT"', acls)
+        self.assertRegex(acls, r"printf '%s --x\\n' [^\n]*\$COORDINATION_HEARTBEAT")
+        sudoers = (OPS / 'host/sudoers-supervisor').read_text()
+        self.assertIn('@DEVLOOP_USER@ ALL=(root) NOPASSWD: \\\n'
+                      '    /usr/bin/bash @SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator\n',
+                      sudoers)
+        self.assertIn('@LAUNCHER_CMD@ notify *', sudoers)
 
 
 # Do not let unittest re-run the imported classes from the split modules.
