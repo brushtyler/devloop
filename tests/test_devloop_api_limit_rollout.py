@@ -21,12 +21,12 @@ or when the definitive error is taken for a wait: the ``Broken…`` tests patch 
 the failure, as ``RollbackTests`` does for the cursor of the rollback.
 
 Two cases of the same episode, each with the properties of today and, marked as an expected
-failure, the one it finds missing, for an issue of its own (``Expected…``):
+failure while it is missing, the one asked by an issue of its own (``Expected…``):
 
 - (a) the resumption of a publication: a turn of the implementer of the dispatcher that ended,
   its outcomes ready, meets the limit while they are published. After the wait no new turn of
-  the agent and nothing twice (``PublicationTests``); the outcomes are not published, though
-  (``ExpectedPublicationTests``);
+  the agent and nothing twice (``PublicationTests``), and the outcomes are published once
+  (``ExpectedPublicationTests``, #1262);
 - (b) the notices of an episode: one line opens it and one ends it for the identity, none for
   the calls not sent during the wait, and a line of diagnostics for each tick refused again at
   the end of a wait (``NoticeTests``): one notice for the episode (``ExpectedNoticeTests``, no
@@ -54,6 +54,7 @@ from devloop.ledger import Ledger, entries, open_turns
 from devloop.markdown import read_marker
 from devloop.planning import Snapshot
 from devloop.watch import load_state
+from devloop.workspace import TransientPushError
 
 from helpers.devloop_fakes import PORT_METHODS
 from test_devloop_api_limit_projects import SLUG, WAIT, Installation, ProjectsCase, issue
@@ -566,24 +567,33 @@ class PublicationCase(RolloutCase):
     ledger and the journal of its state_dir) takes issue ``TURN``; the turn of the implementer
     ends, its outcomes ready (the commit tested, the records, the PR to open), and the limit
     arrives while they are published. Then two ticks refused again at the end of their wait,
-    and one that succeeds."""
+    and one that succeeds. ``publishing`` returns the dispatcher of the last tick; with
+    ``restart`` the ticks after the first are of another one, on the same state_dir, as after
+    a restart of the service during the wait."""
 
-    def publishing(self):
+    def publishing(self, restart=False):
         project = self.a
         self.gh = LimitedGH(project.client(self.installation, lambda argv, stdin: (0, '{}', '')))
         self.gh.labels[TURN] = {READY}
         self.runner = Concluded(self.installation, implemented())
         self.dispatched = []
-        d = Dispatcher(dataclasses.replace(CFG, state_dir=str(project.state_dir)), self.gh,
-                       TreeWS(), self.runner, log=self.dispatched.append, clock=self.wall,
-                       ledger=Ledger(self.gh, clock=self.wall, state_dir=project.state_dir),
-                       pending_pushes=PendingPushes(project.state_dir))
-        d.snapshot = self.snapshot
+        ws = TreeWS()
+
+        def dispatcher():
+            made = Dispatcher(dataclasses.replace(CFG, state_dir=str(project.state_dir)),
+                              self.gh, ws, self.runner, log=self.dispatched.append,
+                              clock=self.wall,
+                              ledger=Ledger(self.gh, clock=self.wall, state_dir=project.state_dir),
+                              pending_pushes=PendingPushes(project.state_dir))
+            made.snapshot = self.snapshot
+            return made
+        first = dispatcher()
+        d = dispatcher() if restart else first
 
         def refused_again():
             self.installation.exhaust()
             return d.tick()
-        code = self.run_loop([d.tick, d.tick, refused_again, refused_again, d.tick])
+        code = self.run_loop([first.tick, d.tick, refused_again, refused_again, d.tick])
         self.assertEqual(code, 0)
         self.assertEqual(self.alerts, [])
         self.assertEqual([line for line in self.logs if 'tick failed' in line], [])
@@ -597,6 +607,7 @@ class PublicationCase(RolloutCase):
         self.assertIn(f'gh api repos/{project.repo}/edit_comment: refused by the {PRIMARY} '
                       f'limit of the GitHub API; no call of {SLUG} until the end of the wait, '
                       f'{apilimit.OPENED}: ', ' '.join(project.logged))
+        return d
 
     def snapshot(self):
         """The issues as a snapshot reads them, from the labels of ``TURN``, after a read of the
@@ -614,38 +625,9 @@ class PublicationCase(RolloutCase):
         return [read_marker(c['body'], 'notice')['class'] for c in self.gh.thread.get(TURN, [])
                 if read_marker(c['body'], 'notice') is not None]
 
-
-class PublicationTests(PublicationCase):
-    def test_after_the_wait_no_new_turn_and_nothing_twice(self):
-        """What holds today: after the ticks stopped by the limit, the successful tick runs no
-        new turn of the agent, and writes nothing twice. The outcomes of the turn that ended are
-        not published, though: no PR, the record of the turn marked incomplete, the issue
-        escalated to the operator as an interrupted implementation (``ExpectedPublicationTests``
-        asks for their publication)."""
-        self.publishing()
-        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
-        self.assertEqual(self.gh.created, [])
-        self.assertEqual([r['type'] for r in self.thread()], ['request', 'turn'])
-        [record] = self.thread('turn')
-        self.assertEqual(record['state'], 'incomplete')
-        self.assertEqual(self.notices(), ['interrupted'])
-        self.assertEqual(self.gh.labels[TURN], {CFG.labels.needs_operator})
-        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
-
-
-class ExpectedPublicationTests(PublicationCase):
-    @unittest.expectedFailure
-    def test_the_outcomes_of_the_turn_are_published_once_after_the_wait(self):
-        # Case (a) of #1259, marked as an expected failure: the limit stops the publication of
-        # the outcomes of a turn that ended, and after the wait devloop does not resume it. The
-        # commit tested is not kept for the publication (the limit comes before the push, at
-        # the close of the record of the turn and at the record of the verification), the
-        # escalation of the failure cannot be written during the wait, and the first tick that
-        # succeeds finds the issue in agent:working without a PR: an interrupted
-        # implementation, to the operator (``PublicationTests``). A resumption of the
-        # publication after the wait, still to be decided apart, makes this test pass, and its
-        # decorator goes away.
-        self.publishing()
+    def assert_published_once(self):
+        """The outcomes of the turn published once, without a new turn nor an escalation: the
+        PR, the record of the turn closed, the verification and the labels."""
         self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
         self.assertEqual([created['head'] for created in self.gh.created],
                          [f'agent/issue-{TURN}'], 'the PR of the turn is not opened once')
@@ -656,6 +638,163 @@ class ExpectedPublicationTests(PublicationCase):
         self.assertEqual(self.gh.labels[100], {CFG.labels.review})
         self.assertEqual(self.gh.label_log[(100, CFG.labels.review)], [self.gh.labeler])
         self.assertNotIn(WORKING, self.gh.labels[TURN])
+
+    def history_fails(self, error):
+        """From 300 seconds, during the wait, the next read of the history of an issue raises
+        ``error``, once; the others answer. Returns the issues whose read raised it."""
+        failed = []
+
+        def arm():
+            history = self.gh.issue_history
+
+            def read(number):
+                if not failed:
+                    failed.append(number)
+                    raise error
+                return history(number)
+            self.gh.issue_history = read
+        self.clock.at(300, arm)
+        return failed
+
+
+class PublicationTests(PublicationCase):
+    def test_after_the_wait_no_new_turn_and_nothing_twice(self):
+        """After the ticks stopped by the limit, the successful tick runs no new turn of the
+        agent and writes nothing twice: one record of each kind, one PR, the push kept gone. A
+        later tick publishes nothing more, and leaves no turn traced in the journal."""
+        d = self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual([r['type'] for r in self.thread()], ['request', 'turn', 'verification'])
+        self.assertEqual(self.gh.labels[TURN], set())
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        self.assertIn('  no escalation: the publication of', '\n'.join(self.dispatched))
+        before = (self.gh.thread.get(TURN), list(self.gh.created))
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        self.assertEqual((self.gh.thread.get(TURN), self.gh.created), before)
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(TurnJournal(self.a.state_dir).pending(), [])
+
+    def test_a_restart_during_the_wait_publishes_the_outcomes_once(self):
+        """The records of the turn and the commit kept in the state_dir (#1262): a restart of
+        the service during the wait resumes the publication as the same process does."""
+        self.publishing(restart=True)
+        self.assert_published_once()
+
+    def test_a_request_changed_during_the_wait_is_an_interrupted_implementation(self):
+        """A request changed by the operator during the wait voids the outcomes kept, as it
+        voids a retry: no PR, the commit dropped, the issue to the operator as an interrupted
+        implementation, and the record of the turn, no longer kept, marked incomplete by the
+        tick after."""
+        self.clock.at(300, lambda: self.gh.thread[TURN].append(
+            {'id': 5000, 'author': {'login': 'brushtyler'}, 'body': 'Also Y.'}))
+        d = self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), ['interrupted'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        self.assertIn('its input changed (request)', '\n'.join(self.dispatched))
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'incomplete')
+
+    def test_an_untrusted_edit_during_the_wait_stops_the_publication(self):
+        """A text edited by an untrusted author during the wait, then put back as it was: the
+        hash of the request is the same, but the authorization of ``agent:ready`` no longer
+        holds (``_issue_context``, as for an implementation): nothing published, the commit
+        dropped, the issue to the operator as ``untrusted``."""
+        self.clock.at(300, lambda: setattr(self.gh, 'edits', ('2026-11-13T11:00:00Z',
+                                                              'stranger')))
+        d = self.publishing()
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), ['untrusted'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        self.assertEqual(self.gh.labels[TURN], {CFG.labels.needs_operator})
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'incomplete')
+
+    def test_a_push_failed_after_the_wait_is_a_retry_of_the_implementation(self):
+        """The resumed publication meets a transient error of the push: the escalation is that
+        of the implementation (``push_failed``, with its step and key), the commit kept, and the
+        retry pushes it and opens the PR, without a new turn."""
+        push, failed = Dispatcher._push, []
+
+        def transient(d, *args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise TransientPushError('remote: HTTP 503')
+            return push(d, *args, **kwargs)
+        with mock.patch.object(Dispatcher, '_push', transient):
+            d = self.publishing()
+            self.assertEqual(self.gh.created, [])
+            self.assertEqual(self.notices(), ['push_failed'])
+            notice = read_marker(self.gh.thread[TURN][-1]['body'], 'notice')
+            pending = PendingPushes(self.a.state_dir).get(TURN)
+            self.assertEqual((notice['step'], notice['key']), ('implement', pending.key))
+            self.assertTrue(d._retryable(notice, False))
+            # The retry of the operator (``_apply_retry``) on the step and key recorded.
+            self.assertIsNotNone(d._arm_pending_push(TURN, notice['step'], notice['key']))
+            self.gh.labels[TURN] = set()
+            d._do_implement(TURN)
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual([created['head'] for created in self.gh.created],
+                         [f'agent/issue-{TURN}'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'closed')
+        self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
+
+    def test_a_read_failed_before_the_resumed_push_is_a_retry_of_the_implementation(self):
+        """A GitHub error of the checks of trust that precede the resumed publication (an HTTP
+        502 reading the issue): the escalation is that of the implementation (``failure``, with
+        its step and key), the commit kept, and the retry publishes it, without a new turn."""
+        failed = self.history_fails(github.GitHubError('gh api issue history: HTTP 502'))
+        d = self.publishing()
+        self.assertEqual(failed, [TURN])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), ['failure'])
+        notice = read_marker(self.gh.thread[TURN][-1]['body'], 'notice')
+        pending = PendingPushes(self.a.state_dir).get(TURN)
+        self.assertNotIn('limited', pending.data)
+        self.assertEqual((notice['step'], notice['key']), ('implement', pending.key))
+        self.assertTrue(d._retryable(notice, False))
+        self.assertIsNotNone(d._arm_pending_push(TURN, notice['step'], notice['key']))
+        self.gh.labels[TURN] = set()
+        d._do_implement(TURN)
+        self.assertEqual(len(self.runner.calls), 1, 'a new turn of the agent')
+        self.assertEqual([created['head'] for created in self.gh.created],
+                         [f'agent/issue-{TURN}'])
+        self.assertIsNone(PendingPushes(self.a.state_dir).get(TURN))
+        [record] = self.thread('turn')
+        self.assertEqual(record['state'], 'closed')
+        self.assertEqual([r['outcome'] for r in self.thread('verification')], ['pass'])
+
+    def test_a_limit_again_before_the_resumed_push_waits_again(self):
+        """The limit of the GitHub API again on the checks of trust that precede the resumed
+        publication: no escalation, the commit still kept for the resumption, and the tick
+        after publishes it once."""
+        refused = self.history_fails(
+            GitHubRateLimited('gh api issue history: refused', SECONDARY, 60))
+        d = self.publishing()
+        self.assertEqual(refused, [TURN])
+        self.assertEqual(self.gh.created, [])
+        self.assertEqual(self.notices(), [])
+        self.assertTrue(PendingPushes(self.a.state_dir).get(TURN).data.get('limited'))
+        self.assertEqual(self.run_loop([d.tick]), 0)
+        self.assert_published_once()
+
+
+class ExpectedPublicationTests(PublicationCase):
+    def test_the_outcomes_of_the_turn_are_published_once_after_the_wait(self):
+        # Case (a) of #1259, an expected failure until #1262: the limit comes after the turn,
+        # at the close of its record and at the record of its verification. The ledger keeps
+        # them (``Ledger.keeping``) with the commit tested among the pushes kept, the
+        # publication stopped by the limit escalates nothing, and the first tick that succeeds
+        # resumes it (``_resume_limited``): the records, the push and the PR, once.
+        self.publishing()
+        self.assert_published_once()
 
 
 class NoticeCase(Scenarios):

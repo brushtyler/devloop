@@ -102,13 +102,15 @@ class CandidateGuideTests(OpsTestCase):
                 self.assertIn(f'`{name}`', self.text)
         self.assertIn(f'«{self.HEADING[3:]}»', ' '.join(rollout.split()))
         # The last line each module gives, with its expected failures: those the section names.
-        for module in self.MODULES[:2]:
+        # None in the rollout, whose cases (a) and (b) #1262 and #1263 corrected; one in the
+        # projects, the call of the second project during the wait of the first (#1246).
+        for module, failures in zip(self.MODULES[:2], (0, 1)):
             with self.subTest(module=module):
                 text = (ROOT / 'tests' / module).read_text(encoding='utf-8')
                 expected = text.count('@unittest.expectedFailure')
-                self.assertGreater(expected, 0)
-                self.assertIn(f"`OK (expected failures={expected})` per `{module}`",
-                              ' '.join(self.text.split()))
+                self.assertEqual(expected, failures)
+                last = f'`OK (expected failures={expected})`' if expected else '`OK`'
+                self.assertIn(f"{last} per `{module}`", ' '.join(self.text.split()))
 
     def test_the_commands_run_as_they_are_on_a_candidate(self):
         """Every command is valid Bash with the parameters given; those of git and of the

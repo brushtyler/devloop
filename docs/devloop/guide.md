@@ -2444,6 +2444,30 @@ retry reads as the earlier attempt. The set of reviewers chosen on the issue joi
 then. A refusal of the push that is not transient (a rule of the branch) keeps nothing, as
 before.
 
+**A limit of the GitHub API after the turn** (#1262). When the error that stops the publication
+of an implementation is a [limit of the GitHub API](reference.md#the-limit-of-the-github-api),
+the escalation could not be written during the wait anyway, and none is opened: the commit is
+kept in the same record, marked as stopped by the limit, and the issue keeps `agent:working`.
+The limit may come even before the commit, while the dispatcher closes the record of the turn
+that ended and writes the record of its verification: those two records are kept with the
+commit instead of being lost, and the publication writes them first, once each, before its
+checks and its push. After the wait, the first tick that finds the issue in `agent:working`
+without a PR resumes the publication instead of escalating an interrupted implementation:
+without a new turn of the agent, with the checks of trust of an implementation (the text
+changed by an untrusted author after `agent:ready`, even when put back as it was, and the
+authorization of the supervisor) and every check of a retry (the request, the veto, the
+protected paths, the branch and its PRs), after a restart too. A text no longer trusted drops
+the commit kept and goes to the operator as `untrusted`; an authorization of the supervisor
+that no longer holds drops it and stops the issue as at its start. A request changed during the
+wait drops the commit kept, as it refuses a retry, and the issue goes to the operator as an
+interrupted implementation (`interrupted`); in these cases the record of the turn, no longer
+kept, is then marked incomplete. Any other error of the publication resumed, or of the reads of
+its checks of trust (an HTTP 502 reading the issue, for one), escalates as one of the
+implementation, with its step and key and the commit kept (`push_failed` for the push,
+`failure` otherwise): `/devloop retry` pushes that commit again, without a new turn; a limit
+again on those reads waits again, without an escalation. A fix or a sync stopped by a limit is
+kept and escalated as before.
+
 **Routing.** With `[merge].mode = "auto"` a non-critical escalation adds
 `agent:needs-supervisor` instead of `agent:needs-operator`, and an issue keeps `agent:ready`.
 With `[merge] supervisor_escalations = true` the same holds in `"off"` and `"strict"` too
