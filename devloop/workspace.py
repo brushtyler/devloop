@@ -2,6 +2,7 @@
 
 import base64
 import errno
+import fnmatch
 import hashlib
 import os
 import re
@@ -389,6 +390,14 @@ def parse_numstat(text):
             stats.append((name, None if added == '-' else int(added),
                           None if removed == '-' else int(removed)))
     return stats
+
+
+def _real_directory(path):
+    """Whether the entry ``path`` itself is a directory, never a link to one (#1255)."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _move_entry(source, target):
@@ -801,7 +810,7 @@ class Workspace:
     alert = None
 
     def _fresh(self, path):
-        self._prepared.pop(str(path), None)
+        self.forget_prepared(path)
         self._discard(path, 'replaced')
         self._git('worktree', 'prune')
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1476,7 +1485,7 @@ class Workspace:
         try:
             if self._read_only is not None:
                 raise WorkspaceError('the workspace is read-only')
-            self._prepared.pop(str(path), None)
+            self.forget_prepared(path)
             kept = self._discard(path, 'removed')
             self._git('worktree', 'prune', check=False)
             if os.path.lexists(path):
@@ -2037,6 +2046,68 @@ class Workspace:
     def mark_prepared(self, path, stamp):
         """Record that the step prepared ``path`` with the fingerprint ``stamp`` (#696)."""
         self._prepared[str(path)] = stamp
+
+    def forget_prepared(self, path):
+        """Forget that ``path`` was prepared (#696): the next turn or test there runs the step
+        again. When the worktree is created again or removed, and after any removal of its
+        regenerable directories (#1255), even a partial one."""
+        self._prepared.pop(str(path), None)
+
+    def regenerable_dirs(self, path, patterns):
+        """The directories of worktree ``path`` that ``patterns`` (``[prepare] regenerable``,
+        #1255) name and that may be removed, relative and ending in ``/``, sorted. Read only.
+        A ``*`` matches within one segment; every segment must be a directory itself, never a
+        link, so that nothing outside the worktree is named. A directory is kept out when git
+        tracks a file under it, or when anything under it is not ignored by git (``git status
+        --ignored`` shows only ``!!`` there), or when it lies under another one listed."""
+        root = Path(path)
+        found = []
+        for pattern in patterns:
+            level = [()]
+            for part in pattern.rstrip('/').split('/'):
+                deeper = []
+                for parts in level:
+                    base = root.joinpath(*parts)
+                    if '*' in part:
+                        try:
+                            names = sorted(n for n in os.listdir(base)
+                                           if fnmatch.fnmatchcase(n, part))
+                        except OSError:
+                            names = []
+                    else:
+                        names = [part]
+                    deeper += [parts + (name,) for name in names
+                               if _real_directory(base / name)]
+                level = deeper
+            found += ['/'.join(parts) + '/' for parts in level]
+        found = sorted(set(found))
+        found = [d for d in found if not any(d != o and d.startswith(o) for o in found)]
+        return [d for d in found if self._only_ignored(path, d)]
+
+    def _only_ignored(self, path, rel):
+        """Whether directory ``rel`` of worktree ``path`` holds something and only what git
+        ignores: no tracked file, no file git would add."""
+        if self._git('ls-files', '-z', '--', rel, cwd=path):
+            return False
+        out = self._git('status', '--porcelain', '-z', '--ignored', '--untracked-files=normal',
+                        '--', rel, cwd=path)
+        entries = [entry for entry in out.split('\0') if entry]
+        return bool(entries) and all(entry.startswith('!! ') for entry in entries)
+
+    def remove_regenerable(self, path, rel):
+        """Remove the directory ``rel`` of worktree ``path``, one of ``regenerable_dirs``
+        (#1255), checked again to be a directory and not a link right before. The worktree is
+        then no longer prepared (``forget_prepared``), even when the removal fails half way.
+        Raises WorkspaceError or OSError."""
+        try:
+            if self._read_only is not None:
+                raise WorkspaceError('the workspace is read-only')
+            target = Path(path) / rel.rstrip('/')
+            if not _real_directory(target):
+                raise WorkspaceError(f'{rel} is no longer a directory of {Path(path).name}')
+            self._rmtree(target)
+        finally:
+            self.forget_prepared(path)
 
     def run_prepare(self, path, command, timeout, cache):
         """``(passed, output_tail)`` of the step that prepares ``path`` (#696), as the test

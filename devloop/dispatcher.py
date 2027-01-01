@@ -281,8 +281,12 @@ from .i18n import ENGLISH, Catalog
 from .journal import TEXTS as JOURNAL_TEXTS
 from .journal import (CLOSED, MERGED, RECONCILE_COMMAND, JournalError, TurnBlocked, blocked_text,
                       reconcile_command)
-from .ledger import (attempt_branch, comment_ref, entries, fix_register, open_turns,
-                     parse_branch)
+from .diskspace import MIB as DISK_MIB
+from .diskspace import Reservations as DiskReservations
+from .diskspace import mib, used_bytes
+from .housekeeping import WORKTREE
+from .ledger import (LedgerError, attempt_branch, comment_ref, entries, fix_register,
+                     open_turns, parse_branch)
 from .localtests import (Slot, Waited, environment_print, free_jobs, module_command,
                          parallel_runner, reusable, runner_command, select_modules)
 from .notify import PART, Notice, tell
@@ -362,6 +366,9 @@ MAX_DEPENDENCY_READS = 50
 # the code.
 MAX_ACTIVE_PREREQUISITES = 3
 MAX_ADDED_PREREQUISITES = 5
+# The worktree of an implementation, the only one whose regenerable directories the recovery of
+# disk space may remove (#1255).
+ISSUE_WORKTREE = re.compile(r'issue-(\d+)')
 # The dropped publications one alert lists at most (#397): the others are in the local log.
 MAX_DROPS_LISTED = 30
 PRIORITY_LABEL_COLORS = {'priority:high': 'b60205', 'priority:normal': 'c2e0c6',
@@ -1318,7 +1325,9 @@ class Workers:
         self.slots = slots
         self._pool = ThreadPoolExecutor(max_workers=slots, thread_name_prefix='devloop-action')
         self._lock = threading.Lock()
+        self._released = threading.Condition(self._lock)
         self._running = {}  # key: (action, numbers it touches)
+        self._excluded = set()  # the numbers ``excluding`` holds
         self._ended = threading.Event()
 
     def running(self):
@@ -1342,8 +1351,12 @@ class Workers:
         """Run ``job()`` in a free slot; ``action`` and ``numbers`` count as running from now
         until it returns."""
         key = object()
-        with self._lock:
-            self._running[key] = (action, frozenset(numbers))
+        numbers = frozenset(numbers)
+        with self._released:
+            # An action on a number ``excluding`` holds starts once it is released (#1255).
+            while numbers & self._excluded:
+                self._released.wait()
+            self._running[key] = (action, numbers)
 
         def run():
             try:
@@ -1354,6 +1367,25 @@ class Workers:
                     del self._running[key]
                     self._ended.set()
         self._pool.submit(run)
+
+    @contextmanager
+    def excluding(self, numbers):
+        """A block where no action on ``numbers`` runs (#1255): it yields False when one runs
+        now, or another block holds one of them; True otherwise, and until its end an action
+        admitted on one of them waits to start (``start``)."""
+        numbers = frozenset(numbers)
+        with self._lock:
+            clear = not (numbers & self._excluded or any(
+                numbers & touched for _, touched in self._running.values()))
+            if clear:
+                self._excluded |= numbers
+        try:
+            yield clear
+        finally:
+            if clear:
+                with self._released:
+                    self._excluded -= numbers
+                    self._released.notify_all()
 
     def close(self):
         """Wait for the running actions and release the threads."""
@@ -1604,17 +1636,26 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
     def cfg(self, value):
         self.__dict__['_cfg'] = value
 
+    # How long a step that prepares a worktree waits for disk space before it looks again
+    # (#1255, ``_disk_room``).
+    disk_retry_seconds = 60
+
     def __init__(self, cfg, gh: Backend, ws, runner, log=print, identities=None, activity=None,
                  ledger=None, merger=None, pinner=None, memory=None, clock=time.time,
                  advisory_results=None, advisory_failures=None, housekeeping=None,
                  main_alerts=None, pending_pushes=None, notifier=None, test_cost=None,
                  choice_start=None, agent_defaults=None, queue_notices=None,
                  operator_waits=None, visual_snapshots=None, conditional_selections=None,
-                 quota_state=None, quota_alerts=None, choice_resume=None):
+                 quota_state=None, quota_alerts=None, choice_resume=None,
+                 disk_reservations=None):
         # The operating limits an action of the continuous mode started with, in its threads
         # (#980).
         self._held = threading.local()
         self.cfg = cfg
+        # The reservations of disk space of the steps that prepare a worktree (#1255,
+        # ``diskspace.Reservations``): in ``state_dir`` from ``devloop``, in memory without it.
+        self.disk_reservations = (disk_reservations if disk_reservations is not None
+                                  else DiskReservations())
         # The runtime defaults of the implementer and of the reviewers of the project (ADR
         # 0012, P12-5, ``agentdefault.Store``): in ``state_dir`` from ``devloop``, in memory
         # without it; the error of its latest read, logged once, and the commands of
@@ -4750,9 +4791,12 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         cfg, ws = self.cfg, self.ws
         user = getattr(ws, 'agent_user', None)
         env = getattr(ws, 'test_env', None)
+        # ``[prepare] regenerable`` (#1255) names what the recovery of disk space may remove,
+        # nothing the tests see: the runs before it stay reusable.
+        prepare = {k: v for k, v in asdict(cfg.prepare).items() if k != 'regenerable'}
         return environment_print({
             'local_tests': cfg.local_tests, 'test_cmd': cfg.test_cmd,
-            'tests': asdict(cfg.tests), 'prepare': asdict(cfg.prepare),
+            'tests': asdict(cfg.tests), 'prepare': prepare,
             'test_timeout_seconds': cfg.test_timeout_seconds,
             'env': dict(os.environ if env is None else env),
             'agent_user': getattr(user, 'name', None) if user is not None else None,
@@ -4806,7 +4850,8 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
         (``Workspace.run_prepare``); with a ledger and ``where`` it is a ``verification`` of
         kind ``prepare`` of ``attempt``, in the register of the fix ``where`` names, if any. A
         failure or a timeout raises ``PrepareFailed``, with the end of its
-        output: a critical escalation to the operator (``prepare_failed``)."""
+        output: a critical escalation to the operator (``prepare_failed``). With ``[disk]
+        guard`` the command waits for its disk space first (``_disk_room``, #1255)."""
         prepare = self.cfg.prepare
         if not prepare.command:
             return
@@ -4819,10 +4864,14 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
                                           if last else 'running [prepare] cmd'))
         record = self.ledger is not None and where is not None
         before = self.ws.tree(path) if record else None
-        started = time.monotonic()
-        passed, tail = self.ws.run_prepare(path, prepare.command, self.cfg.test_timeout_seconds,
-                                           self.ws.prepare_cache(self.cfg.repo))
-        duration = int((time.monotonic() - started) * 1000)
+        # With [disk] guard (#1255) the step runs only with its disk space reserved; its time
+        # starts after the wait.
+        with self._disk_room(path):
+            started = time.monotonic()
+            passed, tail = self.ws.run_prepare(path, prepare.command,
+                                               self.cfg.test_timeout_seconds,
+                                               self.ws.prepare_cache(self.cfg.repo))
+            duration = int((time.monotonic() - started) * 1000)
         measures = self._measures(path)
         self._test_cost(where, PREPARE, prepare.command, passed, duration, measures)
         if record:
@@ -4843,6 +4892,180 @@ class Dispatcher(SupervisionMixin, PreflightMixin, MergeMixin, ActionsMixin, Con
             raise PrepareFailed(f'the step that prepares the worktree {name} ([prepare] cmd) '
                                 'failed', tail)
         self.ws.mark_prepared(path, stamp)
+
+    # Disk space of the preparations (#1255) -------------------------------------------
+    @contextmanager
+    def _disk_room(self, path):
+        """The block of a run of ``[prepare] cmd`` in ``path`` with ``[disk] guard`` on: it
+        starts once ``reserve_mib`` MiB are reserved on its filesystem with ``min_free_mib``
+        MiB still free besides the reservations of the other preparations
+        (``diskspace.Reservations``), and releases them at its end, whatever the outcome.
+        When they are not, the regenerable directories of the worktrees blocked by a
+        prerequisite are recovered first (``_reclaim``); when the space is still short the
+        step waits, ``disk_retry_seconds`` at a time, in this same action: no pass, no fail,
+        no attempt spent, no issue nor PR closed. The cancellation of the turns of this thread
+        (``_cancel_event``) ends the wait with ``TurnCancelled``. A state of the reservations
+        that cannot be read or written is a ``WorkspaceError``: the step does not run without
+        its guard. Off, the block is empty."""
+        policy = self.cfg.disk
+        if not policy.guard:
+            yield
+            return
+        need, floor = policy.reserve_mib * DISK_MIB, policy.min_free_mib * DISK_MIB
+        name = Path(path).name
+        cancel = self._cancel_event()
+        started, waits = time.monotonic(), 0
+        while True:
+            try:
+                key, short = self.disk_reservations.reserve(path, need, floor)
+            except OSError as exc:
+                raise WorkspaceError(f'the disk space of the step that prepares {name} cannot '
+                                     f'be reserved: {exc}') from exc
+            if key is not None:
+                break
+            if self._reclaim(path, short.missing):
+                continue
+            waits += 1
+            self.log(f'  prepare {name} waits for disk space: {short.text()}; no pass, no '
+                     f'fail, no attempt spent; examined again in {self.disk_retry_seconds} s '
+                     f'(wait {waits})')
+            if cancel is not None:
+                if cancel.wait(self.disk_retry_seconds):
+                    raise TurnCancelled('the step that prepares the worktree was cancelled '
+                                        'while it waited for disk space: no pass, no fail')
+            else:
+                time.sleep(self.disk_retry_seconds)
+        if waits:
+            self.log(f'  prepare {name} starts after {int(time.monotonic() - started)} s of '
+                     'wait for disk space')
+        try:
+            yield
+        finally:
+            try:
+                self.disk_reservations.release(key)
+            except OSError as exc:
+                self.log(f'  the disk reservation of {name} not released: {exc}; it ends with '
+                         'this process')
+
+    @contextmanager
+    def _admission_excluded(self, number):
+        """A block where no action on ``number`` runs nor starts (#1255): the exclusion of the
+        admission of the continuous mode (``Workers.excluding``); with one action at a time,
+        only the one running, this one. It yields False when that cannot be had: an action runs
+        there, or parallel actions without that registry (``_run_parallel``)."""
+        if self.workers is not None:
+            with self.workers.excluding({number}) as clear:
+                yield clear
+        else:
+            yield self.cfg.max_parallel_actions <= 1
+
+    def _reclaimable(self, number, open_turns):
+        """Whether the worktree ``issue-<number>`` may lose its regenerable directories
+        (#1255): no turn of the issue open in the ledger (``open_turns``), and the issue open
+        and blocked by a prerequisite, read fresh from GitHub (``_dependency_view``). Raises
+        ``GitHubError`` when they cannot be read."""
+        if number in open_turns:
+            return False
+        state = ((self.gh.issue(number) or {}).get('state') or '').upper()
+        return state == 'OPEN' and bool(self._dependency_view([number])[number]['blocked_by'])
+
+    def _open_turns(self):
+        """The issues and PRs with a turn still open in the ledger, or None when they cannot be
+        read (#1255)."""
+        if self.ledger is None:
+            return set()
+        try:
+            return set(self.ledger.pending())
+        except LedgerError as exc:
+            self.log(f'  disk space: the open turns of the ledger cannot be read: {exc}')
+            return None
+
+    def _reclaim_plan(self, current):
+        """The plan of the recovery of disk space (#1255), read only: nothing is removed nor
+        changed. ``[(number, name, path, [(directory, bytes)])]``, for each worktree
+        ``issue-<n>`` but ``current`` and that of its action, whose issue is open and blocked
+        by a prerequisite with no action running and no turn open in the ledger there
+        (``_reclaimable``), with its ``[prepare] regenerable`` directories that may go
+        (``Workspace.regenerable_dirs``) and what they hold (``diskspace.used_bytes``). A
+        candidate whose state or whose directories cannot be read is left out; with parallel actions and no registry of them, or a ledger that
+        cannot be read, the plan is empty."""
+        regenerable = self.cfg.prepare.regenerable
+        if not regenerable:
+            return []
+        if self.workers is not None:
+            running = set().union(*(numbers for _, numbers in self.workers.running()))
+        elif self.cfg.max_parallel_actions <= 1:
+            running = set()
+        else:
+            self.log('  disk space: nothing recovered, the running actions cannot be told')
+            return []
+        own = WORKTREE.fullmatch(Path(current).name)
+        if own is not None:
+            running.add(int(own[2]))
+        open_turns = self._open_turns()
+        if open_turns is None:
+            return []
+        plan = []
+        for name in self.ws.names():
+            match = ISSUE_WORKTREE.fullmatch(name)
+            path = self.ws.path(name)
+            if match is None or Path(path) == Path(current) or int(match[1]) in running:
+                continue
+            number = int(match[1])
+            try:
+                if not self._reclaimable(number, open_turns):
+                    continue
+                dirs = [(rel, used_bytes(Path(path) / rel))
+                        for rel in self.ws.regenerable_dirs(path, regenerable)]
+            except (GitHubError, WorkspaceError, OSError) as exc:
+                self.log(f'  disk space: {name} stays, its state cannot be read: {exc}')
+                continue
+            if dirs:
+                plan.append((number, name, path, dirs))
+        return plan
+
+    def _reclaim(self, current, missing):
+        """Recover at least ``missing`` bytes for the step that prepares ``current``, when it
+        can (#1255); returns the bytes recovered. The plan (``_reclaim_plan``) is logged before
+        any removal; then each of its worktrees, in turn, until enough is recovered, inside the
+        exclusion of the admission (``_admission_excluded``), is checked again (the ledger, the
+        issue, its directories) and loses only those of its directories that are still in the
+        plan. Its step is then due again (``Workspace.remove_regenerable``), even after a
+        removal that failed half way: the next turn there installs from its lock files again."""
+        plan = self._reclaim_plan(current)
+        if not plan:
+            return 0
+        self.log(f'  disk space: plan to recover {mib(missing)} MiB missing from '
+                 + '; '.join(f'{name} {rel} ({mib(size)} MiB)'
+                             for _, name, _, dirs in plan for rel, size in dirs))
+        regenerable, freed = self.cfg.prepare.regenerable, 0
+        for number, name, path, dirs in plan:
+            if freed >= missing:
+                break
+            with self._admission_excluded(number) as clear:
+                open_turns = self._open_turns() if clear else None
+                try:
+                    if open_turns is None or not self._reclaimable(number, open_turns):
+                        self.log(f'  disk space: {name} stays, no longer in the plan')
+                        continue
+                    now = set(self.ws.regenerable_dirs(path, regenerable))
+                except (GitHubError, WorkspaceError) as exc:
+                    self.log(f'  disk space: {name} stays, its state cannot be read: {exc}')
+                    continue
+                for rel, size in dirs:
+                    if rel not in now:
+                        continue
+                    try:
+                        self.ws.remove_regenerable(path, rel)
+                    except (OSError, WorkspaceError) as exc:
+                        self.log(f'  disk space: {name} {rel} not removed: {exc}; its step '
+                                 'that prepares runs again')
+                        break
+                    freed += size
+                    self.log(f'  disk space: removed {name} {rel} ({mib(size)} MiB), issue '
+                             f'#{number} blocked by a prerequisite; prepared again at its next '
+                             'turn')
+        return freed
 
     def _run_each(self, path, commands, category, where=None):
         """``(passed, tail, measures, duration_ms, warnings)`` of ``commands`` run one after the

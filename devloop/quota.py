@@ -277,6 +277,33 @@ def _valid_groups(raw):
     return found
 
 
+def open_shared_lock(path, mode=0o644):
+    """The descriptor of the lock ``path`` shared by the devloop users of the host, read-only
+    (all ``flock`` needs) and never through a symlink: the repository lock (ADR 0006, R8) and
+    the registry of the disk reservations (``diskspace.Reservations``, #1255). A lock that
+    exists is opened as it is, without ``O_CREAT``: devloop neither creates nor replaces it, and
+    leaves its owner and its mode alone; in a sticky directory writable by a group, Linux with
+    ``fs.protected_regular=2`` refuses ``O_CREAT`` on a file of another user even when it
+    exists. Only a missing one is created, with ``O_EXCL``, and given ``mode`` whatever the
+    umask: the other devloop users open it too. ``OSError`` when it cannot be opened."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        return os.open(path, flags)
+    except FileNotFoundError:
+        # Missing: created here, exclusively, so that one made in between is never taken over.
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode)
+        except FileExistsError:
+            # Another dispatcher created it in between: it is theirs, opened as it is.
+            return os.open(path, flags)
+    try:
+        os.fchmod(fd, mode)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 class LockedState:
     """A JSON file of ``state_dir`` read (``_read`` of the subclass) under the exclusive
     ``flock`` of its lock file, and written back (``_write``) atomically when changed: the
@@ -287,17 +314,25 @@ class LockedState:
         self.path = Path(state_dir) / file
         self._lock_path = Path(state_dir) / lock
 
-    def _replace(self, payload):
+    def _replace(self, payload, mode=None):
+        """Write ``payload`` to the file atomically; with ``mode``, the file has that mode
+        before it replaces the old one (``diskspace.Reservations``, #1255)."""
         tmp = self.path.with_name(f'.{self.path.name}.{os.getpid()}.tmp')
         tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, self.path)
+
+    def _open_lock(self):
+        """The open file of the lock, whose ``flock`` the state is read and written under."""
+        return open(self._lock_path, 'w')
 
     @contextmanager
     def _locked(self):
         """The state read under the exclusive lock and written back atomically when
         changed."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._lock_path, 'w') as fh:
+        with self._open_lock() as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             data = self._read()
             before = json.dumps(data, sort_keys=True)

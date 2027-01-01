@@ -108,10 +108,13 @@ class Prepare:
     relative paths of files, such as the lock files, whose change runs it again before the next
     turn or test. ``outputs``: the relative paths it produces, ignored by git, such as
     ``node_modules/`` (``prepared_output``): the check of the PR worktree after a review admits
-    them, ignored, and nothing else."""
+    them, ignored, and nothing else. ``regenerable`` (#1255): the directories of ``outputs``
+    that the command rebuilds from the ``inputs`` alone, such as ``node_modules/``: the only
+    ones the recovery of disk space may remove (``diskspace``); every other path stays."""
     command: str = ''
     inputs: tuple = ()
     outputs: tuple = ()
+    regenerable: tuple = ()
 
 
 def prepared_output(name, outputs):

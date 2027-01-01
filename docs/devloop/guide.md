@@ -4215,6 +4215,15 @@ log_days = 30
 keep_pins = 3
 ```
 
+The worktrees of open work stay, with the dependencies their step installed: those of an issue
+blocked by a prerequisite too. Those dependencies are recovered, when the disk runs short, only by
+the guard of the disk space of the preparations (`[disk]` in the local overlay, off by default,
+#1255): before a run of `[prepare] cmd` it reserves its room, removes when needed the
+`[prepare] regenerable` directories of the idle worktrees of blocked issues, after a plan in the
+log, and otherwise makes the step wait without spending an attempt
+([Disk space of the preparations](reference.md#disk-space-of-the-preparations)). The cleanup of
+`[gc]` never removes them.
+
 ### From `agent:needs-human` to `agent:needs-operator`
 
 Before #248 the label `agent:needs-operator` was called `agent:needs-human`, and the reviewers'
