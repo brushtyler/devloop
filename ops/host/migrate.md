@@ -6893,6 +6893,13 @@ il candidato `v0.10.0`, commit `86a5811f8f67`: il dry-run di supervisore e watch
 codice 0, e la versione condivisa del comando è 8 sia sull'host sia nel candidato. `v0.10.0`
 contiene i merge di #1102, #1113 e #1110, quindi per lui vale la condizione #1112 di `#1114`.
 
+Per il candidato `37c9d438e5d9`, che contiene `v0.10.0` e dopo di lui, fra gli altri, i merge di
+#1164, #1171 e #1217, il dry-run reale dell'agent dell'host
+([commento](https://github.com/brushtyler/devloop/pull/1258#issuecomment-8283321860)) dà in più
+le tre variazioni attese del passo 2 (la versione condivisa del comando, l'ACL della sentinella e
+la regola del sudoers): lì la versione condivisa del comando è 8 sull'host e 9 nel candidato
+(#1171).
+
 ### 2. La differenza del dry-run
 
 Con il worktree `<checkout del tag>` fermo su `<tag nuovo>` (passo 1 di `#1114`), i tre dry-run
@@ -6906,7 +6913,8 @@ sudo bash <checkout del tag>/ops/host/setup-project.sh --params <parametri> --dr
 
 La differenza effettiva sono le righe `[dry-run] scriverebbe …`, `[dry-run]` dei comandi e
 `ATTENZIONE` di ciascun output, che si confrontano con quelle attese fra `v0.8.0` e `<tag nuovo>`,
-qui per `v0.10.0`. Ogni elenco vale per l'output dello script che nomina. `setup-project.sh` esegue
+qui per `v0.10.0` e, dove l'elenco lo dice, per il candidato `37c9d438e5d9`. Ogni elenco vale per
+l'output dello script che nomina. `setup-project.sh` esegue
 con `--dry-run`, nell'ordine, `setup-devloop.sh`, `setup-agent-user.sh` e `setup-supervisor.sh`: il
 suo output è quello dei tre, e ogni sua parte si confronta con l'elenco del suo script; le righe
 finali dei passi a mano rimasti non sono azioni.
@@ -6931,7 +6939,13 @@ Per `setup-devloop.sh` (il primo dry-run, e la prima parte di `setup-project.sh`
   e 1 per le due unità, in `v0.10.0`), `è già aggiornato`, o `scriverebbe` se il contenuto è
   diverso; con una più recente, `ATTENZIONE` e il file resta com'è, come al passo 1; senza una
   versione leggibile (i file di `v0.8.0`), `ATTENZIONE` anche lì, e ci si ferma per l'operatore,
-  perché per FAD non si usa `--replace-newer`.
+  perché per FAD non si usa `--replace-newer`. Con il candidato `37c9d438e5d9` il comando passa
+  da 8 a 9 (`# devloop-shared-version: 9`, #1171): l'installata è più vecchia, e la riga
+  `[dry-run] scriverebbe` di `DEVLOOP_COMMAND` è attesa, l'aggiornamento esplicito della sezione
+  [Le versioni dei file condivisi dell'host (#916)](#le-versioni-dei-file-condivisi-dellhost-916)
+  che il setup fa dopo il `--dry-run`, senza `--replace-newer`; il comando più nuovo serve anche
+  gli altri progetti dell'host e resta compatibile con i tag ancora serviti. Le due unità restano
+  alla versione 1.
 
 Restano com'erano in `v0.8.0`, e non compaiono fra le scritture: `TMPFILES_FILE`, l'unità
 dell'avviso `SYSTEMD_DIR/devloop-failed@.service`, la drop-in `project.conf` di `<SERVICE_NAME>`,
@@ -6954,16 +6968,27 @@ Per `setup-supervisor.sh` (il secondo dry-run, e l'ultima parte di `setup-projec
   (#949) e la fiducia di Claude Code nel clone (#925) e nella copia dei runbook (#1013), che le
   sezioni introdotte dopo `v0.8.0` spiegano, con i loro `systemctl daemon-reload`; le righe
   `systemctl enable --now` di watchdog e sentinella ci sono a ogni esecuzione;
-- **il sudoers del supervisore**: fra `v0.8.0` e `v0.10.0` cambia solo per la regola di #1050
+- **il sudoers del supervisore**: fra `v0.8.0` e `v0.10.0`, come fra `v0.8.0` e il candidato
+  `37c9d438e5d9`, riceve un'unica aggiunta, la regola di #1050 per l'invio in casella all'operatore
   (l'utente di devloop mittente di `to-operator/`, con `mailbox.sh send --to operator` della copia
-  di root, e nient'altro). È l'unico permesso nuovo, del tag e non di #1254: non cambia i permessi
-  del supervisore, e l'operatore lo autorizza con il rollout, o sceglie un tag senza.
+  di root, e nient'altro), che `devloop notify` con `[notify] backend = "mailbox"` usa, anche con
+  `--condition` di #1120; #1120 non aggiunge regole, perché il sudoers ammette già `notify *`. È
+  l'unico permesso nuovo, del tag e non di #1254: non cambia i permessi del supervisore;
+- **l'ACL della sentinella**, con il candidato `37c9d438e5d9` e non con `v0.10.0`: la sola riga
+  `setfacl -m u:<SENTINEL_USER>:--x` su `COORDINATION_DIR/heartbeat`, l'attraversamento di
+  `heartbeat/` della casella di [Il monitor del supervisore durante le domande interattive
+  (#1217)](#il-monitor-del-supervisore-durante-le-domande-interattive-1217), dove la sentinella
+  in esecuzione resta sulla copia di prima finché non la si riavvia.
 
-Non devono comparire scritture di utenti, gruppi, ACL, key_dir, chiavi delle app o dell'overlay:
-l'identità e i permessi del supervisore restano quelli di prima. Un'azione fuori dall'elenco del
-suo script, o un percorso, un utente o un servizio che non è di `<parametri>`, ferma la
-preparazione. Sull'issue
-si riporta l'elenco delle righe con i soli nomi dei parametri, senza i valori dell'host.
+Le tre variazioni del candidato `37c9d438e5d9`, cioè la versione condivisa del comando da 8 a 9,
+l'ACL `--x` della sentinella su `heartbeat/` e la regola del sudoers per l'invio in casella
+all'operatore, sono attese per un candidato che le contiene: le autorizza, prima del pin, il passo
+riservato all'operatore (la manutenzione, la scelta del tag e il pin), o l'operatore sceglie un
+tag senza. Resta fuori elenco ogni altra scrittura di utenti, gruppi, ACL, sudoers, key_dir,
+chiavi delle app o dell'overlay: l'identità e i permessi del supervisore restano quelli di prima.
+Un'azione fuori dall'elenco del suo script, o un percorso, un utente o un servizio che non è di
+`<parametri>`, ferma la preparazione. Sull'issue si riporta l'elenco delle righe con i soli nomi
+dei parametri, senza i valori dell'host.
 
 ### 3. La prova di consegna su FAD
 

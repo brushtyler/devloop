@@ -2778,6 +2778,47 @@ class FadDryRunDifferenceTests(OpsTestCase):
         self.assertNotIn('COORDINATOR_USER', (OPS / 'host/devloop-command-project').read_text())
         self.assertNotIn('COORDINATOR', self.redactions(params))
 
+    def test_candidate_37c9d438_variations_are_expected_and_authorized_before_the_pin(self):
+        """The real dry-run on the candidate 37c9d438e5d9 (PR #1258, comment 8283321860) has
+        three variations beyond v0.10.0: the shared version of the command from 8 to 9, the
+        traverse ACL of the sentinel on heartbeat/ (#1217) and the single rule of the sudoers
+        for the mailbox to the operator. Each is in the list of its script, the reserved step
+        authorizes them before the pin, and any other write stays outside the list."""
+        devloop_part = self.part('setup-devloop.sh')
+        expected = devloop_part.split("Restano com'erano")[0]
+        for token in ('37c9d438e5d9', '`# devloop-shared-version: 9`', '#1171',
+                      '(#le-versioni-dei-file-condivisi-dellhost-916)', 'senza `--replace-newer`'):
+            with self.subTest(setup_devloop=token):
+                self.assertIn(token, expected)
+
+        supervisor_part = self.part('setup-supervisor.sh')
+        for token in ('37c9d438e5d9', '#1050', "un'unica aggiunta",
+                      '`mailbox.sh send --to operator`', '`--condition` di #1120',
+                      '`setfacl -m u:<SENTINEL_USER>:--x` su `COORDINATION_DIR/heartbeat`',
+                      '(#il-monitor-del-supervisore-durante-le-domande-interattive-1217)',
+                      'prima del pin', 'la manutenzione, la scelta del tag e il pin',
+                      'Resta fuori elenco ogni altra scrittura di utenti, gruppi, ACL, sudoers'):
+            with self.subTest(setup_supervisor=token):
+                self.assertIn(token, supervisor_part)
+        flat = ' '.join(ROOT_STEPS.section(self.HEADING).split())
+        self.assertIn('issuecomment-8283321860', flat)
+
+        # The three variations are those of the models of this checkout, which contains the
+        # candidate: the command at version 9 or later, the traverse ACL of the sentinel on
+        # heartbeat/, and in the sudoers of the supervisor the rule of the mailbox alone.
+        version = re.search(r'^# devloop-shared-version: (\d+)$',
+                            (OPS / 'host/devloop-command').read_text(), re.M)
+        self.assertGreaterEqual(int(version.group(1)), 9)
+        acls = re.search(r'^sentinel_acls\(\) \{\n(.*?)^\}', (OPS / 'lib.sh').read_text(),
+                         re.M | re.S).group(1)
+        self.assertIn('"$COORDINATION_DIR/$COORDINATION_HEARTBEAT"', acls)
+        self.assertRegex(acls, r"printf '%s --x\\n' [^\n]*\$COORDINATION_HEARTBEAT")
+        sudoers = (OPS / 'host/sudoers-supervisor').read_text()
+        self.assertIn('@DEVLOOP_USER@ ALL=(root) NOPASSWD: \\\n'
+                      '    /usr/bin/bash @SUPERVISOR_OPS_DIR@/host/mailbox.sh send --to operator\n',
+                      sudoers)
+        self.assertIn('@LAUNCHER_CMD@ notify *', sudoers)
+
 
 # Do not let unittest re-run the imported classes from the split modules.
 del test_ops_migrate_guides
